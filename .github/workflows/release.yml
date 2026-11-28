@@ -443,7 +443,12 @@ jobs:
             release-artifacts/x86_64/MCPSafari-Server-x86_64-apple-darwin \
             -output final-release/MCPSafari-Server-universal-apple-darwin
           chmod +x final-release/MCPSafari-Server-*
-          lipo final-release/MCPSafari-Server-universal-apple-darwin -verify_arch arm64 x86_64
+          # One architecture per call: the Xcode 27 lipo rejects several after
+          # -verify_arch ("requires exactly one input file"), though its usage
+          # line still lists them.
+          for arch in arm64 x86_64; do
+            lipo final-release/MCPSafari-Server-universal-apple-darwin -verify_arch "$arch"
+          done
           check_cli final-release/MCPSafari-Server-universal-apple-darwin
 
       - name: Notarize distributed CLI binaries
