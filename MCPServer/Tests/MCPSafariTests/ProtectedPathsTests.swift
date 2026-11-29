@@ -118,6 +118,10 @@ struct ProtectedPathsTests {
         try FileManager.default.linkItem(at: other, to: otherLink)
         #expect(refusal(otherLink.path, roots: roots) == nil)
         #expect(refusal(fixture.neighbour.path, roots: roots) == nil)
+
+        // Safari would open the link as the token too.
+        #expect((try? SafariMCPServer.validatedNavigationURL(link.absoluteString, protectedRoots: roots)) == nil)
+        #expect((try? SafariMCPServer.validatedNavigationURL(otherLink.absoluteString, protectedRoots: roots)) != nil)
     }
 
     @Test func spellingTheDirectoryInADifferentCaseDoesNotGetAround() throws {
@@ -209,6 +213,60 @@ struct ProtectedPathsTests {
         #expect(accepted(fixture.neighbour.absoluteString))
         #expect(accepted("file:///tmp/page.html"))
         #expect(accepted("https://example.com/MCPSafari/tokens/8089"))
+    }
+
+    // Foundation reads a file: URL with no slashes as a path relative to the
+    // server's working directory, and WebKit reads it as absolute, so the check
+    // looked at one file and Safari opened another.
+    @Test func aFileURLMustNameAnAbsolutePathWithNoHost() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.base) }
+        let roots = ProtectedPaths.roots(for: [fixture.root])
+        func message(_ url: String) -> String? {
+            do { _ = try SafariMCPServer.validatedNavigationURL(url, protectedRoots: roots); return nil }
+            catch let error as SafariMCPServer.ToolInputError { return error.description }
+            catch { return "unexpected \(error)" }
+        }
+
+        let relative = String(fixture.token.path.dropFirst())
+        for url in [
+            "file:" + relative,
+            "file:./" + relative,
+            "file:/" + relative,
+            "file://evil.example" + fixture.token.path,
+            "file://evil.example" + fixture.neighbour.path,
+            "file:" + String(fixture.neighbour.path.dropFirst()),
+        ] {
+            #expect(message(url)?.contains("file:///") == true, "\(url) was accepted")
+        }
+        #expect(message("file://LOCALHOST" + fixture.neighbour.path) == nil)
+    }
+
+    // What is sent is rebuilt from the path that was checked, so a dot segment, a
+    // doubled slash or the localhost host cannot mean one file to the check and
+    // another to Safari.
+    @Test func theFileURLSentIsThePathThatWasChecked() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.base) }
+        let roots = ProtectedPaths.roots(for: [fixture.root])
+        func sent(_ url: String) -> String? {
+            try? SafariMCPServer.validatedNavigationURL(url, protectedRoots: roots)
+        }
+
+        let neighbour = fixture.neighbour.absoluteString
+        #expect(sent(neighbour) == neighbour)
+        #expect(sent("file://localhost" + fixture.neighbour.path) == neighbour)
+        #expect(sent("file://" + fixture.sibling.path + "/./x/../notes.txt") == neighbour)
+        #expect(sent("file:///" + fixture.sibling.path + "//notes.txt") == neighbour)
+        #expect(sent("file://" + fixture.sibling.path + "/%2e/notes.txt") == neighbour)
+        #expect(sent(neighbour + "?q=1#frag") == neighbour + "?q=1#frag")
+        #expect(sent("file:///tmp/a%20b.html") == "file:///tmp/a%20b.html")
+        #expect(sent("file:///tmp/caf%C3%A9.html") == "file:///tmp/caf%C3%A9.html")
+        #expect(sent("file:///tmp/dir/") == "file:///tmp/dir/")
+        #expect(sent("file:///") == "file:///")
+        // A percent sign that stays literal in the checked path stays literal for Safari.
+        #expect(sent("file:///tmp/a%2Fb") == "file:///tmp/a%252Fb")
+        #expect(sent("file://" + fixture.sibling.path + "/../MCPSafari/./tokens//8089") == nil)
     }
 
     // The data volume is mounted at /System/Volumes/Data and also reached through

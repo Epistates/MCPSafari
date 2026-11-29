@@ -186,6 +186,31 @@ struct DoctorTests {
         }
     }
 
+    /// The environment is held to the same rule as the flag. A typo there quietly
+    /// ran the server at the default level, while the same typo in --log-level
+    /// stopped it, and so does one in any other MCP_SAFARI_ setting.
+    @Test func rejectsAnUnknownLogLevelFromTheEnvironment() throws {
+        #expect(throws: CLIError.self) {
+            try parseCommand(arguments: [], environment: ["MCP_SAFARI_LOG_LEVEL": "verbose"])
+        }
+        // Only a value that would be used is judged, as with the other settings.
+        #expect(
+            try parseCommand(arguments: ["--log-level", "info"], environment: ["MCP_SAFARI_LOG_LEVEL": "verbose"])
+                == .serve(port: 8089, logLevel: .info)
+        )
+        #expect(
+            try parseCommand(arguments: ["--verbose"], environment: ["MCP_SAFARI_LOG_LEVEL": "verbose"])
+                == .serve(port: 8089, logLevel: .debug)
+        )
+        #expect(
+            try parseCommand(arguments: ["doctor"], environment: ["MCP_SAFARI_LOG_LEVEL": "verbose"])
+                == .doctor(port: 8089, json: false)
+        )
+        // Empty is unset, and surrounding space is not part of the value.
+        #expect(try parseCommand(arguments: [], environment: ["MCP_SAFARI_LOG_LEVEL": ""]) == .serve(port: 8089, logLevel: .notice))
+        #expect(try parseCommand(arguments: [], environment: ["MCP_SAFARI_LOG_LEVEL": " Warning\n"]) == .serve(port: 8089, logLevel: .warning))
+    }
+
     @Test func missingInstallationHasActionableErrors() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)

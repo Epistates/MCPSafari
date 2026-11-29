@@ -160,7 +160,7 @@ A server tries `8089` and then the ports after it, ten in all by default: `8089`
 }
 ```
 
-A client that can set environment variables but not arguments can use `MCP_SAFARI_PORT_RANGE=20` instead. The flag wins when both are set. A value outside 1 to 64, or a range that would run past port 65535, stops the server with a message saying which. So does a `--port` from 1 to 1023: the extension does not dial those, so a server there would run and never be found. `--port 0` takes any free port.
+A client that can set environment variables but not arguments can use `MCP_SAFARI_PORT_RANGE=20` instead. The flag wins when both are set. A value outside 1 to 64, or a range that would run past port 65535, stops the server with a message saying which. So does a `--port` from 1 to 1023: the extension does not dial those, so a server there would run and never be found. `--port 0` takes any free port, so `--port-range` does not apply to it, and `mcp-safari doctor --port 0` looks for a token at any port.
 
 Nothing needs to be set in the extension, and there is no matching setting to keep in step. Each server writes a token file for the port it actually bound, and the extension connects to every port that has one. Any `--port` and `--port-range` are therefore found without further setup, and a port drops out of the popup when its server stops and removes its token. A port that keeps refusing the extension is paused and tried again about every 15 seconds for as long as its token file exists, so a server that was slow to start, or briefly crowded out, is picked up without reopening Safari. The extension manages up to 64 such ports at a time. Ports added by hand in the popup are kept until you remove them and do not count toward that limit.
 
@@ -184,7 +184,7 @@ Every connected profile is drivable. `tabs_context` lists the tabs of all of the
 | `--help` / `-h` | Print usage and exit |
 | `--version` / `-V` | Print the version and exit |
 
-Logs go to stderr. The default level is `notice`; use `--log-level info` for startup and connection messages, or `--verbose` for debug logs. Clients that pass environment variables but not arguments can set `MCP_SAFARI_LOG_LEVEL`. An explicit flag takes precedence.
+Logs go to stderr. The default level is `notice`; use `--log-level info` for startup and connection messages, or `--verbose` for debug logs. Clients that pass environment variables but not arguments can set `MCP_SAFARI_LOG_LEVEL`. An explicit flag takes precedence. A value that is not one of the levels stops the server with a message saying so, as it does for the flag.
 
 Diagnose an installation without starting the MCP server:
 

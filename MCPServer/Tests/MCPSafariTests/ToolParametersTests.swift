@@ -250,7 +250,7 @@ struct ToolParametersTests {
     @Test(arguments: [
         ("click", "force"), ("click", "doubleClick"), ("hover", "force"), ("drag", "force"),
         ("type_text", "clearFirst"), ("type_text", "native"), ("press_key", "native"),
-        ("hover", "native"), ("drag", "native"), ("click", "includeSnapshot"), ("click", "trace"),
+        ("click", "native"), ("hover", "native"), ("drag", "native"), ("click", "includeSnapshot"), ("click", "trace"),
     ])
     func aStringWhereABooleanIsDeclaredIsRefused(_ tool: String, _ name: String) {
         var args = requiredArguments(for: tool)

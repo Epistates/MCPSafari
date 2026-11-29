@@ -85,6 +85,19 @@ enum ProtectedPaths {
         return isProtected(path, roots: roots) || isHardLinkedIntoRoots(descriptor: descriptor, roots: roots)
     }
 
+    /// Whether opening `path` would reach a protected file: the path test, and for
+    /// a file that exists, the descriptor test as well, so a hard link to the token
+    /// made elsewhere is refused as the token. For `navigate` and `tabs_create`,
+    /// which cannot hold the file open: Safari opens it later, in another process,
+    /// so this answers for what the path names now.
+    static func isProtectedTarget(_ path: String, roots: [String] = defaultRoots) -> Bool {
+        if isProtected(path, roots: roots) { return true }
+        let descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { return false }
+        defer { close(descriptor) }
+        return isProtected(descriptor: descriptor, roots: roots)
+    }
+
     private static func isHardLinkedIntoRoots(descriptor: Int32, roots: [String]) -> Bool {
         var opened = stat()
         guard fstat(descriptor, &opened) == 0 else { return true }
