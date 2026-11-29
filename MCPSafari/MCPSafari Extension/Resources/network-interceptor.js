@@ -100,11 +100,55 @@
 
     const XHROpen = XMLHttpRequest.prototype.open;
     const XHRSend = XMLHttpRequest.prototype.send;
+    // The XHRs that already carry the capture's listener. One for the object's
+    // whole life, however many requests the page sends on it: a listener per
+    // send recorded each request once more than the one before.
+    const capturing = new WeakSet();
+
+    // A page that reuses its XHR often sends the next request from the handler
+    // that hears the last one end, and `onload` and `onreadystatechange` run
+    // before the capture's `loadend`. By then the object describes the new
+    // request, so reading it there recorded the first request as the second,
+    // still in flight, and never recorded the second. A request is recorded
+    // instead at whichever comes first: its own `loadend` while the object is
+    // still done with it, or the page's next `open`, the last moment its status
+    // can be read. An `open` on a request still in flight drops it without any
+    // event, and that request is recorded as aborted.
+    function recordXhr(xhr, meta) {
+        meta.recorded = true;
+        const done = xhr.readyState === 4;
+        const textResponse = xhr.responseType === "" || xhr.responseType === "text" || xhr.responseType == null;
+        if (requests.length >= MAX_REQUESTS) requests.shift();
+        const request = {
+            type: "xhr",
+            method: meta.method,
+            url: meta.url,
+            truncated: meta.truncated,
+            status: done ? xhr.status : 0,
+            statusText: done ? xhr.statusText : "",
+            duration: Date.now() - meta.startTime,
+            responseSize: !done ? 0 : textResponse ? (xhr.responseText?.length ?? 0) : null,
+            timestamp: meta.startTime,
+        };
+        if (!done) request.error = "Aborted: the page opened the request again before it finished";
+        requests.push(boundRecord(request));
+        recordTraceEvent("xhr", request);
+    }
+
+    /** The request this XHR sent and nothing has recorded yet, if there is one. */
+    function unrecorded(xhr) {
+        const meta = xhr.__mcpMeta;
+        return meta && meta.startTime !== null && !meta.recorded ? meta : null;
+    }
 
     // Observing a request must never be the reason it fails. Whatever the page
     // passes in, the native call is made with it unchanged and decides whether
     // that is an error; the capture is best effort and quietly gives up.
     XMLHttpRequest.prototype.open = function (method, url, ...args) {
+        try {
+            const previous = unrecorded(this);
+            if (previous) recordXhr(this, previous);
+        } catch (_) { /* the capture must not affect the request */ }
         try {
             const target = String(url);
             this.__mcpMeta = {
@@ -113,6 +157,7 @@
                 truncated: target.length > MAX_FIELD_CHARS,
                 type: "xhr",
                 startTime: null,
+                recorded: false,
             };
         } catch (_) {
             this.__mcpMeta = null;
@@ -123,27 +168,15 @@
     XMLHttpRequest.prototype.send = function (body) {
         if (this.__mcpMeta) {
             this.__mcpMeta.startTime = Date.now();
-
-            // Once per send. An XHR the page reuses sends again on the same
-            // object, and a listener left behind by the first send recorded
-            // every later one a second time, then a third.
-            this.addEventListener("loadend", () => {
-                if (requests.length >= MAX_REQUESTS) requests.shift();
-                const request = {
-                    type: "xhr",
-                    method: this.__mcpMeta.method,
-                    url: this.__mcpMeta.url,
-                    truncated: this.__mcpMeta.truncated,
-                    status: this.status,
-                    statusText: this.statusText,
-                    duration: Date.now() - this.__mcpMeta.startTime,
-                    responseSize: (this.responseType === "" || this.responseType === "text" || this.responseType == null)
-                        ? (this.responseText?.length ?? 0) : null,
-                    timestamp: this.__mcpMeta.startTime,
-                };
-                requests.push(boundRecord(request));
-                recordTraceEvent("xhr", request);
-            }, { once: true });
+            if (!capturing.has(this)) {
+                capturing.add(this);
+                // `readyState` is back to 1 after an `open` inside the page's
+                // own handler, and that request is not the one ending here.
+                this.addEventListener("loadend", () => {
+                    const pending = unrecorded(this);
+                    if (pending && this.readyState === 4) recordXhr(this, pending);
+                });
+            }
         }
         return XHRSend.call(this, body);
     };
