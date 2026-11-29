@@ -101,7 +101,9 @@ jobs:
         run: node --test .github/scripts/test_mcp_results.mjs
 
       - name: Test release preparation
-        run: python3 .github/scripts/test_prepare_release.py
+        run: |
+          python3 .github/scripts/test_prepare_release.py
+          python3 .github/scripts/test_bump_tap.py
 
       - name: Test MCP handshake and bridge status
         run: |
