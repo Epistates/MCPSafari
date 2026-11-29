@@ -368,6 +368,46 @@ struct BridgeLifecycleTests {
         #expect(elapsed < .milliseconds(3000), "took \(elapsed)")
     }
 
+    /// A call that must end by a deadline, as a `run_steps` step must end by its
+    /// batch's, used to time out at the deadline and then spend the answering
+    /// check past it. The check runs only when it fits before the deadline, and
+    /// otherwise the call reports a plain timeout.
+    @Test func aCallThatMustEndByADeadlineChecksOnlyWhenTheCheckFits() async throws {
+        try FileManager.default.createDirectory(at: tokenRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tokenRoot) }
+
+        let bridge = try WebSocketBridge(
+            port: 0,
+            logger: Logger(label: "BridgeLifecycleTests"),
+            tokenRoot: tokenRoot,
+            answeringCheckSeconds: 1,
+            connectGraceTimeout: .seconds(10)
+        )
+        await bridge.start()
+        defer { Task { await bridge.stop() } }
+        let port = await bridge.port
+
+        // An extension that connects and then answers nothing, not even the check.
+        let task = webSocketTask(port: port)
+        task.resume()
+        defer { task.cancel() }
+        _ = try await TestExtension(token: await bridge.authToken, port: port).handshake(over: task)
+
+        let start = ContinuousClock.now
+        let atDeadline = await bridgeFailure {
+            _ = try await bridge.send(action: "tabs_query", timeout: 0.5, endBy: ProcessInfo.processInfo.systemUptime + 0.5)
+        }
+        let elapsed = ContinuousClock.now - start
+        #expect(atDeadline?.code == "bridge_timeout")
+        #expect(elapsed < .milliseconds(1200), "took \(elapsed)")
+
+        // With room for the check before the deadline, it still runs.
+        let withRoom = await bridgeFailure {
+            _ = try await bridge.send(action: "tabs_query", timeout: 0.5, endBy: ProcessInfo.processInfo.systemUptime + 5)
+        }
+        #expect(withRoom?.code == "extension_not_responding")
+    }
+
     @Test func sendFailsFastWhenBridgeBindFailedDespiteGraceWindow() async throws {
         try FileManager.default.createDirectory(at: tokenRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tokenRoot) }

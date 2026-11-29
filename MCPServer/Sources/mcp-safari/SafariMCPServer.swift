@@ -289,7 +289,8 @@ actor SafariMCPServer {
             action: action,
             params: params,
             timeout: timeout ?? Self.bridgeTimeout(args),
-            profileIndex: profileIndex
+            profileIndex: profileIndex,
+            endBy: Self.numberValue(args["_batchDeadline"])
         )
         response.profileIndex = profileIndex
         if let tab = Self.resolvedHandle(of: response) { Self.batchPin?.recordFirst(tab) }
@@ -596,7 +597,8 @@ actor SafariMCPServer {
             action: "tabs_create",
             params: params,
             timeout: Self.bridgeTimeout(args),
-            profileIndex: profileIndex
+            profileIndex: profileIndex,
+            endBy: Self.numberValue(args["_batchDeadline"])
         )
         return tabResult(response, profileIndex: profileIndex, newWindowRequested: params["newWindow"] != nil)
     }
@@ -1069,7 +1071,8 @@ actor SafariMCPServer {
             action: "clear_cookies",
             params: try Self.clearCookiesParams(args),
             timeout: Self.bridgeTimeout(args),
-            profileIndex: try await resolveProfileIndex(args)
+            profileIndex: try await resolveProfileIndex(args),
+            endBy: Self.numberValue(args["_batchDeadline"])
         )
         return textResult(response, as: "cookies")
     }

@@ -450,6 +450,18 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
     ]);
     const mixed2 = requests.slice(batchStart).map(({ selector }) => selector);
     assert.ok(mixed2.join() === "#x1,#x2,#y" || mixed2.join() === "#y,#x1,#x2", `a call ran between a batch's steps: ${mixed2}`);
+
+    // A step that runs out of time at its batch's deadline ends the batch then.
+    // The check that tells a slow extension from one that has stopped answering
+    // used to run after the deadline, so a one-second batch took more than two.
+    answerDelayMs = 1500;
+    const overdueStart = Date.now();
+    const overdue = await tool("run_steps", { timeout: 1, steps: [{ tool: "click", arguments: { selector: "#late" } }] }, false);
+    const overdueTook = Date.now() - overdueStart;
+    assert.equal(overdue.structuredContent.code, "bridge_timeout");
+    assert.ok(overdueTook < 2000, `a one-second batch took ${overdueTook} ms`);
+    // The late reply arrives before anything else runs.
+    await new Promise((resolve) => setTimeout(resolve, 1500 - overdueTook + 200));
     answerDelayMs = 0;
 
     // A call that names no tab acts on the selected one, and its own follow-ups

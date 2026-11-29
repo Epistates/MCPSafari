@@ -790,11 +790,16 @@ actor WebSocketBridge {
     /// requests in flight is checked once that wait is over, and nothing suspends
     /// between the check and the request being registered. Checked before the
     /// wait, it let through every call that waited out a reconnect, however many.
+    ///
+    /// `endBy`, an uptime, is when the call must be over, as a `run_steps` step must
+    /// be by its batch's deadline. The answering check after a timeout then runs
+    /// only if it fits before it.
     func send(
         action: String,
         params: [String: AnyCodable] = [:],
         timeout: TimeInterval = 30,
-        profileIndex: Int? = nil
+        profileIndex: Int? = nil,
+        endBy: TimeInterval? = nil
     ) async throws -> BridgeResponse {
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         try await waitForConnection(profileIndex: profileIndex, timeout: .seconds(timeout))
@@ -806,7 +811,7 @@ actor WebSocketBridge {
         let left = deadline - ProcessInfo.processInfo.systemUptime
         guard left > 0 else { throw noConnectionError(profileIndex: profileIndex) }
         let connection = try connection(forProfileIndex: profileIndex)
-        return try await send(action: action, params: params, timeout: timeout, on: connection, replyWithin: left)
+        return try await send(action: action, params: params, timeout: timeout, on: connection, replyWithin: left, checkBy: endBy)
     }
 
     /// Sends on one connection, whichever profile it serves now. A request that
@@ -822,7 +827,8 @@ actor WebSocketBridge {
         timeout: TimeInterval,
         on connection: BridgeConnection,
         replyWithin replyWindow: TimeInterval? = nil,
-        checkOnTimeout: Bool = true
+        checkOnTimeout: Bool = true,
+        checkBy: TimeInterval? = nil
     ) async throws -> BridgeResponse {
         let connectionID = connection.id
 
@@ -854,7 +860,7 @@ actor WebSocketBridge {
                         )
                         return
                     }
-                    await self?.requestTimedOut(id: request.id, action: action, seconds: timeout, on: connection)
+                    await self?.requestTimedOut(id: request.id, action: action, seconds: timeout, on: connection, checkBy: checkBy)
                 }
                 self.pendingRequests[request.id] = PendingRequest(
                     connectionID: connectionID,
@@ -958,9 +964,20 @@ actor WebSocketBridge {
 
     /// The request stays pending while the check runs, so a reply that arrives
     /// late still answers the call, and the check's result is then ignored.
-    private func requestTimedOut(id: String, action: String, seconds: TimeInterval, on connection: BridgeConnection) async {
+    ///
+    /// A call that must be over by `checkBy` skips a check that wouldn't finish by
+    /// then and reports a plain timeout. A shorter check would call a slow
+    /// extension one that has stopped answering.
+    private func requestTimedOut(
+        id: String,
+        action: String,
+        seconds: TimeInterval,
+        on connection: BridgeConnection,
+        checkBy: TimeInterval?
+    ) async {
         guard pendingRequests[id] != nil else { return }
-        let answering = await connectionAnswers(connection)
+        let checkFits = checkBy.map { ProcessInfo.processInfo.systemUptime + answeringCheckSeconds <= $0 } ?? true
+        let answering = checkFits ? await connectionAnswers(connection) : true
         removePendingAndResume(
             id: id,
             error: answering
