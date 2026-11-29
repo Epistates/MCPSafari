@@ -17,7 +17,7 @@ struct ToolCatalogTests {
     /// missing here could take the keyboard from under its text.
     @Test func theToolsThatCanMoveSafarisKeyboardAreDeclaredAndNotReadOnly() {
         let names = Set(SafariMCPServer.toolDefinitions.map(\.name))
-        #expect(SafariMCPServer.focusMovingTools == ["tabs_create", "select_tab", "screenshot"])
+        #expect(SafariMCPServer.focusMovingTools == ["tabs_create", "select_tab", "close_tab", "screenshot"])
         #expect(SafariMCPServer.focusMovingTools.isSubset(of: names))
         #expect(SafariMCPServer.focusMovingTools.isDisjoint(with: SafariMCPServer.readOnlyTools))
     }
