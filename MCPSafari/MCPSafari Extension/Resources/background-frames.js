@@ -28,11 +28,35 @@ async function listFrames(tabId) {
     await ensureTabAccess(tabId);
     try {
         const frames = await browser.webNavigation.getAllFrames({ tabId });
-        if (frames && frames.length > 0) return { frames, enumerated: true };
+        if (frames && frames.length > 0) return { frames: parentsFirst(frames), enumerated: true };
     } catch (err) {
         console.warn("[MCPSafari] Frame enumeration failed:", err);
     }
     return { frames: [{ frameId: 0, parentFrameId: -1, url: "" }], enumerated: false };
+}
+
+// `getAllFrames` lists a tab's frames in no promised order, and the frames are
+// asked in the order they are listed: a snapshot's budget and `find`'s cap go
+// to whichever come first, and a selector is tried in turn. A large iframe
+// listed ahead of the top frame could spend the whole snapshot, which then came
+// back empty, or fill `find` before the top document was searched. So the top
+// frame goes first, then each frame after its parent, and otherwise as listed.
+function parentsFirst(frames) {
+    const listed = new Set(frames.map((frame) => frame.frameId));
+    const placed = new Set();
+    const ready = (frame) => frame.frameId === 0
+        || !listed.has(frame.parentFrameId) || placed.has(frame.parentFrameId);
+    const waiting = [...frames.filter((frame) => frame.frameId === 0), ...frames.filter((frame) => frame.frameId !== 0)];
+    const ordered = [];
+    while (waiting.length > 0) {
+        const at = waiting.findIndex(ready);
+        // Only a list that names a frame as its own ancestor has none ready, and
+        // that must not hang the call: the rest go as listed.
+        const [frame] = waiting.splice(Math.max(at, 0), 1);
+        placed.add(frame.frameId);
+        ordered.push(frame);
+    }
+    return ordered;
 }
 
 // How a whole-page answer says what it could not read: one entry per frame that
@@ -84,7 +108,7 @@ const FRAME_MISS_CODES = new Set(["target_not_found", "wait_timeout", "permissio
 
 // Targeting by selector or text has no frame in it, so the frames are tried in
 // order and the first that resolves the target wins. The top frame is tried
-// first, which keeps single-frame pages behaving exactly as before.
+// first (`parentsFirst`), which keeps single-frame pages behaving exactly as before.
 async function sendToFirstMatchingFrame(tabId, message) {
     const { frames } = await listFrames(tabId);
     // Asked of every frame at once rather than in turn. A `wait` whose selector

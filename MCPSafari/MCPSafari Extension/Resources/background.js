@@ -99,7 +99,12 @@ browser.tabs.onRemoved.addListener((tabId) => {
 // nothing of the user's, so the agent may close it as well (see `agentTabs`).
 if (browser.tabs.onCreated) {
     browser.tabs.onCreated.addListener((tab) => {
-        if (tab && agentTabs.has(tab.openerTabId)) recordAgentTab(tab.id);
+        // Safari wakes this page for the event, which can then come before the
+        // record of agents' tabs is back from storage. Checked straight away, the
+        // opener read as the user's and the popup was never recorded.
+        sessionRestored.then(() => {
+            if (tab && agentTabs.has(tab.openerTabId)) recordAgentTab(tab.id);
+        });
     });
 }
 
@@ -395,7 +400,11 @@ async function readAuthTokens() {
 // A badge from before this page was suspended describes waits it no longer knows.
 setAccessBadge("", "MCPSafari");
 
-Promise.all([loadAuthTokens(), restoreSessionState()]).then(() => {
+// What the page held before Safari suspended it. A listener that reads any of it
+// waits on this, as `tabs.onCreated` does.
+const sessionRestored = restoreSessionState();
+
+Promise.all([loadAuthTokens(), sessionRestored]).then(() => {
     connectAll();
     console.log("[MCPSafari] Background script initialized");
 });

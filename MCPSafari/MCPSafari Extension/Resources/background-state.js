@@ -15,10 +15,14 @@
  * themselves (see "Who a connection is" below). Both are reset each time a
  * server authenticates, since a new run can be a different server. `token` is
  * the one the last dial used, which names the run of the server it was for.
+ * `traces` are the page traces that run started and has not stopped, by id,
+ * with the tab each is on, and `leftTracesTimer` is the wait for the run to
+ * come back after its socket closed (see "Traces a server leaves behind").
  *
  * @type {Map<number, {ws: WebSocket|null, state: string, attempts: number, manual: boolean, lastConnected: number,
  *   token?: string, disconnectedAt?: number, instance?: {name: string|null, folder: string|null}|null,
- *   client?: {name: string, version: string|null}|null}>}
+ *   client?: {name: string, version: string|null}|null, traces: Map<string, number>,
+ *   leftTracesTimer: ReturnType<typeof setTimeout>|null}>}
  */
 const connections = new Map();
 /** @type {Set<number>} Manually added ports (persisted across restarts) */
@@ -574,6 +578,8 @@ function ensurePort(port, manual = false) {
             // when it last authenticated. The cleanup below wants "how long has
             // this server been gone", and `lastConnected` cannot answer it.
             disconnectedAt: 0,
+            traces: new Map(),
+            leftTracesTimer: null,
         });
     }
     if (manual) {

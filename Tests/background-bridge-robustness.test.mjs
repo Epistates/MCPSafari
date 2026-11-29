@@ -111,11 +111,13 @@ function loadBackground({ tokens = { [PORT]: TOKEN } } = {}) {
         tabMessages,
         setHandleRequest(handler) { context.handleRequest = handler; },
         setTokens(tokens) { state.tokens = tokens; },
-        /// Runs the pending reconnect backoff timers, or the handshake limit when `handshake` is set.
-        async runTimers({ handshake = false } = {}) {
+        /// Runs the pending reconnect backoff timers, or the handshake limit when
+        /// `handshake` is set. With `ms`, only the timers set for that long.
+        async runTimers({ handshake = false, ms } = {}) {
             for (const timer of [...timers]) {
                 if (timer.ran || timer.cancelled) continue;
                 if ((timer.ms === HANDSHAKE_LIMIT_MS) !== handshake) continue;
+                if (ms !== undefined && timer.ms !== ms) continue;
                 timer.ran = true;
                 await timer.callback();
             }
@@ -422,7 +424,7 @@ const stopsSent = (harness) => harness.tabMessages
 // Nothing but the server that started a trace stops it. One that goes away
 // mid-call, cut off or killed, never does, and the trace would watch the page
 // until it navigates.
-test("the traces a server started are stopped when its connection closes", async () => {
+test("the traces a server started are stopped when it doesn't come back", async () => {
     const harness = loadBackground();
     await settle();
     const socket = await harness.authenticate();
@@ -435,8 +437,63 @@ test("the traces a server started are stopped when its connection closes", async
 
     socket.finishClose();
     await settle();
+    // Each redial fails, and the wait for the server is not restarted by any of them.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+        await harness.runTimers({ ms: harness.evaluate("RECONNECT_BASE_MS") * 2 ** attempt });
+        harness.sockets.at(-1).finishClose();
+        await settle();
+    }
+    assert.deepEqual(stopsSent(harness), []);
+    const grace = harness.evaluate("LEFT_TRACE_GRACE_MS");
+    assert.equal(harness.timers.filter((timer) => timer.ms === grace).length, 1);
+    await harness.runTimers({ ms: grace });
 
     // The one the server already stopped is left alone.
+    assert.deepEqual(stopsSent(harness), [{ tabId: 5, id: "trace-a", frameId: 0 }]);
+});
+
+// A socket can drop while the server it belongs to carries on, and the extension
+// redials it within seconds. The server holds its calls meanwhile and stops the
+// trace over the new socket; stopping it at the close lost what it caught.
+test("a trace outlives a dropped socket when the same server run reconnects", async () => {
+    const harness = loadBackground();
+    await settle();
+    const first = await harness.authenticate();
+    harness.setHandleRequest(traceHandler());
+    await harness.request(first, { id: "r1", action: "start_trace", params: { id: "trace-a", tabId: 5 } });
+
+    first.finishClose();
+    await settle();
+    assert.deepEqual(stopsSent(harness), [], "stopped while its server could still stop it");
+    await harness.runTimers({ ms: harness.evaluate("RECONNECT_BASE_MS") });
+    const second = await harness.authenticate();
+    assert.notEqual(second, first);
+
+    // Long after the wait would have run out: the server is back, and the trace is its own.
+    await harness.runTimers();
+    assert.deepEqual(stopsSent(harness), []);
+
+    // The server stops it, and a later close has nothing left to stop.
+    await harness.request(second, { id: "r2", action: "stop_trace", params: { id: "trace-a", tabId: 5 } });
+    second.finishClose();
+    await settle();
+    await harness.runTimers();
+    assert.deepEqual(stopsSent(harness), []);
+});
+
+// A new token is a new run of the server, which never heard of the last run's traces.
+test("a new run of the server on the port stops the last run's traces at once", async () => {
+    const harness = loadBackground();
+    await settle();
+    const socket = await harness.authenticate();
+    harness.setHandleRequest(traceHandler());
+    await harness.request(socket, { id: "r1", action: "start_trace", params: { id: "trace-a", tabId: 5 } });
+    socket.finishClose();
+    await settle();
+
+    harness.setTokens({ [PORT]: "token-two" });
+    await harness.keepalive();
+
     assert.deepEqual(stopsSent(harness), [{ tabId: 5, id: "trace-a", frameId: 0 }]);
 });
 

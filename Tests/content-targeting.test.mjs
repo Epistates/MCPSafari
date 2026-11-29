@@ -406,6 +406,28 @@ test("a visible child of a visibility: hidden parent is in the snapshot, and the
     assert.doesNotMatch(JSON.stringify(data), /Hidden words/);
 });
 
+// A common way to stop a page flashing before its script runs: the body is
+// hidden and the app's root shown. The root holds the whole tree, so it has a
+// node, but nothing of its own that is hidden.
+test("a snapshot of a visibility: hidden body reports the app it shows", async () => {
+    const button = el("button", {}, [text("Sign in")]);
+    const body = el("body", { visibility: "hidden" }, [
+        text("Loading"),
+        el("div", { id: "app", visibility: "visible" }, [button]),
+        el("p", {}, [text("Placeholder")]),
+    ]);
+    const call = loadContent(body);
+
+    const { data } = await call("snapshot", {});
+
+    assert.ok(data, "the snapshot came back empty");
+    assert.equal(data.tag, "body");
+    const shown = flatten(data).find((node) => node.tag === "button");
+    assert.equal(shown?.text, "Sign in");
+    assert.deepEqual(Array.from(data.children, (node) => node.tag), ["div"]);
+    assert.doesNotMatch(JSON.stringify(data), /Loading|Placeholder/);
+});
+
 test("a visible child of a visibility: hidden parent is found and clicked by its text", async () => {
     const { body, button, wrapper } = visibleInsideHidden();
     const call = loadContent(body);

@@ -84,10 +84,14 @@ function el(tag, options = {}, children = []) {
     for (const child of children) if (child.nodeType === ELEMENT_NODE) child.parentElement = node;
     node.getRootNode = () => node.ownerRoot || documentRef;
     if (options.slot) {
+        // `assigned` may hold text nodes as well as elements, as a slot's
+        // assigned nodes do. Flattened, a slot with nothing assigned gives its
+        // own children, its fallback content.
+        const assigned = options.assigned || [];
+        const flattened = (flatten) => (assigned.length ? assigned : (flatten ? node.childNodes : []));
+        node.assignedNodes = ({ flatten } = {}) => flattened(flatten);
         node.assignedElements = ({ flatten } = {}) =>
-            options.assigned && options.assigned.length
-                ? options.assigned
-                : (flatten ? node.children : []);
+            flattened(flatten).filter((child) => child.nodeType === ELEMENT_NODE);
     }
     return addQueries(node);
 }
@@ -315,6 +319,31 @@ test("slotted light content is reported once, not twice", async () => {
 
     assert.equal(spans.length, 1, "slotted content was reported twice");
     assert.equal(spans[0].text, "Buy now");
+});
+
+// `<my-btn>Save</my-btn>`, whose shadow root is `<button><slot></slot></button>`:
+// the slot shows the host's text, not its own fallback children.
+test("slotted text is reported where the slot puts it", async () => {
+    const label = textNode("Save");
+    const slot = el("slot", { slot: true, assigned: [label] });
+    const button = el("button", {}, [slot]);
+    const host = attachShadow(el("my-btn", {}, [label]), [button]);
+    const call = loadContent(el("body", {}, [host]));
+
+    const { data: tree } = await call("snapshot", {});
+    const withText = flatten(tree).filter((node) => node.text);
+
+    assert.deepEqual(withText.map((node) => [node.tag, node.text]), [["slot", "Save"]]);
+});
+
+test("a slot with nothing assigned reports its fallback text", async () => {
+    const slot = el("slot", { slot: true }, [textNode("Default label")]);
+    const host = attachShadow(el("my-btn"), [el("button", {}, [slot])]);
+    const call = loadContent(el("body", {}, [host]));
+
+    const { data: tree } = await call("snapshot", {});
+
+    assert.equal(flatten(tree).find((node) => node.tag === "slot")?.text, "Default label");
 });
 
 test("a closed shadow root is marked instead of reading as an empty element", async () => {

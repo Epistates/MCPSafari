@@ -437,6 +437,67 @@ test("a snapshot whose frames fit the budget is not marked", async () => {
     assert.equal(tree.truncated, undefined);
 });
 
+// `getAllFrames` promises no order, and the budget and the cap go to whichever
+// frames are asked first. A frame is listed here before its parent, and the
+// top frame last.
+const NESTED = { frameId: 5, parentFrameId: 4, url: "https://nested.example/" };
+const OUTER = { frameId: 4, parentFrameId: 0, url: "https://outer.example/" };
+const SIDE = { frameId: 6, parentFrameId: 0, url: "https://side.example/" };
+const OUT_OF_ORDER = [NESTED, OUTER, SIDE, TOP];
+
+test("a snapshot spends its budget on the top frame first, then each frame after its parent", async () => {
+    const asked = [];
+    const { call } = loadBackground({ frames: OUT_OF_ORDER, respond: spendingFrames({ cost: 40, asked }) });
+
+    const tree = await call('dispatchToContent("snapshot", { tabId: 1, maxNodes: 100 })');
+
+    assert.deepEqual(asked.map((a) => [a.frameId, a.maxNodes]), [[0, 100], [4, 60], [5, 20]]);
+    assert.equal(tree.uid, "f0e1");
+    assert.equal(tree.truncated, true);
+});
+
+test("a frame listed first cannot spend the whole snapshot before the top frame is read", async () => {
+    const asked = [];
+    const { call } = loadBackground({ frames: [EMBED, TOP], respond: spendingFrames({ cost: 100, asked }) });
+
+    const tree = await call('dispatchToContent("snapshot", { tabId: 1, maxNodes: 100 })');
+
+    assert.ok(tree, "the snapshot came back empty");
+    assert.equal(tree.uid, "f0e1");
+    assert.deepEqual(asked.map((a) => a.frameId), [0]);
+});
+
+test("find searches the top document first however the frames are listed", async () => {
+    const { call, sent } = loadBackground({
+        frames: [EMBED, TOP],
+        respond: (frameId) => ok(matchesFrom(frameId, frameId === 0 ? 1 : 60)),
+    });
+
+    const results = await call('dispatchToContent("find", { tabId: 1, selector: "a" })');
+
+    assert.equal(results.length, 50);
+    assert.equal(results[0].uid, "f0e0");
+    assert.deepEqual(sent.map((s) => s.frameId), [0, 3]);
+});
+
+test("frames that name each other as parents are still all asked, as listed", async () => {
+    const asked = [];
+    const loop = [TOP, { frameId: 7, parentFrameId: 8, url: "" }, { frameId: 8, parentFrameId: 7, url: "" }];
+    const { call } = loadBackground({ frames: loop, respond: spendingFrames({ cost: 1, asked }) });
+
+    await call('dispatchToContent("snapshot", { tabId: 1 })');
+
+    assert.deepEqual(asked.map((a) => a.frameId), [0, 7, 8]);
+});
+
+test("a selector target is tried in the top frame first however the frames are listed", async () => {
+    const { call, sent } = loadBackground({ frames: OUT_OF_ORDER, respond: () => ok("clicked") });
+
+    await call('dispatchToContent("click", { tabId: 1, selector: "#go" })');
+
+    assert.deepEqual(sent.map((s) => s.frameId), [0]);
+});
+
 test("the background's find cap is the content script's", async () => {
     const { call } = loadBackground({ respond: () => ok([]) });
     const content = extensionSource("content-target.js").match(/const MAX_FIND_RESULTS = (\d+);/);

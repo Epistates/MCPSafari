@@ -68,7 +68,7 @@ Several servers can run at once, one per MCP client, and they share your one key
 
 | Tool | Description |
 |-|-|
-| `handle_dialog` | Arm the next dialog (30-second expiry), or read its captured result |
+| `handle_dialog` | Arm the next dialog with `action` (30-second expiry), or read its captured result or what is armed |
 
 ### Screenshots
 
@@ -143,7 +143,7 @@ A name is built from what the snapshot shows. Content that is hidden (`aria-hidd
 
 Beyond the per-string caps a snapshot has a budget of 2,000,000 characters in all, counted across every string it carries. A page at the default node limit does not come near it; it is there for a request for many nodes on a page whose nodes each carry long strings. A snapshot that reaches it stops there and marks the root `truncated: true`, and the node whose later children were dropped carries `childrenTruncated: true`, the same as when it stops at `maxNodes`.
 
-On a page with iframes the budget and `maxNodes` cover the whole tab, not each frame. Frames are read in order, top frame first, each with what the ones before it left, and a frame that comes after either runs out is not read. The root is marked `truncated: true`, and such a frame is not listed in `unreachableFrames`, which is for frames that would not answer.
+On a page with iframes the budget and `maxNodes` cover the whole tab, not each frame. Frames are read in order, top frame first and each frame after the page that holds it, each with what the ones before it left, and a frame that comes after either runs out is not read. The root is marked `truncated: true`, and such a frame is not listed in `unreachableFrames`, which is for frames that would not answer.
 
 A snapshot also stops 30 levels below the page's `<body>`, and marks that cut the same way: the node at the limit carries `childrenTruncated: true` and reports only its own text, and the root `truncated: true`. Raising `maxNodes` does not reach further down; `find` does, and the UIDs it returns work like any other.
 
@@ -390,7 +390,7 @@ Interaction tools support `trace: true` and `traceDuration` to return a short pa
 
 Attribute mutation events carry the attribute's old and new value, cut to 512 characters with `truncated: true`. They never carry the `value` or `checked` attribute, because frameworks mirror what a user types into `value`, nor any attribute of a field the snapshot would redact, such as a password or one-time-code input. Those events say `valueOmitted: true` instead. When the attribute holds a URL, such as `href`, `src` or `action`, the old and new value are redacted like any other URL in a result.
 
-A trace watches the page from the start of the call until the call stops it. A call your client cancels still stops its trace, without waiting out `traceDuration`, and when a server's connection closes, the extension stops the traces that server left running. One that is never stopped anyway ends by itself 10 minutes after it started.
+A trace watches the page from the start of the call until the call stops it. A call your client cancels still stops its trace, without waiting out `traceDuration`, and when a server goes away, the extension stops the traces that server left running. A connection that drops is given 15 seconds to come back from the same server, which then stops its traces as usual, so a call whose connection blipped still gets its trace. One that is never stopped anyway ends by itself 10 minutes after it started.
 
 ### Bounded action batches
 
@@ -416,15 +416,21 @@ Once any step has run, a failure of the batch, including its final trace or snap
 
 ### Dialog automation
 
-Call `handle_dialog` before triggering an alert, confirm, or prompt. It arms one
-dialog for up to 30 seconds and says so; the next dialog consumes the policy and
-restores native APIs. Call it again to read the captured result, which names the
-action that answered the dialog and, for a prompt, the text it answered with.
-Reading does not rearm. A call made while a dialog is armed and has not come yet
-changes nothing, whatever its own `action`: the first call's action and deadline
-stand, and the reply says how long is left. Already-open native dialogs require
-user interaction. Navigation clears an armed policy; a disconnect leaves it armed
-only until its existing deadline. Captured fields are limited to 4,096 UTF-16 code
+Call `handle_dialog` with `action` (`accept` or `dismiss`) before triggering an
+alert, confirm, or prompt. It arms one dialog for up to 30 seconds and says so;
+the next dialog consumes the policy and restores native APIs. A later call with
+`action` replaces the armed one and restarts the 30 seconds, so an agent that
+armed `accept` can still decide to dismiss. `promptText` is what an accepted
+prompt answers, and needs `action`.
+
+Call it again to read the captured result, which names the action that answered
+the dialog and, for a prompt, the text it answered with. A call that finds a
+captured result returns it and arms nothing, with or without `action`, and says
+so when it was given one; call again with `action` to arm the next dialog.
+Without `action` and with nothing captured, it says what is armed and how long is
+left, or that nothing is. Already-open native dialogs require user
+interaction. Navigation clears an armed policy; a disconnect leaves it armed only
+until its existing deadline. Captured fields are limited to 4,096 UTF-16 code
 units with `truncated: true` when shortened.
 
 ### Capture and filter limits
