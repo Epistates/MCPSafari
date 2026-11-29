@@ -1439,9 +1439,21 @@ actor SafariMCPServer {
         }
         let stopArgs = args
         let traceID = traceSession.id
-        return try await Task {
-            try await self.send("stop_trace", stopArgs, params: ["id": AnyCodable(traceID)])
-        }.value
+        do {
+            return try await Task {
+                try await self.send("stop_trace", stopArgs, params: ["id": AnyCodable(traceID)])
+            }.value
+        } catch let error as WebSocketBridge.BridgeError {
+            // Safari wasn't back within what the call had left, or went away
+            // before answering. The extension keeps a dropped connection's traces
+            // for a while, so the stop is sent again when the profile is back
+            // (`holdTraceStop`). One that did arrive leaves the second nothing to
+            // stop, and it answers that the trace was not found.
+            if let tab = traceSession.tab, error.isDisconnection {
+                await bridge.holdTraceStop(traceID: traceID, tabID: tab.tabID, profileIndex: tab.profileIndex)
+            }
+            throw error
+        }
     }
 
     private func waitAfterAction(_ args: [String: Value]) async throws -> BridgeResponse? {

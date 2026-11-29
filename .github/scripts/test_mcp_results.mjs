@@ -1014,3 +1014,46 @@ test("a client that introduces itself after Safari connected is named to it", { 
     const reported = (await ask("tools/call", { name: "status", arguments: {} })).structuredContent;
     assert.deepEqual(reported.instance.client, { name: "late-client", version: "3.0" });
 });
+
+// A trace's stop waits for Safari only as long as its call has left, which in a
+// batch can be a moment. The extension keeps a dropped connection's traces for
+// the server to stop when it is back, so the stop has to come then, or the trace
+// watches the page until its own 10-minute limit.
+test("a trace stop that found no connection is sent when Safari is back", { timeout: 30000 }, async (t) => {
+    const { ask, port, tokenFile } = await startServer(t, "trace-stop-test");
+    const token = await readFile(tokenFile, "utf8");
+    const context = await startExtension(t, port, token);
+    runInContext(`
+        globalThis.seen = [];
+        handleRequest = async (request) => {
+            seen.push({ action: request.action, params: request.params });
+            if (request.action === "start_trace") {
+                return { id: request.id, success: true, data: "trace-a", resolvedTabId: 7 };
+            }
+            if (request.action === "click") {
+                // Cut off mid-call, and kept off until the batch has given up.
+                authTokensByPort.delete(${port});
+                connections.get(${port}).ws.close();
+                return new Promise(() => {});
+            }
+            return { id: request.id, success: true, data: "{}", resolvedTabId: 7 };
+        };
+    `, context);
+    const stops = () => JSON.parse(runInContext(
+        "JSON.stringify(seen.filter(({ action }) => action === 'stop_trace').map(({ params }) => [params.id, params.tabId]))",
+        context
+    ));
+
+    const batch = await ask("tools/call", {
+        name: "run_steps",
+        arguments: { timeout: 2, trace: true, traceDuration: 0, steps: [{ tool: "click", arguments: { selector: "body" } }] },
+    });
+    assert.equal(batch.isError, true);
+    assert.deepEqual(stops(), []);
+
+    runInContext(`authTokensByPort.set(${port}, ${JSON.stringify(token)}); connectToPort(${port});`, context);
+    for (let attempt = 0; attempt < 100 && stops().length === 0; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.deepEqual(stops(), [["trace-a", 7]]);
+});

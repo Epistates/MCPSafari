@@ -390,7 +390,7 @@ Interaction tools support `trace: true` and `traceDuration` to return a short pa
 
 Attribute mutation events carry the attribute's old and new value, cut to 512 characters with `truncated: true`. They never carry the `value` or `checked` attribute, because frameworks mirror what a user types into `value`, nor any attribute of a field the snapshot would redact, such as a password or one-time-code input. Those events say `valueOmitted: true` instead. When the attribute holds a URL, such as `href`, `src` or `action`, the old and new value are redacted like any other URL in a result.
 
-A trace watches the page from the start of the call until the call stops it. A call your client cancels still stops its trace, without waiting out `traceDuration`, and when a server goes away, the extension stops the traces that server left running. A connection that drops is given 15 seconds to come back from the same server, which then stops its traces as usual, so a call whose connection blipped still gets its trace. One that is never stopped anyway ends by itself 10 minutes after it started.
+A trace watches the page from the start of the call until the call stops it. A call your client cancels still stops its trace, without waiting out `traceDuration`, and when a server goes away, the extension stops the traces that server left running. A connection that drops is given 15 seconds to come back from the same server, which then stops its traces as usual, so a call whose connection blipped still gets its trace. A stop that ran out of time waiting for Safari to come back is sent when that profile reconnects. One that is never stopped anyway ends by itself 10 minutes after it started.
 
 ### Bounded action batches
 
