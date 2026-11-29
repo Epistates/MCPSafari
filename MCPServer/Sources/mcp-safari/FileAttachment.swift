@@ -121,6 +121,10 @@ enum FileAttachmentLoader {
                     Darwin.close(descriptor)
                     throw FileAttachmentError("\(url.path) is not a readable regular file")
                 }
+                guard fitsLimit(total: totalBytes, adding: info.st_size) else {
+                    Darwin.close(descriptor)
+                    throw limitError
+                }
                 let name = url.lastPathComponent
                 files.append(OpenedFile(
                     name: name,
@@ -130,13 +134,20 @@ enum FileAttachmentLoader {
                     modified: FileStamp(info)
                 ))
                 totalBytes += Int(info.st_size)
-                guard totalBytes <= maxTotalBytes else { throw limitError }
             }
         } catch {
             close(files)
             throw error
         }
         return files
+    }
+
+    /// Whether a file of `size` bytes fits beside the `total` already taken. Asked
+    /// before the size is added, so the total never passes the limit and the sum
+    /// cannot overflow, whatever a filesystem reports: a network or FUSE one can
+    /// report any size, negative included.
+    static func fitsLimit(total: Int, adding size: off_t) -> Bool {
+        size >= 0 && size <= off_t(maxTotalBytes - total)
     }
 
     static func close(_ files: [OpenedFile]) {

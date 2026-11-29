@@ -73,6 +73,21 @@ struct FileAttachmentTests {
         }
     }
 
+    /// A network or FUSE filesystem can report any size, and adding one near
+    /// Int.max to the running total ended the process before the limit was
+    /// checked. No local disk makes a file that large, so the rule is tested on
+    /// the numbers.
+    @Test func aReportedSizeIsCheckedBeforeItIsAdded() {
+        let limit = FileAttachmentLoader.maxTotalBytes
+        #expect(FileAttachmentLoader.fitsLimit(total: 0, adding: off_t(limit)))
+        #expect(FileAttachmentLoader.fitsLimit(total: limit, adding: 0))
+        #expect(FileAttachmentLoader.fitsLimit(total: limit - 10, adding: 10))
+        #expect(!FileAttachmentLoader.fitsLimit(total: limit - 10, adding: 11))
+        #expect(!FileAttachmentLoader.fitsLimit(total: 1, adding: off_t.max))
+        #expect(!FileAttachmentLoader.fitsLimit(total: 0, adding: off_t.max))
+        #expect(!FileAttachmentLoader.fitsLimit(total: 0, adding: -1))
+    }
+
     /// App Store Connect takes previews up to 500 MB, so a file that size has to
     /// fit in one call.
     @Test func theLimitFitsAnAppStorePreview() {
