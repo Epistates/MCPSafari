@@ -9,8 +9,12 @@ const source = backgroundScriptSource();
 
 // The user's own tab is 1. Every tab `tabs_create` makes is numbered from 101,
 // and the one in a new window is 200. `session` is what storage.session holds
-// when the page loads, as after Safari suspended and woke it.
-function loadBackground({ session = {}, tabs: extraTabs = [] } = {}) {
+// when the page loads, as after Safari suspended and woke it. `windowOpens` is
+// what a new window does: Safari's answer, and the tabs it then lists. `clock`,
+// when given, is the page's `Date.now()`.
+const ONE_NEW_WINDOW = { reply: { id: 9 }, tabs: [{ id: 200, windowId: 9, index: 0, active: true, url: "", title: "" }] };
+
+function loadBackground({ session = {}, tabs: extraTabs = [], windowOpens = ONE_NEW_WINDOW, clock } = {}) {
     const tabs = [{ id: 1, windowId: 1, index: 0, active: true, url: "https://user.example/", title: "User" }, ...extraTabs];
     const removed = [];
     const listeners = { created: [], removed: [] };
@@ -60,8 +64,8 @@ function loadBackground({ session = {}, tabs: extraTabs = [] } = {}) {
             update: async () => {},
             getLastFocused: async () => ({ id: 1, left: 0, top: 0, width: 800, height: 600 }),
             create: async () => {
-                tabs.push({ id: 200, windowId: 9, index: 0, active: true, url: "", title: "" });
-                return { id: 9 };
+                tabs.push(...windowOpens.tabs);
+                return windowOpens.reply;
             },
         },
     };
@@ -71,7 +75,7 @@ function loadBackground({ session = {}, tabs: extraTabs = [] } = {}) {
         browser,
         clearTimeout() {},
         console: { error() {}, log() {}, warn() {} },
-        Date,
+        Date: clock ? { now: () => clock.now } : Date,
         Error,
         Promise,
         URL,
@@ -142,6 +146,58 @@ test("a tab tabs_create opened in a new window can be closed", async () => {
 
     assert.equal(response.success, true, response.error);
     assert.deepEqual(harness.removed, [200]);
+});
+
+// Safari named a window that is new and listed no tab in it in time, so the call
+// refused. The tab Safari then reports created in that window is the call's.
+test("a tab created soon after in the new window Safari named is the agent's", async () => {
+    const clock = { now: 1_000_000 };
+    const harness = loadBackground({ windowOpens: { reply: { id: 9 }, tabs: [] }, clock });
+
+    const refused = await harness.request("tabs_create", { newWindow: true });
+    assert.equal(refused.success, false);
+    assert.match(refused.error, /ask the user/i);
+
+    clock.now += 2000;
+    await harness.pageOpensTab({ id: 200, windowId: 9 });
+    await harness.pageOpensTab({ id: 201, windowId: 1 });
+
+    assert.equal((await harness.request("tabs_close", { tabId: 200 })).success, true);
+    assert.equal((await harness.request("tabs_close", { tabId: 201 })).errorCode, "tab_not_owned");
+});
+
+test("a tab created in that window later, or a second one, is not", async () => {
+    const clock = { now: 1_000_000 };
+    const harness = loadBackground({ windowOpens: { reply: { id: 9 }, tabs: [] }, clock });
+    await harness.request("tabs_create", { newWindow: true });
+
+    await harness.pageOpensTab({ id: 200, windowId: 9 });
+    await harness.pageOpensTab({ id: 202, windowId: 9 });
+    clock.now += 60_000;
+    await harness.pageOpensTab({ id: 203, windowId: 9 });
+
+    assert.equal((await harness.request("tabs_close", { tabId: 202 })).errorCode, "tab_not_owned");
+    assert.equal((await harness.request("tabs_close", { tabId: 203 })).errorCode, "tab_not_owned");
+});
+
+// Two new windows, and an answer that names neither: one may be the user's,
+// opened with Command+N while the call ran, and an agent must not close it.
+test("a new window tabs_create couldn't single out records none of the new tabs", async () => {
+    const harness = loadBackground({
+        windowOpens: {
+            reply: {},
+            tabs: [
+                { id: 21, windowId: 30, index: 0, active: true, url: "", title: "" },
+                { id: 22, windowId: 31, index: 0, active: true, url: "", title: "" },
+            ],
+        },
+    });
+
+    assert.equal((await harness.request("tabs_create", { newWindow: true })).success, false);
+
+    assert.equal((await harness.request("tabs_close", { tabId: 21 })).errorCode, "tab_not_owned");
+    assert.equal((await harness.request("tabs_close", { tabId: 22 })).errorCode, "tab_not_owned");
+    assert.deepEqual(harness.removed, []);
 });
 
 test("any server may close a tab another server's agent opened", async () => {
