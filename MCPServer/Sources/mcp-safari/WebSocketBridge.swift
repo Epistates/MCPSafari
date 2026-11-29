@@ -324,9 +324,12 @@ actor WebSocketBridge {
     static let maxPortCount: UInt16 = 64
 
     /// The last port of a sweep of `count` ports from `first`, held at 65535 so a
-    /// range near the top of the port space shortens instead of wrapping.
+    /// range near the top of the port space shortens instead of wrapping. Port 0
+    /// asks the system for any free port, which is one attempt rather than the
+    /// start of a range, so the count does not apply to it.
     static func lastPort(from first: UInt16, count: UInt16) -> UInt16 {
-        UInt16(min(UInt32(UInt16.max), UInt32(first) + UInt32(max(count, 1)) - 1))
+        guard first != 0 else { return 0 }
+        return UInt16(min(UInt32(UInt16.max), UInt32(first) + UInt32(max(count, 1)) - 1))
     }
 
     private func makeWebSocketParameters(for port: NWEndpoint.Port) -> NWParameters {

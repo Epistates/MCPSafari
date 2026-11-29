@@ -159,7 +159,8 @@ let usageText = """
       -V, --version         Show the version and exit
 
     DOCTOR OPTIONS:
-      -p, --port <n>        First port whose token file to check (default: 8089)
+      -p, --port <n>        First port whose token file to check, or 0 for a token at any port
+                            (default: 8089)
           --port-range <n>  Ports to check from --port, 1 through 64 (default: 10)
           --json            Emit the report as JSON
 
@@ -415,9 +416,13 @@ enum Doctor {
             checks.append(extensionCopiesCheck(registeredCopies, installedApp: paths.appURL))
         }
 
+        // A server on port 0 writes its token under whichever port the system gave
+        // it, so for 0 a token at any port the extension dials will do.
         checks.append(tokenFileCheck(
             in: paths.tokenDirectoryURL,
-            ports: port...WebSocketBridge.lastPort(from: port, count: portCount)
+            ports: port == 0
+                ? WebSocketBridge.minPort...UInt16.max
+                : port...WebSocketBridge.lastPort(from: port, count: portCount)
         ))
 
         checks.append(tokenPathCheck(for: paths.tokenDirectoryURL))

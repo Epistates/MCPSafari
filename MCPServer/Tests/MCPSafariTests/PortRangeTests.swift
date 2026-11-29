@@ -161,6 +161,30 @@ struct PortRangeTests {
         #expect(WebSocketBridge.lastPort(from: 9000, count: 0) == 9000)
     }
 
+    /// Port 0 asks the system for any free port, which is one attempt and not the
+    /// start of a range: the range made it 0 through 9, a sweep that would have
+    /// tried ports 1 to 9 had the first bind failed, and `status` reported that.
+    @Test func portZeroIsOneAttemptWhateverTheRange() async throws {
+        #expect(WebSocketBridge.lastPort(from: 0, count: 10) == 0)
+        #expect(WebSocketBridge.lastPort(from: 0, count: 64) == 0)
+        #expect(
+            try parseCommand(arguments: ["--port", "0", "--port-range", "64"], environment: [:])
+                == .serve(port: 0, portCount: 64, logLevel: .notice)
+        )
+
+        try FileManager.default.createDirectory(at: tokenRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tokenRoot) }
+        let bridge = try WebSocketBridge(port: 0, logger: Logger(label: "PortRangeTests"), tokenRoot: tokenRoot)
+        await bridge.start()
+        defer { Task { await bridge.stop() } }
+
+        let status = await bridge.status()
+        #expect(status.listener == .listening)
+        #expect(status.requestedPort == 0)
+        #expect(status.lastPort == 0)
+        #expect(status.port >= WebSocketBridge.minPort)
+    }
+
     // MARK: - The sweep
 
     /// The default was a hard-coded ten, so a user whose first ten ports were all
@@ -275,6 +299,32 @@ struct PortRangeTests {
         let missed = Doctor.tokenFileCheck(in: tokens, ports: 8089...8091)
         #expect(missed.status == .warning)
         #expect(missed.message == "No authentication token file exists for ports 8089-8091 in \(tokens.path).")
+    }
+
+    /// A server started with `--port 0` writes its token under whatever port the
+    /// system gave it, so the doctor looked for one at ports 0 to 9 and warned
+    /// that none existed beside a working server's token.
+    @Test func doctorOnPortZeroFindsATokenAtAnyPort() throws {
+        let tokens = tokenRoot.appendingPathComponent("tokens", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tokenRoot) }
+        let paths = DoctorPaths(
+            executableURL: tokenRoot.appendingPathComponent("mcp-safari"),
+            appURL: tokenRoot.appendingPathComponent("MCPSafari.app"),
+            tokenDirectoryURL: tokens
+        )
+        func tokenCheck() -> DiagnosticCheck? {
+            Doctor.inspect(paths: paths, port: 0, tokenRootOverride: nil).checks.first { $0.code == "token_file" }
+        }
+
+        try FileManager.default.createDirectory(at: tokens, withIntermediateDirectories: true)
+        let missing = try #require(tokenCheck())
+        #expect(missing.status == .warning)
+        #expect(missing.message == "No authentication token file exists for ports 1024-65535 in \(tokens.path).")
+
+        try writeToken(52117, mode: 0o600, in: tokens)
+        let found = try #require(tokenCheck())
+        #expect(found.status == .ok)
+        #expect(found.message.hasSuffix("52117."))
     }
 
     @Test func doctorNamesTheOnePortWhenTheRangeIsOne() throws {
