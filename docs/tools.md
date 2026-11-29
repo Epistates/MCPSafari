@@ -143,6 +143,8 @@ A name is built from what the snapshot shows. Content that is hidden (`aria-hidd
 
 Beyond the per-string caps a snapshot has a budget of 2,000,000 characters in all, counted across every string it carries. A page at the default node limit does not come near it; it is there for a request for many nodes on a page whose nodes each carry long strings. A snapshot that reaches it stops there and marks the root `truncated: true`, and the node whose later children were dropped carries `childrenTruncated: true`, the same as when it stops at `maxNodes`.
 
+On a page with iframes the budget and `maxNodes` cover the whole tab, not each frame. Frames are read in order, top frame first, each with what the ones before it left, and a frame that comes after either runs out is not read. The root is marked `truncated: true`, and such a frame is not listed in `unreachableFrames`, which is for frames that would not answer.
+
 ### Tab handles
 
 `tabId` is a handle such as `p0t5`, meaning tab 5 of profile 0. Read handles out of `tabs_context` rather than composing them.

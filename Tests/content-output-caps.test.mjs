@@ -212,6 +212,28 @@ test("a snapshot stops at its character budget and says so", async () => {
     assert.ok(JSON.stringify(data).length < 2200000, "stopped near the budget, not at the end");
 });
 
+// A page's frames share one budget. The background asks each frame after the
+// first with what the ones before it left, and needs to hear what is left.
+test("a snapshot reports what it left of its budget", async () => {
+    const { call } = loadContent(tree(3));
+
+    const { data } = await call("snapshot", { maxNodes: 10 });
+
+    assert.deepEqual({ ...data.budgetLeft }, { nodes: 6, chars: 2000000 });
+});
+
+test("a snapshot asked with what earlier frames left stops there", async () => {
+    const body = el("body");
+    body.childNodes = Array.from({ length: 50 }, () => pageEl("a", { textContent: "y".repeat(500) }));
+    const { call } = loadContent(body);
+
+    const { data } = await call("snapshot", { charsLeft: 1200 });
+
+    assert.equal(data.truncated, true);
+    assert.equal(data.children.length, 3, "500 characters a link: the third goes over and stops it");
+    assert.ok(data.budgetLeft.chars <= 0);
+});
+
 test("a snapshot well inside the character budget is not cut by it", async () => {
     const body = el("body");
     body.childNodes = Array.from({ length: 1500 }, () => pageEl("a", {

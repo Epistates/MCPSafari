@@ -387,6 +387,56 @@ test("find holds a page with many frames to one cap, and stops asking once it is
     assert.deepEqual(sent.map((s) => s.frameId), [0, 3]);
 });
 
+// A frame that spends `cost` nodes of what it is asked for, the way the content
+// script reports it, and `chars` characters of a 2,000,000 budget.
+function spendingFrames({ cost, chars = 1000, asked }) {
+    return (frameId, message) => {
+        const { maxNodes = 2000, charsLeft = 2_000_000 } = message.params;
+        asked.push({ frameId, maxNodes, charsLeft });
+        const spent = Math.min(cost, maxNodes);
+        return ok({
+            uid: `f${frameId}e1`,
+            tag: "body",
+            ...(spent < cost ? { truncated: true } : {}),
+            budgetLeft: { nodes: maxNodes - spent, chars: charsLeft - chars },
+        });
+    };
+}
+
+test("a snapshot spends one node budget across the frames, in order", async () => {
+    const asked = [];
+    const { call } = loadBackground({ frames: FRAMES, respond: spendingFrames({ cost: 40, asked }) });
+
+    const tree = await call('dispatchToContent("snapshot", { tabId: 1, maxNodes: 100 })');
+
+    // 40 and 40 leave 20 for the third frame, which it runs out of.
+    assert.deepEqual(asked.map((a) => [a.frameId, a.maxNodes]), [[0, 100], [3, 60], [4, 20]]);
+    assert.equal(tree.truncated, true);
+    // Not reached because the budget ran out, which is not the same as not answering.
+    assert.equal("unreachableFrames" in tree, false);
+    assert.equal(JSON.stringify(tree).includes("budgetLeft"), false);
+});
+
+test("a snapshot spends one character budget across the frames", async () => {
+    const asked = [];
+    const { call } = loadBackground({ frames: FRAMES, respond: spendingFrames({ cost: 1, chars: 1_500_000, asked }) });
+
+    const tree = await call('dispatchToContent("snapshot", { tabId: 1 })');
+
+    assert.deepEqual(asked.map((a) => [a.frameId, a.charsLeft]), [[0, 2_000_000], [3, 500_000]]);
+    assert.equal(tree.truncated, true);
+});
+
+test("a snapshot whose frames fit the budget is not marked", async () => {
+    const asked = [];
+    const { call } = loadBackground({ frames: FRAMES, respond: spendingFrames({ cost: 5, asked }) });
+
+    const tree = await call('dispatchToContent("snapshot", { tabId: 1 })');
+
+    assert.equal(asked.length, 4);
+    assert.equal(tree.truncated, undefined);
+});
+
 test("the background's find cap is the content script's", async () => {
     const { call } = loadBackground({ respond: () => ok([]) });
     const content = extensionSource("content-target.js").match(/const MAX_FIND_RESULTS = (\d+);/);

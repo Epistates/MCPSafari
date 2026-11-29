@@ -145,11 +145,24 @@
         const root = document.body || document.documentElement;
         for (const shadowRoot of allRoots()) watchForPasswordFields(shadowRoot);
         const requested = Number(params.maxNodes);
-        const budget = { remaining: requested > 0 ? requested : MAX_SNAPSHOT_NODES, chars: 0, cut: false };
+        // A page's frames share one budget, spent in order, so the background
+        // asks each frame after the first with what the ones before it left:
+        // `maxNodes` for the nodes, `charsLeft` for the characters. The rest of
+        // the character ceiling counts as spent already.
+        const charsLeft = Number(params.charsLeft);
+        const allowed = charsLeft > 0 ? Math.min(charsLeft, MAX_SNAPSHOT_CHARS) : MAX_SNAPSHOT_CHARS;
+        const budget = {
+            remaining: requested > 0 ? requested : MAX_SNAPSHOT_NODES,
+            chars: MAX_SNAPSHOT_CHARS - allowed,
+            cut: false,
+        };
         const tree = buildTree(root, 0, budget);
         // Marked on the root as well, so a caller reading the top of a large
         // tree can tell a cut snapshot from a complete one without scanning it.
         if (tree && budget.cut) tree.truncated = true;
+        // For the background to hand on to the next frame. It takes this off
+        // before the snapshot leaves the extension.
+        if (tree) tree.budgetLeft = { nodes: budget.remaining, chars: MAX_SNAPSHOT_CHARS - budget.chars };
         return tree;
     }
 

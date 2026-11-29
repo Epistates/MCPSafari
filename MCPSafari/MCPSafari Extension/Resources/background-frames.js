@@ -129,18 +129,38 @@ async function waitInAnyFrame(tabId, message, frames) {
 // Reads the whole tab as one tree by asking each frame for its own and hanging
 // each result on the <iframe> that hosts it, so an agent sees the page the way
 // a person does instead of a top frame with holes in it.
+//
+// The node limit and the character budget are the snapshot's, not each
+// frame's: asked with the same ones, every frame spent them in full, so
+// `maxNodes` held for none but a single-frame page, and a page with enough
+// frames ran past the bridge's reply limit and failed outright instead of
+// being cut. Each frame reports what it left (`budgetLeft`), the next is asked
+// with that, and the frames after it runs out are not asked.
 async function snapshotAcrossFrames(tabId, params) {
     const { frames, enumerated } = await listFrames(tabId);
     const trees = new Map();
     const unreachable = enumerated ? [] : [{ ...FRAME_ENUMERATION_FAILED }];
+    let left = null;
+    let cut = false;
     for (const frame of frames) {
+        if (left && (left.nodes <= 0 || left.chars <= 0)) {
+            cut = true;
+            break;
+        }
+        const frameParams = left ? { ...params, maxNodes: left.nodes, charsLeft: left.chars } : params;
         try {
             const tree = await sendToContentScript(
                 tabId,
-                { action: "snapshot", params },
+                { action: "snapshot", params: frameParams },
                 frame.frameId
             );
-            if (tree) trees.set(frame.frameId, tree);
+            if (tree) {
+                if (tree.budgetLeft) left = tree.budgetLeft;
+                delete tree.budgetLeft;
+                // A frame cut short leaves the whole page short.
+                if (tree.truncated) cut = true;
+                trees.set(frame.frameId, tree);
+            }
         } catch (err) {
             if (frame.frameId === 0) throw err;
             // A subframe that will not answer leaves a hole, and a tree with a
@@ -163,6 +183,10 @@ async function snapshotAcrossFrames(tabId, params) {
     const root = trees.get(0);
     if (root) {
         spliceFrames(root, 0, childFrames, trees);
+        // Frames the budget left unread are not unreachable: they would have
+        // answered, and are missing only because the snapshot was full. The
+        // root says the tree was cut instead.
+        if (cut) root.truncated = true;
         if (unreachable.length > 0) root.unreachableFrames = unreachable;
     }
     return root;
