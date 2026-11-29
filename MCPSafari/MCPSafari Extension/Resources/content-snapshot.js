@@ -158,12 +158,6 @@
         return Array.from(element.children);
     }
 
-    // Text belongs to whichever tree renders it, so a shadow host reports its
-    // shadow content instead of light children a slot placed somewhere else.
-    function renderedTextRoot(element) {
-        return element.shadowRoot || element;
-    }
-
     // `shadowRoot` is null both for "no shadow root" and for a closed one, so a
     // closed root can only be inferred: a custom element that occupies space
     // while reporting no content of its own is rendering something we cannot
@@ -351,9 +345,13 @@
     }
 
     // Text of an element's direct text-node children only, in document order.
+    // The children are the flattened ones: a shadow host's text is its shadow
+    // root's, and a slot's is what is assigned to it, falling back to its own
+    // children when nothing is. Reading a slot's own children left the button
+    // in `<button><slot></slot></button>` empty however it was labelled.
     function ownTextContent(element) {
         let text = "";
-        for (const child of renderedTextRoot(element).childNodes) {
+        for (const child of renderedChildNodes(element)) {
             if (child.nodeType === Node.TEXT_NODE) text += child.textContent;
         }
         return text;
