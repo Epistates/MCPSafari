@@ -114,11 +114,18 @@ func parseCommand(
     if doctorMode { return .doctor(port: port, portCount: portCount, json: json) }
 
     // An explicit flag beats --verbose, which beats the environment. MCP client
-    // configs can set env but not always argv, so both need to work.
-    let fromEnvironment = environment["MCP_SAFARI_LOG_LEVEL"].map { value -> Logger.Level in
-        Logger.Level(rawValue: value.lowercased()) ?? defaultLogLevel
+    // configs can set env but not always argv, so both need to work. A value
+    // that would be used and is not a level is an error, as for the flag: it
+    // used to run the server at the default level, and the user had no way to
+    // tell their setting was being ignored.
+    if logLevel == nil, !verbose, let text = environment[logLevelEnvironmentVariable]?
+        .trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+        guard let parsed = Logger.Level(rawValue: text.lowercased()) else {
+            throw CLIError(description: "Unknown log level in \(logLevelEnvironmentVariable): \(text). \(logLevelUsage)")
+        }
+        logLevel = parsed
     }
-    let resolved = logLevel ?? (verbose ? .debug : nil) ?? fromEnvironment ?? defaultLogLevel
+    let resolved = logLevel ?? (verbose ? .debug : nil) ?? defaultLogLevel
 
     // The flag beats the environment here too. A value that is set and unusable
     // is an error, for the same reason as the port range: the user would
@@ -136,6 +143,7 @@ private func portCount(from text: String) -> UInt16? {
 }
 
 let portRangeEnvironmentVariable = "MCP_SAFARI_PORT_RANGE"
+let logLevelEnvironmentVariable = "MCP_SAFARI_LOG_LEVEL"
 let portCountUsage = "a whole number of ports from 1 through \(WebSocketBridge.maxPortCount)"
 let logLevelUsage = "Use trace, debug, info, notice, warning, error, or critical."
 

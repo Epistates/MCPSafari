@@ -184,7 +184,7 @@ Every connected profile is drivable. `tabs_context` lists the tabs of all of the
 | `--help` / `-h` | Print usage and exit |
 | `--version` / `-V` | Print the version and exit |
 
-Logs go to stderr. The default level is `notice`; use `--log-level info` for startup and connection messages, or `--verbose` for debug logs. Clients that pass environment variables but not arguments can set `MCP_SAFARI_LOG_LEVEL`. An explicit flag takes precedence.
+Logs go to stderr. The default level is `notice`; use `--log-level info` for startup and connection messages, or `--verbose` for debug logs. Clients that pass environment variables but not arguments can set `MCP_SAFARI_LOG_LEVEL`. An explicit flag takes precedence. A value that is not one of the levels stops the server with a message saying so, as it does for the flag.
 
 Diagnose an installation without starting the MCP server:
 
