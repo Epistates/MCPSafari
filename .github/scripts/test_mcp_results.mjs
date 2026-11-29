@@ -510,6 +510,29 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
     });
     assert.deepEqual(sentSince(start), ["click:5"]);
 
+    // A traced call the client cancels still stops its trace. Cancelled while it
+    // waited out `traceDuration`, it gave up on the stop as well, because the
+    // bridge refuses a send from a cancelled task, and the trace watched the page
+    // until it navigated.
+    const sentEventually = async (entry, label) => {
+        const deadline = Date.now() + 5000;
+        while (!sentSince(start).includes(entry)) {
+            if (Date.now() > deadline) throw new Error(`Timed out: ${label}`);
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+    };
+    start = requests.length;
+    const cancelledCall = nextId++;
+    send({
+        id: cancelledCall,
+        method: "tools/call",
+        params: { name: "click", arguments: { selector: "body", tabId: "p0t7", trace: true, traceDuration: 20 } },
+    });
+    await sentEventually("click:7", "the traced click");
+    send({ method: "notifications/cancelled", params: { requestId: cancelledCall, reason: "The user pressed Esc" } });
+    await sentEventually("stop_trace:7", "stop_trace after the cancel");
+    assert.deepEqual(sentSince(start), ["start_trace:7", "click:7", "stop_trace:7"]);
+
     // A wrong-typed argument is refused before the extension hears of the call.
     // Reading it as absent would have run the call with a default the caller
     // never asked for: bringToFront "false" activates the tab, and a status

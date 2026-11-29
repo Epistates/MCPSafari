@@ -1343,11 +1343,18 @@ actor SafariMCPServer {
         if let tab = traceSession.tab {
             args["tabId"] = .string(tab.description)
         }
+        // A call the client cancels still stops its trace, which would otherwise
+        // watch the page until it navigates. Cancelling cuts the duration short,
+        // and the stop is sent from a task of its own, because the bridge refuses
+        // a send from a cancelled task before anything goes out.
         if waitForDuration, traceSession.duration > 0 {
-            try await Task.sleep(for: .seconds(min(traceSession.duration, Self.batchRemaining(args))))
+            try? await Task.sleep(for: .seconds(min(traceSession.duration, Self.batchRemaining(args))))
         }
-
-        return try await send("stop_trace", args, params: ["id": AnyCodable(traceSession.id)])
+        let stopArgs = args
+        let traceID = traceSession.id
+        return try await Task {
+            try await self.send("stop_trace", stopArgs, params: ["id": AnyCodable(traceID)])
+        }.value
     }
 
     private func waitAfterAction(_ args: [String: Value]) async throws -> BridgeResponse? {
