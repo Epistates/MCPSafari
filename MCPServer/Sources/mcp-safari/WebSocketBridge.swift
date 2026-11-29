@@ -781,29 +781,44 @@ actor WebSocketBridge {
 
     /// Send a request to one profile's extension instance and await the correlated
     /// response. `profileIndex` nil drives `activeProfileID`.
+    ///
+    /// `timeout` covers the whole call, including any wait for Safari to connect,
+    /// so a call that waited has only the rest of it for the reply. The cap on
+    /// requests in flight is checked once that wait is over, and nothing suspends
+    /// between the check and the request being registered. Checked before the
+    /// wait, it let through every call that waited out a reconnect, however many.
     func send(
         action: String,
         params: [String: AnyCodable] = [:],
         timeout: TimeInterval = 30,
         profileIndex: Int? = nil
     ) async throws -> BridgeResponse {
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        try await waitForConnection(profileIndex: profileIndex, timeout: .seconds(timeout))
         guard pendingRequests.count < Self.maxPendingRequests else {
             throw BridgeError.extensionError("Too many in-flight requests (maximum \(Self.maxPendingRequests)). Wait for pending operations to finish.")
         }
-        try await waitForConnection(profileIndex: profileIndex, timeout: .seconds(timeout))
+        // Safari connected just as the call's time ran out. Nothing has been sent,
+        // so this is the retryable failure of a call that found no extension.
+        let left = deadline - ProcessInfo.processInfo.systemUptime
+        guard left > 0 else { throw noConnectionError(profileIndex: profileIndex) }
         let connection = try connection(forProfileIndex: profileIndex)
-        return try await send(action: action, params: params, timeout: timeout, on: connection)
+        return try await send(action: action, params: params, timeout: timeout, on: connection, replyWithin: left)
     }
 
     /// Sends on one connection, whichever profile it serves now. A request that
     /// runs out of time is followed by a trivial check on the same connection, so
     /// the failure can say whether the extension has stopped answering altogether
     /// or only this call is stuck. The check itself is never checked on.
+    ///
+    /// The reply is waited for `replyWindow`, or `timeout` when none is given. A
+    /// failure still reports `timeout`, which is the time the caller asked for.
     private func send(
         action: String,
         params: [String: AnyCodable],
         timeout: TimeInterval,
         on connection: BridgeConnection,
+        replyWithin replyWindow: TimeInterval? = nil,
         checkOnTimeout: Bool = true
     ) async throws -> BridgeResponse {
         let connectionID = connection.id
@@ -827,7 +842,7 @@ actor WebSocketBridge {
             return try await withCheckedThrowingContinuation { responseContinuation in
                 let timeoutTask = Task { [weak self] in
                     do {
-                        try await Task.sleep(for: .seconds(timeout))
+                        try await Task.sleep(for: .seconds(replyWindow ?? timeout))
                     } catch { return }
                     guard checkOnTimeout else {
                         await self?.removePendingAndResume(
