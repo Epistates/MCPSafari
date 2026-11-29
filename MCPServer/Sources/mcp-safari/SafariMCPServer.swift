@@ -123,7 +123,7 @@ actor SafariMCPServer {
                     )
                 )
             }
-            return await self.handleToolCall(params)
+            return try await self.handleToolCall(params)
         }
     }
 
@@ -148,22 +148,29 @@ actor SafariMCPServer {
 
     /// A call from a client. Its arguments are checked against the tool's schema
     /// before anything runs, and `_batchDeadline` is no argument a client may give.
-    private func handleToolCall(_ params: CallTool.Parameters) async -> CallTool.Result {
+    ///
+    /// A call the client cancelled throws `CancellationError`, which is how the
+    /// SDK knows to send no response: the protocol asks that a cancelled request
+    /// go unanswered. Inside, a cancellation can surface as an ordinary failure,
+    /// or arrive as the call finishes, so it is checked once on the way out. What
+    /// the call got to is dropped with it. Its client has stopped waiting, and a
+    /// failure would claim more than is known, since work already sent to Safari
+    /// may have run.
+    func handleToolCall(_ params: CallTool.Parameters) async throws -> CallTool.Result {
         let args = params.arguments ?? [:]
         do {
             try Self.preflight(tool: params.name, arguments: args)
         } catch {
             return Self.failureResult(toolFailure(for: error))
         }
-        guard Self.declaresTool(params.name), !Self.readOnlyTools.contains(params.name) else {
-            return await dispatch(tool: params.name, arguments: args)
+        let result: CallTool.Result
+        if Self.declaresTool(params.name), !Self.readOnlyTools.contains(params.name) {
+            result = try await focusLock.withLock { await dispatch(tool: params.name, arguments: args) }
+        } else {
+            result = await dispatch(tool: params.name, arguments: args)
         }
-        do {
-            return try await focusLock.withLock { await dispatch(tool: params.name, arguments: args) }
-        } catch {
-            // Cancelled while queued: it never ran.
-            return Self.failureResult(toolFailure(for: error))
-        }
+        try Task.checkCancellation()
+        return result
     }
 
     /// Runs a tool whose arguments are already checked. A `run_steps` batch checks
