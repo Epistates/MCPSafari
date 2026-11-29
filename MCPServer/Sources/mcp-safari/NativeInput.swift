@@ -772,11 +772,14 @@ extension SafariMCPServer {
 
     /// Everything here ends the session, takes Safari away from the caller, or
     /// opens something outside the page: quit, close, hide, minimize, switch
-    /// application or Space, show the desktop, take a screenshot, log out, lock,
-    /// force quit, empty the Trash, or raise the open, save or print sheet. A
-    /// real key event cannot be told apart from the user's own, so unlike a
-    /// synthetic one there is no page to contain it. Kept short on purpose;
-    /// documented in docs/tools.md.
+    /// application, window or Space, go full screen, show the desktop, take a
+    /// screenshot, log out, lock, force quit, empty the Trash, raise the open,
+    /// save or print sheet, open Settings, turn Dock hiding on or off, or move
+    /// the keyboard into the menus, the toolbar or another window, where one key
+    /// per call could reach an item whose own shortcut is here. A real key event
+    /// cannot be told apart from the user's own, so unlike a synthetic one there
+    /// is no page to contain it. Kept short on purpose; documented in
+    /// docs/tools.md.
     nonisolated static let blockedNativeCombos: [BlockedNativeCombo] = [
         .init(modifiers: .maskCommand, key: "q", name: "Command+Q"),
         .init(modifiers: .maskCommand, key: "w", name: "Command+W"),
@@ -799,6 +802,16 @@ extension SafariMCPServer {
         .init(modifiers: [.maskCommand, .maskShift], key: "5", name: "Command+Shift+5"),
         .init(modifiers: [], key: "f3", name: "F3"),
         .init(modifiers: [], key: "f11", name: "F11"),
+        .init(modifiers: [.maskCommand, .maskAlternate], key: "d", name: "Command+Option+D"),
+        .init(modifiers: [.maskControl, .maskCommand], key: "f", name: "Control+Command+F"),
+        .init(modifiers: .maskCommand, key: "`", name: "Command+`"),
+        .init(modifiers: .maskCommand, key: ",", name: "Command+,"),
+        .init(modifiers: [.maskCommand, .maskShift], key: "/", name: "Command+Shift+/"),
+        .init(modifiers: .maskControl, key: "f2", name: "Control+F2"),
+        .init(modifiers: .maskControl, key: "f4", name: "Control+F4"),
+        .init(modifiers: .maskControl, key: "f5", name: "Control+F5"),
+        .init(modifiers: .maskControl, key: "f6", name: "Control+F6"),
+        .init(modifiers: .maskControl, key: "f8", name: "Control+F8"),
     ]
 
     private nonisolated static func namedKeyIdentity(code: CGKeyCode) -> String? {
@@ -811,7 +824,12 @@ extension SafariMCPServer {
         case 124: "arrowright"
         case 125: "arrowdown"
         case 126: "arrowup"
+        case 120: "f2" // With Control, the menu bar
         case 99: "f3" // Mission Control
+        case 118: "f4" // With Control, the next window
+        case 96: "f5" // With Control, the toolbar
+        case 97: "f6" // With Control, a floating window
+        case 100: "f8" // With Control, the status menus
         case 103: "f11" // Show Desktop
         default: nil
         }
@@ -824,7 +842,7 @@ extension SafariMCPServer {
         guard let blocked = blockedNativeCombos.first(where: { combo in
             identities.contains { $0 == combo.key } && flags.isSuperset(of: combo.modifiers)
         }) else { return }
-        throw ToolInputError("Native press_key does not send \(label): it includes \(blocked.name), which quits, closes, hides, or leaves Safari, switches Spaces, shows the desktop, takes a screenshot, opens a file or print sheet, or locks, logs out, or empties the Trash, and a real key event cannot be contained to the page. Use close_tab to close a tab, or omit native to send the key to the page only.")
+        throw ToolInputError("Native press_key does not send \(label): it includes \(blocked.name), which quits, closes, hides, or leaves Safari, switches windows or Spaces, shows the desktop, takes a screenshot, opens a file or print sheet or Settings, moves the keyboard into the menus or the toolbar, changes a system setting, or locks, logs out, or empties the Trash, and a real key event cannot be contained to the page. Use close_tab to close a tab, or omit native to send the key to the page only.")
     }
 
     /// Off the actor like the typing loop: the pause is a suspension, so the
