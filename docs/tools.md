@@ -68,7 +68,7 @@ Several servers can run at once, one per MCP client, and they share your one key
 
 | Tool | Description |
 |-|-|
-| `handle_dialog` | Arm the next dialog (30-second expiry), or read its captured result |
+| `handle_dialog` | With `action`, arm the next dialog (30-second expiry); without, read its captured result or what is armed |
 
 ### Screenshots
 
@@ -416,15 +416,20 @@ Once any step has run, a failure of the batch, including its final trace or snap
 
 ### Dialog automation
 
-Call `handle_dialog` before triggering an alert, confirm, or prompt. It arms one
-dialog for up to 30 seconds and says so; the next dialog consumes the policy and
-restores native APIs. Call it again to read the captured result, which names the
-action that answered the dialog and, for a prompt, the text it answered with.
-Reading does not rearm. A call made while a dialog is armed and has not come yet
-changes nothing, whatever its own `action`: the first call's action and deadline
-stand, and the reply says how long is left. Already-open native dialogs require
-user interaction. Navigation clears an armed policy; a disconnect leaves it armed
-only until its existing deadline. Captured fields are limited to 4,096 UTF-16 code
+Call `handle_dialog` with `action` (`accept` or `dismiss`) before triggering an
+alert, confirm, or prompt. It arms one dialog for up to 30 seconds and says so;
+the next dialog consumes the policy and restores native APIs. A later call with
+`action` replaces the armed one and restarts the 30 seconds, so an agent that
+armed `accept` can still decide to dismiss. `promptText` is what an accepted
+prompt answers, and needs `action`.
+
+Call it without `action` to read: the captured result, which names the action
+that answered the dialog and, for a prompt, the text it answered with, or else
+what is armed and how long is left, or that nothing is. Reading never arms or
+rearms. A captured result is returned by a call with `action` too, which then
+also arms the next dialog and says so. Already-open native dialogs require user
+interaction. Navigation clears an armed policy; a disconnect leaves it armed only
+until its existing deadline. Captured fields are limited to 4,096 UTF-16 code
 units with `truncated: true` when shortened.
 
 ### Capture and filter limits

@@ -68,6 +68,7 @@ extension SafariMCPServer {
             }
         case "click", "hover":
             try requireCoordinatePair(args)
+        case "handle_dialog": try requireDialogActionForPromptText(args)
         case "form_input": _ = try formInputFields(args)
         case "close_tab": _ = try requiredTabHandle(args, tool: tool)
         case "screenshot":
@@ -122,6 +123,18 @@ extension SafariMCPServer {
         guard (x == nil) == (y == nil) else {
             throw ToolInputError("x and y must be given together: a viewport point needs both")
         }
+    }
+
+    /// `handle_dialog` without `action` only reads, so a `promptText` on it would
+    /// be dropped, and the caller who meant to arm the prompt would find it
+    /// answered natively.
+    private nonisolated static func requireDialogActionForPromptText(_ args: [String: Value]) throws {
+        guard try optionalString("promptText", in: args) != nil,
+              try optionalString("action", in: args) == nil
+        else { return }
+        throw ToolInputError(
+            "promptText is what an armed prompt is answered with, so it needs action: accept. Without action the call only reads."
+        )
     }
 
     // MARK: Files

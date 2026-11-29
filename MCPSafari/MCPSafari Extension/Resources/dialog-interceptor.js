@@ -54,8 +54,8 @@
                 droppedDialogs++;
             }
             capturedDialogs.push({
-                // The call that reads this carries an action of its own, which
-                // says nothing about how the page was answered.
+                // A call that arms while reading this carries an action of its
+                // own, which says nothing about how the page was answered.
                 action: current.action,
                 type, message: bounded(message),
                 defaultValue: defaultValue === null ? null : bounded(defaultValue),
@@ -67,24 +67,7 @@
         };
     }
 
-    window.__mcpHandleDialog = (params = {}) => {
-        // Reading a captured result must not silently arm another interception.
-        if (capturedDialogs.length) {
-            const dialog = capturedDialogs.shift();
-            const dropped = droppedDialogs;
-            droppedDialogs = 0;
-            return { handled: true, ...dialog, alreadyHandled: true, droppedDialogs: dropped };
-        }
-        // A read that comes before the dialog is not a new policy. Arming again
-        // with the read's own action turned an armed dismiss into an accept
-        // whenever the read said accept, so the page got `true` for a confirm
-        // the agent meant to refuse. Nor does it restart the 30 seconds.
-        if (policy && Date.now() < policy.expiresAt) {
-            return {
-                handled: false, armed: true, alreadyArmed: true, action: policy.action,
-                expiresInMs: policy.expiresAt - Date.now(), dialogsRemaining: 1,
-            };
-        }
+    function arm(params) {
         restore();
         originals = Object.fromEntries(["alert", "confirm", "prompt"].map((type) => [type, window[type]]));
         policy = {
@@ -94,7 +77,37 @@
         };
         for (const type of ["alert", "confirm", "prompt"]) window[type] = wrappers[type];
         timer = setTimeout(restore, 30_000);
-        return { handled: false, armed: true, action: policy.action, expiresInMs: 30_000, dialogsRemaining: 1 };
+    }
+
+    const armedNow = () => (policy && Date.now() < policy.expiresAt
+        ? { action: policy.action, expiresInMs: policy.expiresAt - Date.now() }
+        : null);
+
+    // A call with an action arms, and one without only reads. A read used to
+    // need an action too, so the two could not be told apart: arming on every
+    // call let a read turn an armed dismiss into an accept, and keeping the
+    // first policy for its 30 seconds meant an agent that armed accept and then
+    // decided to dismiss a delete confirmation could not say so. Arming replaces
+    // whatever was armed and restarts the 30 seconds.
+    window.__mcpHandleDialog = (params = {}) => {
+        if (params.action != null) arm(params);
+        const next = armedNow();
+        // A dialog that has already come is the answer to either kind of call.
+        if (capturedDialogs.length) {
+            const dialog = capturedDialogs.shift();
+            const dropped = droppedDialogs;
+            droppedDialogs = 0;
+            return {
+                handled: true, ...dialog, alreadyHandled: true, droppedDialogs: dropped,
+                ...(params.action != null ? { armedNext: next } : {}),
+            };
+        }
+        if (!next) return { handled: false, armed: false };
+        return {
+            handled: false, armed: true, action: next.action, expiresInMs: next.expiresInMs, dialogsRemaining: 1,
+            // A read, which changed nothing, rather than the call that armed.
+            ...(params.action == null ? { alreadyArmed: true } : {}),
+        };
     };
     window.__mcpGetPendingDialogs = () => capturedDialogs.map((dialog) => ({ ...dialog }));
     window.addEventListener("pagehide", restore);

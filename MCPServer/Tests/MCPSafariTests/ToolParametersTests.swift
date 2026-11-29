@@ -151,7 +151,6 @@ struct ToolParametersTests {
         case "press_key": ["key": "Enter"]
         case "scroll": ["direction": "down"]
         case "form_input": ["fields": ["#a": "b"]]
-        case "handle_dialog": ["action": "accept"]
         case "clear_cookies": ["domain": "idp.example.com"]
         case "upload_file", "drop_file": ["filePath": .string(Self.existingFile)]
         default: [:]
@@ -285,10 +284,23 @@ struct ToolParametersTests {
         #expect(refusal("handle_dialog", ["action": "maybe"]) == "Invalid action: maybe. Use accept, dismiss.")
         #expect(refusal("handle_dialog", ["action": true]) == "action must be a string")
         #expect(refusal("handle_dialog", ["action": "accept", "promptText": 4]) == "promptText must be a string")
-        #expect(refusal("handle_dialog", [:]) == "action is required")
         #expect(refusal("run_steps", ["steps": "wait"]) == "steps must be an array")
         #expect(refusal("run_steps", ["steps": [["tool": "wait"]], "timeout": "5"]) == "timeout must be a number")
         #expect(refusal("wait", ["seconds": 1, "tabId": 5])?.hasPrefix("tabId must be a tab handle") == true)
+    }
+
+    /// A call without `action` reads and one with it arms. `action` was required,
+    /// so a read had to carry one and the extension could not tell it from a
+    /// change of mind. `promptText` answers a prompt the call arms, and on a read
+    /// it would be dropped without a word.
+    @Test func handleDialogReadsWithoutAnActionAndArmsWithOne() {
+        #expect(refusal("handle_dialog", [:]) == nil)
+        #expect(refusal("handle_dialog", ["action": "dismiss"]) == nil)
+        #expect(refusal("handle_dialog", ["action": "accept", "promptText": "Ada"]) == nil)
+        #expect(refusal("handle_dialog", ["promptText": "Ada"])
+            == "promptText is what an armed prompt is answered with, so it needs action: accept. Without action the call only reads.")
+        let tool = SafariMCPServer.toolDefinitions.first { $0.name == "handle_dialog" }
+        #expect(tool?.inputSchema.objectValue?["required"] == nil)
     }
 
     @Test func tabIdIsReadAsAHandleOnEveryToolThatTakesOne() {

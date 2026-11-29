@@ -370,15 +370,17 @@ extension SafariMCPServer {
             ),
             Tool(
                 name: "handle_dialog",
-                description: "Arm accept/dismiss for the next alert, confirm, or prompt within 30 seconds. Call before triggering the dialog, then call again to read the captured result. Native dialogs already open cannot be handled.",
+                description: "With action, arm accept or dismiss for the next alert, confirm, or prompt within 30 seconds, replacing any action armed before and restarting the 30 seconds. Call it before triggering the dialog. Without action, only read: the captured result, else what is armed. A captured result is returned by either kind of call. Native dialogs already open cannot be handled.",
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object([
-                        "action": .object(["type": .string("string"), "enum": .array([.string("accept"), .string("dismiss")])]),
-                        "promptText": .object(["type": .string("string"), "description": .string("Text for prompt dialog")]),
+                        "action": .object([
+                            "type": .string("string"), "enum": .array([.string("accept"), .string("dismiss")]),
+                            "description": .string("Arm this for the next dialog. Omit to read without arming."),
+                        ]),
+                        "promptText": .object(["type": .string("string"), "description": .string("What an accepted prompt answers (default: its default value). Used only with action: accept.")]),
                         "tabId": Self.tab,
                     ]),
-                    "required": .array([.string("action")]),
                 ])
             ),
 

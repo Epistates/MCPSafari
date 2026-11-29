@@ -380,6 +380,8 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
         if (options.trace) assert.deepEqual(result.structuredContent.trace, trace, name);
         if (options.waitForSelector) assert.deepEqual(result.structuredContent.wait, { matched: true }, name);
     }
+    // Without `action`, handle_dialog reads what was captured or armed.
+    assert.equal(typeof (await tool("handle_dialog", {})).structuredContent.result, "string");
     await tool("resize_window", { width: 800, height: 600 });
     // Clears a profile, not a tab: a handle only picks the profile and no tab id is sent.
     for (const args of [{ domain: "IdP.Example.com" }, { domain: "idp.example.com", tabId: "p0t7" }]) {
@@ -575,6 +577,8 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
     await refuse("clear_cookies", { domain: "https://idp.example.com/" }, /Invalid domain/);
     await refuse("clear_cookies", { domain: "com" }, /Invalid domain/);
     await refuse("navigate", { url: "javascript:alert(1)" }, /disallowed scheme/);
+    // A read would drop it, and the prompt it was meant for would be answered natively.
+    await refuse("handle_dialog", { promptText: "Ada" }, /promptText .* needs action: accept/);
     // The wait and trace options are read before the action is sent. Checking
     // them afterwards meant a caller who corrected the argument and retried
     // submitted the form twice, or left a trace running that nothing stopped.
