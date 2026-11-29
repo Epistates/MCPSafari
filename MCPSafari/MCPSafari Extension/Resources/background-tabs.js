@@ -264,8 +264,9 @@ async function createTabInNewWindow(url) {
     // actually new. Two windows opened at once by two agents are told apart by it.
     const reported = Number.isInteger(created?.id) && !knownWindows.has(created.id) ? created.id : null;
 
+    let fresh = [];
     for (let attempt = 0; attempt < NEW_WINDOW_TAB_ATTEMPTS; attempt += 1) {
-        const fresh = (await listTabsForNewWindow()).filter((tab) =>
+        fresh = (await listTabsForNewWindow()).filter((tab) =>
             !knownTabs.has(tab.id) && !knownWindows.has(tab.windowId)
             && (reported === null || tab.windowId === reported));
         const windows = new Set(fresh.map((tab) => tab.windowId));
@@ -275,6 +276,12 @@ async function createTabInNewWindow(url) {
         if (windows.size > 1) break;
         await delay(NEW_WINDOW_TAB_POLL_MS);
     }
+    // The window is open whatever happens next, and the caller is sent to find
+    // its tab with tabs_context. Unrecorded, that tab could not be closed. Every
+    // tab here is new, in a window that is new, and opened during this call, so
+    // none holds anything of the user's yet, and each is recorded as an agent's.
+    // Safari's answer is not trusted for this any more than for picking the tab.
+    for (const tab of fresh) recordAgentTab(tab.id);
     throw new Error(
         "Safari opened a new window but didn't make clear which tab is in it, so no tab is "
         + "returned rather than a guess. Call tabs_context and look for the tab in a window of its own."

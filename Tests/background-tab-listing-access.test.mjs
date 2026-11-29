@@ -561,3 +561,30 @@ test("tabs_create with newWindow refuses rather than guess which tab is new", as
     stageNewWindow(named, { reply: { id: 31 }, appear: twoWindows });
     assert.equal((await named.evaluate("handleTabsCreate({ newWindow: true })")).id, 22);
 });
+
+// The window is open by the time the call refuses, and the agent is told to find
+// its tab with tabs_context. Unrecorded, that tab was the user's to close_tab.
+test("a new window whose tab can't be told apart still leaves its new tabs closable", async () => {
+    const twoWindows = [
+        { id: 21, windowId: 30, index: 0, url: "" },
+        { id: 22, windowId: 31, index: 0, url: "" },
+    ];
+    const crowded = loadBackground();
+    stageNewWindow(crowded, { reply: {}, appear: twoWindows });
+
+    await assert.rejects(settled(crowded, "handleTabsCreate({ newWindow: true })"), /didn't make clear which tab/);
+
+    assert.equal(crowded.evaluate("agentTabs.has(21) && agentTabs.has(22)"), true);
+    assert.equal(crowded.evaluate(`[${TABS.map((tab) => tab.id)}].some((id) => agentTabs.has(id))`), false);
+});
+
+// What Safari answers is not trusted to name the tab, so a refusal with nothing
+// new in the listing records nothing, whatever the answer listed.
+test("a new window with no tab to see records none of the tabs Safari's answer names", async () => {
+    const empty = loadBackground();
+    stageNewWindow(empty, { reply: { id: 7, tabs: [TABS[0], { id: 40, windowId: 7 }] }, appear: [] });
+
+    await assert.rejects(settled(empty, "handleTabsCreate({ newWindow: true })"), /didn't make clear which tab/);
+
+    assert.equal(empty.evaluate("agentTabs.size"), 0);
+});
