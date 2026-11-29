@@ -774,12 +774,12 @@ extension SafariMCPServer {
     /// opens something outside the page: quit, close, hide, minimize, switch
     /// application, window or Space, go full screen, show the desktop, take a
     /// screenshot, log out, lock, force quit, empty the Trash, raise the open,
-    /// save or print sheet, open Settings, turn Dock hiding on or off, or move
-    /// the keyboard into the menus, the toolbar or another window, where one key
-    /// per call could reach an item whose own shortcut is here. A real key event
-    /// cannot be told apart from the user's own, so unlike a synthetic one there
-    /// is no page to contain it. Kept short on purpose; documented in
-    /// docs/tools.md.
+    /// save or print sheet, open Settings, turn Dock hiding or full keyboard
+    /// access on or off, or move the keyboard into the menus, the toolbar or
+    /// another window, where one key per call could reach an item whose own
+    /// shortcut is here. A real key event cannot be told apart from the user's
+    /// own, so unlike a synthetic one there is no page to contain it. Kept short
+    /// on purpose; documented in docs/tools.md.
     nonisolated static let blockedNativeCombos: [BlockedNativeCombo] = [
         .init(modifiers: .maskCommand, key: "q", name: "Command+Q"),
         .init(modifiers: .maskCommand, key: "w", name: "Command+W"),
@@ -803,6 +803,7 @@ extension SafariMCPServer {
         .init(modifiers: [], key: "f3", name: "F3"),
         .init(modifiers: [], key: "f11", name: "F11"),
         .init(modifiers: [.maskCommand, .maskAlternate], key: "d", name: "Command+Option+D"),
+        .init(modifiers: .maskControl, key: "f1", name: "Control+F1"),
         .init(modifiers: [.maskControl, .maskCommand], key: "f", name: "Control+Command+F"),
         .init(modifiers: .maskCommand, key: "`", name: "Command+`"),
         .init(modifiers: .maskCommand, key: ",", name: "Command+,"),
@@ -824,6 +825,7 @@ extension SafariMCPServer {
         case 124: "arrowright"
         case 125: "arrowdown"
         case 126: "arrowup"
+        case 122: "f1" // With Control, full keyboard access
         case 120: "f2" // With Control, the menu bar
         case 99: "f3" // Mission Control
         case 118: "f4" // With Control, the next window

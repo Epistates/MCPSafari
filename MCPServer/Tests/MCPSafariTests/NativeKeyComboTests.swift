@@ -334,14 +334,15 @@ struct NativeKeyComboTests {
         "?": .init(keyCode: 44, needsShift: true),
     ]
 
-    // Command+Option+D turns Dock hiding on for the whole Mac, Control+Command+F
-    // moves the window to a Space of its own, Command+` raises another window,
-    // Command+, opens Settings, and Command+Shift+/ and the Control+F keys move
-    // the keyboard into the menus, the toolbar or another window, where one key
-    // per call could reach an item whose own shortcut is refused.
+    // Command+Option+D turns Dock hiding on for the whole Mac and Control+F1
+    // full keyboard access, Control+Command+F moves the window to a Space of its
+    // own, Command+` raises another window, Command+, opens Settings, and
+    // Command+Shift+/ and the other Control+F keys move the keyboard into the
+    // menus, the toolbar or another window, where one key per call could reach
+    // an item whose own shortcut is refused.
     @Test(arguments: [
-        "Meta+Alt+d", "Command+Option+D", "Meta+Alt+Shift+d", "Control+Meta+f", "Control+Meta+Shift+f",
-        "Meta+`", "Meta+Shift+`", "Meta+,", "Meta+Shift+/", "Meta+?",
+        "Meta+Alt+d", "Command+Option+D", "Meta+Alt+Shift+d", "Control+F1", "Control+Shift+F1",
+        "Control+Meta+f", "Control+Meta+Shift+f", "Meta+`", "Meta+Shift+`", "Meta+,", "Meta+Shift+/", "Meta+?",
         "Control+F2", "Control+F4", "Control+F5", "Control+F6", "Control+F8", "Control+Shift+F2",
     ])
     func refusesShortcutsThatChangeASettingOrMoveTheKeyboardOutOfThePage(_ key: String) {
@@ -353,7 +354,7 @@ struct NativeKeyComboTests {
     // in Safari's window.
     @Test(arguments: [
         "Meta+n", "Meta+Shift+n", "Meta+f", "Control+f", "Meta+/", "Alt+d",
-        "F2", "F4", "F5", "F6", "F8", "Shift+F2", "`", ",", "/", "?",
+        "F1", "F2", "F4", "F5", "F6", "F8", "Shift+F1", "Shift+F2", "`", ",", "/", "?",
     ])
     func stillSendsTheNeighboursOfTheSettingAndKeyboardShortcuts(_ key: String) throws {
         #expect(try SafariMCPServer.nativeKeyCombo(key, layouts: .init(table: Self.punctuation)).label == key)
