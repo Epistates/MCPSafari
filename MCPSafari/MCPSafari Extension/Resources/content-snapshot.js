@@ -36,12 +36,72 @@
             case "html":
                 return clampText(document.documentElement.outerHTML, maxChars);
             case "text":
-                return clampText(document.body ? document.body.innerText : "", maxChars);
+                return clampText(pageText(), maxChars);
             case "snapshot":
                 return takeSnapshot(params);
             default:
                 throw new Error(`Unknown format: ${format}. Use 'text', 'html', or 'snapshot'.`);
         }
+    }
+
+    // The page's text, laid out as the page shows it. `innerText` does that, but
+    // WebKit leaves out everything inside an open shadow root, so a page built
+    // on web components read as if its components were empty. On a page that
+    // has one, the text is put together from the flattened tree instead: shadow
+    // hosts, slots and the elements holding a host are walked, and every other
+    // element is read with its own `innerText`, as the whole page was before.
+    function pageText() {
+        const body = document.body;
+        if (!body) return "";
+        const holders = shadowHolders();
+        if (holders.size === 0) return body.innerText;
+        return layoutText(body, holders).replace(/[ \t]*\n[ \t]*/g, "\n").trim();
+    }
+
+    // Every open shadow host, and every element that holds one, across shadow
+    // boundaries: a shadow root's top-level elements have no parent element,
+    // and their way up is the root's host.
+    function shadowHolders() {
+        const holders = new Set();
+        for (const root of allRoots()) {
+            if (root === document) continue;
+            let node = /** @type {ShadowRoot} */ (root).host;
+            while (node && !holders.has(node)) {
+                holders.add(node);
+                node = node.parentElement || /** @type {ShadowRoot} */ (node.parentNode)?.host || null;
+            }
+        }
+        return holders;
+    }
+
+    // A slot's `innerText` is its fallback content rather than what is assigned
+    // to it, and an element with `display: contents` has no box for `innerText`
+    // to lay out, so it reads back hidden text too. Both are walked as well.
+    function layoutText(element, holders) {
+        const readable = !holders.has(element)
+            && typeof element.assignedNodes !== "function"
+            && window.getComputedStyle(element).display !== "contents";
+        if (readable) return element.innerText || "";
+
+        const ownTextShows = visibilityOf(element) === "visible";
+        let text = "";
+        const endLine = () => { if (text && !text.endsWith("\n")) text += "\n"; };
+        for (const child of renderedChildNodes(element)) {
+            if (child.nodeType === Node.TEXT_NODE) {
+                if (ownTextShows) text += child.textContent.replace(/\s+/g, " ");
+                continue;
+            }
+            if (visibilityOf(child) === "pruned" || NEVER_RENDERED_TAGS.has(child.tagName.toLowerCase())) continue;
+            const part = layoutText(child, holders);
+            if (!startsNewRun(child)) {
+                text += part;
+                continue;
+            }
+            endLine();
+            text += part;
+            endLine();
+        }
+        return text;
     }
 
     // No tool sends this action today, so the server's clamp does not stand in
@@ -701,6 +761,14 @@
         return walkRendered(test).matched;
     }
 
+    // Whether the page shows `text` anywhere, matched the way `find` and
+    // `click` match it, so text an agent can target is text it can wait for.
+    // `innerText`, which this used to search, leaves out open shadow roots in
+    // WebKit, so a wait for a component's text ran out its whole timeout.
+    function pageShowsText(text) {
+        return collapseText(walkRendered(() => false).text).includes(collapseText(text));
+    }
+
     // What rendered text is compared as: whitespace collapsed, lower case.
     const collapseText = (text) => text.replace(/\s+/g, " ").trim().toLowerCase();
 
@@ -752,5 +820,5 @@
     }
 
 
-    Object.assign(mcp, { deepQueryAll, deepQueryFirst, getAccessibleName, getPageText, getRole, readPage, renderedElements, takeSnapshot, truncateText });
+    Object.assign(mcp, { deepQueryAll, deepQueryFirst, getAccessibleName, getPageText, getRole, pageShowsText, readPage, renderedElements, takeSnapshot, truncateText });
 })();

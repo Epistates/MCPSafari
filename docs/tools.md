@@ -192,7 +192,7 @@ A native `click`, `hover`, or `drag` (`native: true`) makes the same check for e
 
 ### Shadow DOM
 
-Every targeting strategy reaches into open shadow roots, so pages built on web components (Lit, Stencil, Salesforce Lightning, most design-system elements) are readable and clickable. `snapshot` follows the flattened tree the user actually sees, so content passed into a `<slot>` is reported once, where the slot places it.
+Every targeting strategy reaches into open shadow roots, so pages built on web components (Lit, Stencil, Salesforce Lightning, most design-system elements) are readable and clickable. So do `wait` for text, `waitForText`, and `read_page` with format `text`, which places each component's text where the component sits on the page. `snapshot` follows the flattened tree the user actually sees, so content passed into a `<slot>` is reported once, where the slot places it.
 
 The events the interaction tools dispatch carry the flags a browser's own do: they bubble, can be cancelled, and cross shadow boundaries (`composed`), except where the UI Events and HTML specs say otherwise. `pointerenter` and `mouseenter` do not bubble, `input`, `change` and `dragend` cannot be cancelled, and `change` is not composed. So a listener on a shadow host, or outside the component, sees a click on a button inside it as it would a real one.
 
@@ -347,6 +347,8 @@ The server reads only the paths you name, infers each MIME type from the file ex
 When targeting by `text`, interactive elements (buttons, links, inputs) are ranked higher than generic containers. Clicking `text: "Submit"` will prefer a `<button>Submit</button>` over a `<div>Submit</div>`.
 
 Text matches across inline markup and ignores how the page's source wraps and indents it, so the `name` a snapshot reports for a link, such as `Human Brain Organoids`, targets that link even though the words sit in separate elements.
+
+`wait` for `text` and the `waitForText` option match the page's text the same way: letter case and whitespace don't matter, and hidden content doesn't count. They match text only, not an `aria-label` or other accessible name.
 
 ### Post-action snapshots
 

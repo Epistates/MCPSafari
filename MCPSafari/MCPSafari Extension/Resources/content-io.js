@@ -7,7 +7,7 @@
     const mcp = window.__mcpSafari;
     if (!mcp || mcp.loaded.has("io")) return;
     mcp.loaded.add("io");
-    const { currentFrameId, deepQueryFirst, dragEvent, eventInit, nextRequestId, requestMainWorld, resolveElement, toolError } = mcp;
+    const { currentFrameId, deepQueryFirst, dragEvent, eventInit, nextRequestId, pageShowsText, requestMainWorld, resolveElement, toolError } = mcp;
 
     // --- File Attachment ---------------------------------------------
 
@@ -263,10 +263,7 @@
 
         if (params.text) {
             while (Date.now() - start < timeout) {
-                if (
-                    document.body &&
-                    document.body.innerText.includes(params.text)
-                ) {
+                if (pageShowsText(params.text)) {
                     return `Text found: "${params.text}"`;
                 }
                 await new Promise((r) => setTimeout(r, 200));

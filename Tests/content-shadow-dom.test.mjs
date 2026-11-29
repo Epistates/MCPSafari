@@ -75,6 +75,10 @@ function el(tag, options = {}, children = []) {
     Object.defineProperty(node, "textContent", {
         get: () => node.childNodes.map((c) => c.textContent ?? "").join(""),
     });
+    // WebKit's innerText reads the light tree only: nothing inside an open
+    // shadow root is in it, which is what these fixtures are about.
+    Object.defineProperty(node, "innerText", { get: () => node.textContent, configurable: true });
+    for (const child of children) if (child.nodeType === ELEMENT_NODE) child.parentElement = node;
     node.getRootNode = () => node.ownerRoot || documentRef;
     if (options.slot) {
         node.assignedElements = ({ flatten } = {}) =>
@@ -100,7 +104,13 @@ function shadowRoot(children) {
 
 function attachShadow(host, children) {
     host.shadowRoot = shadowRoot(children);
-    for (const child of children) markRoot(child, host.shadowRoot);
+    host.shadowRoot.host = host;
+    for (const child of children) {
+        markRoot(child, host.shadowRoot);
+        // A shadow root's top-level elements have no parent element; their
+        // parent node is the root.
+        child.parentNode = host.shadowRoot;
+    }
     return host;
 }
 
@@ -283,4 +293,57 @@ test("an ordinary element with no shadow root is not marked closed", async () =>
     for (const node of flatten(tree)) {
         assert.equal(node.shadowClosed, undefined, `${node.tag} was wrongly marked closed`);
     }
+});
+
+// ─── Page text ───────────────────────────────────────────────────────
+
+// WebKit's `body.innerText` leaves out open shadow roots, and `wait` and
+// `read_page` read the page through it: a wait for a component's text ran out
+// its whole timeout, and the page's text read as if its components were empty.
+function statusFixture() {
+    const status = el("p", { id: "status" }, [textNode("Shadow status text")]);
+    const host = attachShadow(el("status-bar"), [status]);
+    const body = el("body", {}, [el("h1", {}, [textNode("Checkout")]), host, el("p", {}, [textNode("Footer")])]);
+    return body;
+}
+
+test("wait for text inside an open shadow root finds it", async () => {
+    const call = loadContent(statusFixture());
+
+    const response = await call("wait", { text: "Shadow status text", timeout: 0.5 });
+
+    assert.equal(response.error, null);
+    assert.equal(response.data, 'Text found: "Shadow status text"');
+});
+
+test("wait for text matches as find does, ignoring case and line wrapping", async () => {
+    const call = loadContent(el("body", {}, [el("p", {}, [textNode("Order\n      PLACED")])]));
+
+    assert.equal((await call("wait", { text: "order placed", timeout: 0.5 })).error, null);
+    const missing = await call("wait", { text: "Order shipped", timeout: 0.3 });
+    assert.equal(missing.errorCode, "wait_timeout");
+});
+
+test("wait for text does not see text the page hides", async () => {
+    const hidden = el("p", {}, [textNode("Saved")]);
+    hidden.hidden = true;
+    const call = loadContent(el("body", {}, [hidden]));
+
+    assert.equal((await call("wait", { text: "Saved", timeout: 0.3 })).errorCode, "wait_timeout");
+});
+
+test("read_page text includes open shadow roots, where they sit on the page", async () => {
+    const call = loadContent(statusFixture());
+
+    const { data } = await call("read_page", { format: "text" });
+
+    assert.equal(data, "Checkout\nShadow status text\nFooter");
+});
+
+test("read_page text on a page without shadow roots is the page's own innerText", async () => {
+    const body = el("body", {}, [el("p", {}, [textNode("Plain")])]);
+    Object.defineProperty(body, "innerText", { value: "Plain\n\nas laid out" });
+    const call = loadContent(body);
+
+    assert.equal((await call("read_page", { format: "text" })).data, "Plain\n\nas laid out");
 });
