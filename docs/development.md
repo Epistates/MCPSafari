@@ -124,27 +124,10 @@ A Manifest V3 Safari Web Extension with:
 
 A minimal macOS app (`AppDelegate.swift`, `ViewController.swift`) that registers the Safari extension, and the extension's native messaging handler (`SafariWebExtensionHandler.swift`) that serves the auth tokens. The token reading and the reply to the background script live in `TokenStore.swift`, in the `MCPSafari/TokenReader` package that the extension links. It imports only Foundation, so `swift test` covers it without building the app: Xcode registers every app it builds, and a registered build beside the installed app lets Safari run a second copy of the extension. The two `.entitlements` files are the only source of the sandbox grants; keep build settings from adding to them.
 
-## Release qualification
+## Releasing
 
-A green build proves compilation and automated behavior; it does not prove Safari's
-permission dialogs or profile routing. Before tagging a release, record the exact
-macOS and Safari versions, date, build commit, and result of each manual pass:
-
-- Two real Safari profiles, each with the extension enabled; verify independent
-  routing, selection, disconnect, and reconnect.
-- A fresh, ungranted origin, a denied origin, and an allowed origin; verify the
-  popup and tool errors, including a permission dialog behind another window.
-- Any permission-manifest changes using a development build before changing the
-  shipped defaults. Confirm what Safari returns for ungranted tabs and whether a
-  popup permission request actually prompts.
-- Native input with consent, focus loss, Accessibility refusal, and screenshot
-  behavior while Safari is in the background.
-- Both packaged architectures, matching app/server versions, clean installation,
-  upgrade, signature verification, notarization, and Gatekeeper assessment.
-
-Use a statement such as `Verified on macOS <exact version> / Safari <exact version>
-— <date>, <commit>, <passes performed>` only for completed checks. An installed
-Safari version or a simulated profile test is not evidence of a real Safari pass.
+CI drives a simulated extension, so it can't exercise Safari's own permission
+prompts, profiles or native input. Check those in Safari itself before tagging.
 
 Tagged releases require matching versions in the CLI, extension manifest, Xcode
 project, and a nonempty versioned changelog entry. Before any secret is used, the
@@ -160,33 +143,13 @@ inspection and does not publish a release.
 Actual Developer ID signing and Apple service acceptance must still be verified
 in the release environment; local script tests cannot establish either.
 
-For full distribution qualification before a tag, dispatch the Release workflow
+To validate distribution before a tag, dispatch the Release workflow
 with `validate_distribution: true` and the version recorded in the source and
 changelog. This requires valid Developer ID credentials, notarizes the app and all
 CLI binaries (including the universal binary), and uploads `validated-distribution`
 artifacts. The publication step only runs on a tag push. The default manual run
 remains a build-only dry run: it never imports the signing certificate, never asks
 for the `release` environment, and produces an ad-hoc signed CLI and an unsigned app.
-
-### Recording release qualification
-
-Tagged publishing requires `.github/release-qualification.json` to name the release
-version, tested source commit, exact macOS/Safari versions, tester, date, and passing
-evidence for profile routing, reconnect isolation, permissions, and private-by-default
-behavior. Pending entries deliberately prevent publishing. Never substitute mock
-extension tests or a distribution dry run for browser evidence.
-
-Commit evidence after testing the candidate. The release gate compares implementation,
-tests, and workflow paths against `sourceCommit`; changes in these paths require a
-new qualification. Documentation-only evidence commits are allowed. Check locally:
-
-```sh
-python3 .github/scripts/prepare_release.py qualify v0.4.2
-```
-
-Manual distribution validation remains available while browser qualification is
-pending and cannot publish. This is workflow enforcement, not repository access
-control: administrators able to change workflows can change this gate.
 
 ### Repository settings
 

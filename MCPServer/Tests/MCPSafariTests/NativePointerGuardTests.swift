@@ -50,8 +50,8 @@ struct NativePointerGuardTests {
         }
     }
 
-    /// At the 0.4.1 sitting, clicks aimed at the agent's window landed in the
-    /// user's window under the same spot, and passed because it was Safari's.
+    /// Clicks aimed at the agent's window once landed in the user's window under
+    /// the same spot, and passed because that window was Safari's too.
     @Test func anotherSafariWindowOnTopOfThePointIsRefusedWhenTheAgentsWindowIsKnown() throws {
         let agents = CGRect(x: -2497, y: -872, width: 1512, height: 949)
         let users = CGRect(x: -2507, y: -942, width: 2367, height: 1325)

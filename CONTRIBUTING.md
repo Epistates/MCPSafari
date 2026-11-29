@@ -5,8 +5,8 @@ Issues and pull requests are both welcome.
 ## Before you start
 
 [docs/development.md](docs/development.md) has the build, the test commands, the
-architecture, and the release qualification steps. Everything below assumes you can
-run the suites it lists.
+architecture, and how releases are built. Everything below assumes you can run the
+suites it lists.
 
 For anything larger than a bug fix, open an issue first. The tab surface and the
 permission model are both mid-redesign, which is better to hear before you write

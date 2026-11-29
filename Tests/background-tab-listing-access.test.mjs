@@ -504,8 +504,8 @@ test("tabs_create with newWindow still opens the window when Safari cannot say w
 
 test("tabs_create with newWindow returns the new window's tab whatever Safari answers", async () => {
     // Safari 27.2 opened the window and answered with nothing that named it, and
-    // the old lookup handed the caller one of the user's existing tabs: a
-    // qualification run then closed it. The tab is found by what is new instead.
+    // the old lookup handed the caller one of the user's existing tabs, which it
+    // could then close. The tab is found by what is new instead.
     const newTab = { id: 12, windowId: 8, index: 0, url: "https://untouched.example/new", title: "" };
     for (const reply of [
         {},

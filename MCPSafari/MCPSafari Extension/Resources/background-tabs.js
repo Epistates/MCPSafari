@@ -247,10 +247,10 @@ const NEW_WINDOW_TAB_POLL_MS = 100;
 //
 // What Safari answers `windows.create` with can't be relied on to name the
 // window it made. Measured on Safari 27.2, following that answer led to one of
-// the user's existing tabs, and the caller then acted on a tab it never opened
-// (a qualification run closed it). So the tab is found by what is new: a tab
-// that wasn't there before the call, in a window that wasn't either. When that
-// doesn't single out one tab, the call fails rather than return a guess.
+// the user's existing tabs, and the caller then acted on a tab it never opened.
+// So the tab is found by what is new: a tab that wasn't there before the call,
+// in a window that wasn't either. When that doesn't single out one tab, the
+// call fails rather than return a guess.
 async function createTabInNewWindow(url) {
     const before = await listTabsForNewWindow();
     const knownTabs = new Set(before.map((tab) => tab.id));

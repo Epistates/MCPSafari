@@ -22,8 +22,8 @@ enum UserActivity {
     /// How much later than a server's own last event the latest input must be to
     /// count as a person's. The record is written after posting returns, so a
     /// server's own events are already older than it; this covers macOS stamping
-    /// the last of them a moment late. Half a second hid a person's mouse moved
-    /// right after an agent's call (seen at the 0.4.1 sitting).
+    /// the last of them a moment late. Half a second was too long: it hid a
+    /// person's mouse moved right after an agent's call.
     static let ownInputSlack: Double = 0.1
 
     static var recordURL: URL {

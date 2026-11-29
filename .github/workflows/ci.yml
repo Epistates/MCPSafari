@@ -34,9 +34,8 @@ jobs:
     name: Build & Test (Xcode ${{ matrix.xcode }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
-    # Two toolchains. Xcode 27.1 is what releases are built with and what a
-    # maintainer qualifies against; it runs on GitHub's `xcode-27` image, which
-    # GitHub still labels preview. Xcode 26.6 on the GA image keeps the oldest
+    # Two toolchains. Xcode 27.1 is what releases are built with; it runs on
+    # GitHub's `xcode-27` image, which GitHub still labels preview. Xcode 26.6 on the GA image keeps the oldest
     # supported compiler honest, since Package.swift asks only for Swift 6.3,
     # and it is the newest toolchain CodeQL can analyse.
     strategy:
