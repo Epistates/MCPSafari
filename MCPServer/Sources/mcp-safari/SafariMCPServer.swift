@@ -1201,14 +1201,7 @@ actor SafariMCPServer {
             failedStep: failedStep
         )
         if let traceSession {
-            do {
-                let traceResponse = try await stopTraceResponse(traceSession, args, waitForDuration: false)
-                let traceText = responseText(traceResponse)
-                content.append(Self.textContent("--- Page Trace ---\n\(traceText)"))
-                details["trace"] = Self.structuredPayload(traceResponse.data)
-            } catch {
-                content.append(Self.textContent("--- Page Trace ---\nFailed to stop trace: \(error)"))
-            }
+            _ = await stopTrace(traceSession, args, waitForDuration: false, content: &content, details: &details)
         }
         return Self.failureResult(
             Self.batchFailure(failure, completedSteps: completedSteps),
@@ -1357,6 +1350,28 @@ actor SafariMCPServer {
             duration: options.duration,
             tab: Self.resolvedHandle(of: response)
         )
+    }
+
+    /// Ends `traceSession` and adds what it caught to `content` and `details`,
+    /// and returns the stop's own failure if it had one. It never throws: the
+    /// call has a result to report whatever becomes of the trace, and a stop that
+    /// failed is noted in `content` rather than sent again.
+    private func stopTrace(
+        _ traceSession: TraceSession,
+        _ args: [String: Value],
+        waitForDuration: Bool = true,
+        content: inout [Tool.Content],
+        details: inout [String: Value]
+    ) async -> ToolFailure? {
+        do {
+            let traceResponse = try await stopTraceResponse(traceSession, args, waitForDuration: waitForDuration)
+            content.append(Self.textContent("--- Page Trace ---\n\(responseText(traceResponse))"))
+            details["trace"] = Self.structuredPayload(traceResponse.data)
+            return traceResponse.success ? nil : traceResponse.toolFailure
+        } catch {
+            content.append(Self.textContent("--- Page Trace ---\nFailed to stop trace: \(error)"))
+            return toolFailure(for: error)
+        }
     }
 
     private func stopTraceResponse(
