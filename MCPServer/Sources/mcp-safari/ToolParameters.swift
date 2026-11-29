@@ -459,15 +459,8 @@ extension SafariMCPServer {
     /// the same normalized string, and sending it, means the scheme that was
     /// checked is the scheme that runs.
     ///
-    /// A `file:` URL is also refused when it resolves into the directories the
-    /// bridge token lives in. Safari would render the token as text, and
-    /// `read_page` would hand it to the caller, or to whatever a page script
-    /// could then do with a valid token.
-    ///
-    /// WebKit reads a backslash in a `file:` URL as a slash, which Foundation
-    /// does not, so a path that is outside the token directory to the check could
-    /// be inside it to Safari. A backslash, literal or as `%5C`, is refused in
-    /// the path of a `file:` URL rather than interpreted either way.
+    /// A `file:` URL is held to more, in `validatedFileURL`, because it can point
+    /// Safari at the bridge token.
     nonisolated static func validatedNavigationURL(
         _ url: String,
         protectedRoots: [String] = ProtectedPaths.defaultRoots
@@ -479,18 +472,54 @@ extension SafariMCPServer {
             throw ToolInputError("Invalid URL or disallowed scheme. Only http, https, about, and file are allowed.")
         }
         if scheme.lowercased() == "file" {
-            let path = normalized.prefix { $0 != "?" && $0 != "#" }
-            guard !path.contains("\\"), !path.uppercased().contains("%5C") else {
-                throw ToolInputError("Refusing to open a file: URL with a backslash in its path. Safari reads a backslash there as a slash, so the path cannot be checked against the directories MCPSafari protects; write it with slashes.")
-            }
+            return try validatedFileURL(normalized, protectedRoots: protectedRoots)
         }
-        guard let parsed = URL(string: normalized) else {
+        guard URL(string: normalized) != nil else {
             throw ToolInputError("Invalid URL or disallowed scheme. Only http, https, about, and file are allowed.")
         }
-        if scheme.lowercased() == "file", ProtectedPaths.isProtected(parsed.path, roots: protectedRoots) {
-            throw ToolInputError("Refusing to open \(parsed.path): it is in a directory where MCPSafari keeps its bridge token")
-        }
         return normalized
+    }
+
+    /// A `file:` URL that does not lead to the directories the bridge token lives
+    /// in, rebuilt from the path that was checked. Safari would render the token
+    /// as text, and `read_page` would hand it to the caller, or to whatever a page
+    /// script could then do with a valid token.
+    ///
+    /// Foundation and WebKit do not parse every `file:` URL alike. Foundation
+    /// reads `file:Users/...`, with no slashes, as a path relative to the server's
+    /// working directory, and WebKit reads it as absolute; WebKit reads a
+    /// backslash as a slash, and Foundation does not. So only the plain absolute
+    /// forms are taken, a backslash in the path is refused, literal or as `%5C`,
+    /// and what is sent is the checked path written out again, with no dot
+    /// segments or doubled slashes, rather than the caller's string. Safari then
+    /// parses exactly the path the check saw.
+    ///
+    /// A file that exists is also opened and asked as a descriptor, which is what
+    /// catches a hard link to the token made outside the directories.
+    private nonisolated static func validatedFileURL(_ url: String, protectedRoots: [String]) throws -> String {
+        let rawPath = url.prefix { $0 != "?" && $0 != "#" }
+        guard !rawPath.contains("\\"), !rawPath.uppercased().contains("%5C") else {
+            throw ToolInputError("Refusing to open a file: URL with a backslash in its path. Safari reads a backslash there as a slash, so the path cannot be checked against the directories MCPSafari protects; write it with slashes.")
+        }
+        let lowered = rawPath.lowercased()
+        guard lowered.hasPrefix("file:///") || lowered.hasPrefix("file://localhost/"),
+              let parsed = URL(string: url), parsed.path.hasPrefix("/")
+        else {
+            throw ToolInputError("Refusing to open \(url): write a file: URL as file:/// and an absolute path, with no host, so the file Safari opens is the one MCPSafari checks.")
+        }
+        var segments: [Substring] = []
+        for segment in parsed.path.split(separator: "/") where segment != "." {
+            if segment == ".." { _ = segments.popLast() } else { segments.append(segment) }
+        }
+        let path = "/" + segments.joined(separator: "/")
+        guard !ProtectedPaths.isProtectedTarget(path, roots: protectedRoots) else {
+            throw ToolInputError("Refusing to open \(path): it is in a directory where MCPSafari keeps its bridge token")
+        }
+        guard let encoded = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
+            throw ToolInputError("Refusing to open \(url): its path cannot be written as a URL")
+        }
+        let directorySlash = rawPath.hasSuffix("/") && path != "/" ? "/" : ""
+        return "file://" + encoded + directorySlash + url.dropFirst(rawPath.count)
     }
 
     private nonisolated static func browserNormalizedURL(_ url: String) -> String {
