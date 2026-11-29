@@ -295,13 +295,14 @@
         // A real pointer lands on whatever is at the point, so an element under
         // a modal or a banner is refused here, before the server is told where
         // to click, with the error the synthetic path gives. `force` waives the
-        // cover, as it does there; an element with no area has no point to aim
-        // at, so that is refused either way.
+        // cover, as it does there; an element with no area in the viewport has
+        // no point to aim at, so that is refused either way. Reach is judged
+        // before the viewport bounds: an element left outside the viewport is
+        // the page's doing, not bad input, and a visible point is always inside.
         const aimedAt = (element) => {
             const point = aimPoint(element);
-            const screen = checked(point);
             if (!params.force || !point.visible) assertReachable(element, point);
-            return screen;
+            return checked(point);
         };
 
         // x/y wins over uid/selector/text here exactly as it does for the
@@ -319,7 +320,7 @@
         // Scroll only when an endpoint is off-viewport, before any
         // measurement: scrolling shifts every rect, so measuring between two
         // scrolls returns a stale point. A drag whose endpoints cannot share
-        // one scroll position fails the bounds check instead of dragging
+        // one scroll position is refused as out of reach instead of dragging
         // whatever happens to sit at the stale point.
         const ensureVisible = (element) => {
             const r = element.getBoundingClientRect();
