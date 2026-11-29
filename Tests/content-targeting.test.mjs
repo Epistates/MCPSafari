@@ -429,6 +429,29 @@ test("visibility: collapse hides an element as visibility: hidden does", async (
     assert.doesNotMatch(JSON.stringify((await call("snapshot", {})).data), /Folded row/);
 });
 
+// Every child hidden leaves a node with no children, which is how a leaf looks,
+// but its text is still only the words that show.
+test("a snapshot node whose children are all hidden reports only its own text", async () => {
+    const call = loadContent(el("body", {}, [
+        el("button", {}, [text("Cancel"), el("span", { hidden: true }, [text("Delete account")])]),
+        el("p", {}, [
+            text("Shown"),
+            el("span", { attributes: { "aria-hidden": "true" } }, [text(" icon")]),
+            el("span", { opacity: "0" }, [text(" faded")]),
+            el("span", { visibility: "hidden" }, [text(" folded")]),
+        ]),
+    ]));
+
+    const { data } = await call("snapshot", {});
+    const nodes = flatten(data);
+
+    const button = nodes.find((node) => node.tag === "button");
+    assert.equal(button.text, "Cancel");
+    assert.equal(button.children, undefined);
+    assert.equal(nodes.find((node) => node.tag === "p").text, "Shown");
+    assert.doesNotMatch(JSON.stringify(data), /Delete account|icon|faded|folded/);
+});
+
 test("a name from content leaves out what visibility hides and keeps a visible child", async () => {
     const call = loadContent(el("body", {}, [
         el("button", { id: "b" }, [

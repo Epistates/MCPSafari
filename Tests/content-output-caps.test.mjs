@@ -203,6 +203,9 @@ const MEGABYTE = "x".repeat(1024 * 1024);
 function pageEl(tag, { attributes = {}, ...props } = {}) {
     const node = el(tag);
     node.getAttribute = (name) => (name in attributes ? attributes[name] : null);
+    // Its text sits in a text node, as a page's does, which is where the
+    // snapshot reads a node's own text from.
+    if (typeof props.textContent === "string") node.childNodes = [{ nodeType: 3, textContent: props.textContent }];
     return Object.assign(node, props);
 }
 

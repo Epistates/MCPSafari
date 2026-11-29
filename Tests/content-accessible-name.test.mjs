@@ -215,7 +215,10 @@ test("an aria-hidden icon beside a label does not enter the name", async () => {
     const button = el("button", {}, [icon, text(" Save")]);
     const tree = await snapshotOf(el("body", {}, [button]));
 
-    assert.equal(tree.children[0].name, "Save");
+    // The text leaves the icon out as well, so a name, which would only
+    // repeat it, is left out too. One that took in the icon would show.
+    assert.equal(tree.children[0].text, "Save");
+    assert.equal(tree.children[0].name, undefined);
 });
 
 test("text in a display:none child does not enter the name", async () => {
@@ -225,7 +228,8 @@ test("text in a display:none child does not enter the name", async () => {
     ]);
     const tree = await snapshotOf(el("body", {}, [button]));
 
-    assert.equal(tree.children[0].name, "Save");
+    assert.equal(tree.children[0].text, "Save");
+    assert.equal(tree.children[0].name, undefined);
 });
 
 test("aria-label wins over content", async () => {

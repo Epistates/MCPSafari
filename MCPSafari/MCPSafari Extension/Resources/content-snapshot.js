@@ -285,16 +285,16 @@
         if (addChildNodes(children, element, depth, budget)) node.childrenTruncated = true;
         if (children.length === 0 && hasClosedShadowRoot(element)) node.shadowClosed = true;
 
-        // Leaf nodes report their whole text content. Nodes that also have
-        // element children report their own direct text nodes, so mixed
-        // content such as <button><span>9</span>All</button> keeps "All". That
-        // is only the element's own words: the children carry the rest, and for
-        // a link, button or heading the whole label in reading order is `name`.
-        // A node whose children were cut is no leaf, and claiming their text
-        // made a deep button read as words on the div above it.
-        const rawText = children.length === 0 && !node.childrenTruncated
-            ? renderedTextRoot(element).textContent
-            : ownTextContent(element);
+        // A node reports its own direct text nodes, which for a leaf is all of
+        // its text, and for mixed content such as <button><span>9</span>All
+        // </button> keeps "All". That is only the element's own words: the
+        // children carry the rest, and for a link, button or heading the whole
+        // label in reading order is `name`. A child with no node takes its words
+        // with it. Reading the whole `textContent` of a node left with no child
+        // nodes claimed the words of children that were hidden, or cut at a
+        // limit, as its own, so a button with a hidden "Delete account" read as
+        // "CancelDelete account", and a deep button as words on the div above it.
+        const rawText = ownTextContent(element);
         // A textarea's text content is its default value, so a sensitive one
         // would otherwise leak here what the `value` redaction above withheld.
         let text = "";
