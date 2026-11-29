@@ -209,7 +209,7 @@ async function dispatchToContent(action, params, message) {
     // Files being sent are held by the content script of the frame `stage_files`
     // found the target in, so everything after it about them goes to that frame.
     if (params.transfer) return sendToContentScript(params.tabId, payload, params.transfer.frameId);
-    const targetFrame = frameOfUid(params.uid) ?? frameOfUid(params.fromUid);
+    const targetFrame = frameOfTarget(params);
     if (targetFrame !== null) {
         return sendToContentScript(params.tabId, payload, targetFrame);
     }
@@ -228,11 +228,42 @@ async function dispatchToContent(action, params, message) {
         return unreachable.length > 0 ? { matches, unreachableFrames: unreachable } : matches;
     }
 
-    if (FRAME_SEARCHING_ACTIONS.has(action) && (params.selector || params.text)) {
+    if (FRAME_SEARCHING_ACTIONS.has(action) && targetsBySearch(action, params)) {
         return sendToFirstMatchingFrame(params.tabId, payload);
     }
 
     return sendToContentScript(params.tabId, payload, 0);
+}
+
+// The frame a call's uids name, or null when it names none. A drag names two
+// elements, by either end, and one gesture cannot cross from one document into
+// another, so ends in two frames are refused here: sent to either frame, the
+// other end's uid is one that frame never minted.
+function frameOfTarget(params) {
+    const from = frameOfUid(params.fromUid);
+    const to = frameOfUid(params.toUid);
+    if (from !== null && to !== null && from !== to) {
+        const error = new Error(
+            `The two ends of the drag are in different frames (${params.fromUid} and ${params.toUid}). `
+            + "A drag can only move within one page or iframe."
+        );
+        error.code = "invalid_input";
+        error.recoveryAction = "fix_input";
+        throw error;
+    }
+    return frameOfUid(params.uid) ?? from ?? to;
+}
+
+// Whether a call names its element by something only a search can place: a
+// selector or text, which say nothing about the frame. `drag` and `form_input`
+// spell their selectors their own way, and checking only `selector` and `text`
+// sent both to the top frame alone. `form_input` fills the first frame holding
+// any of its fields, which is right, because a form lives in one document; a
+// frame where none matched has been left untouched, so moving on from it is safe.
+function targetsBySearch(action, params) {
+    if (action === "drag") return Boolean(params.fromSelector || params.toSelector);
+    if (action === "form_input") return Object.keys(params.fields || {}).length > 0;
+    return Boolean(params.selector || params.text);
 }
 
 // Acting on an element the caller named by selector or text: the element can

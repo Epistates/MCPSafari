@@ -117,7 +117,8 @@ for (const [name, expression] of [
     ["a selector click", 'dispatchToContent("click", { tabId: 1, selector: "#go" })'],
     ["a selector scroll", 'dispatchToContent("scroll", { tabId: 1, selector: "#panel" })'],
     ["a selector hover", 'dispatchToContent("hover", { tabId: 1, selector: "#menu" })'],
-    ["a selector drag", 'dispatchToContent("drag", { tabId: 1, selector: "#a" })'],
+    ["a selector drag", 'dispatchToContent("drag", { tabId: 1, fromSelector: "#a", toSelector: "#b" })'],
+    ["form_input", 'dispatchToContent("form_input", { tabId: 1, fields: { "#email": "x" } })'],
     ["wait", 'dispatchToContent("wait", { tabId: 1, selector: ".late" })'],
 ]) {
     test(`${name} on an ungranted tab is refused before the frames are listed`, async () => {
@@ -292,6 +293,44 @@ test("a selector target searches frames until one resolves it", async () => {
 
     assert.equal(result, "Clicked <input>");
     assert.deepEqual(sent.map((s) => s.frameId), [0, 3]);
+});
+
+// drag and form_input name their elements in arguments of their own, so a check
+// for `selector` or `text` never saw them and both only ever asked the top frame.
+for (const [name, expression] of [
+    ["a drag by selector", 'dispatchToContent("drag", { tabId: 1, fromSelector: "#a", toSelector: "#b" })'],
+    ["form_input", 'dispatchToContent("form_input", { tabId: 1, fields: { "#email": "x" } })'],
+]) {
+    test(`${name} searches frames until one resolves it`, async () => {
+        const { call, sent } = loadBackground({
+            respond: (frameId) => {
+                if (frameId === 0) return { data: null, error: "No element found", errorCode: "target_not_found" };
+                return ok("done");
+            },
+        });
+
+        assert.equal(await call(expression), "done");
+        assert.deepEqual(sent.map((s) => s.frameId), [0, 3]);
+    });
+}
+
+test("a drag routes by the uid of either end", async () => {
+    const { call, sent } = loadBackground({ respond: () => ok("Dragged") });
+
+    await call('dispatchToContent("drag", { tabId: 1, fromSelector: "#a", toUid: "f3e4" })');
+
+    assert.deepEqual(sent.map((s) => s.frameId), [3]);
+});
+
+test("a drag between two frames is refused, since one gesture cannot cross them", async () => {
+    const { call, sent } = loadBackground({ respond: () => ok("Dragged") });
+
+    const err = await call('dispatchToContent("drag", { tabId: 1, fromUid: "f3e4", toUid: "f0e2" })')
+        .then(() => null, (caught) => caught);
+
+    assert.equal(err.code, "invalid_input");
+    assert.match(err.message, /different frames/);
+    assert.equal(sent.length, 0);
 });
 
 test("files being sent stay with the frame that staged them", async () => {
