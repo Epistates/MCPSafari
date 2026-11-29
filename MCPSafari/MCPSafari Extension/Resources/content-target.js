@@ -7,7 +7,7 @@
     const mcp = window.__mcpSafari;
     if (!mcp || mcp.loaded.has("target")) return;
     mcp.loaded.add("target");
-    const { clipText, deepQueryAll, deepQueryFirst, getAccessibleName, getElementByUid, getRole, getUid, isSensitiveInput, renderedElements, toolError, truncateText } = mcp;
+    const { clipText, deepQueryAll, deepQueryFirst, getAccessibleName, getElementByUid, getRole, getUid, isSensitiveInput, renderedElements, renderedText, toolError, truncateText } = mcp;
 
     // --- Element Finding ---------------------------------------------
 
@@ -64,12 +64,12 @@
         return results;
     }
 
-    // The text an element is described by, up to `max`. A textarea's text
-    // content is its default value, which for a sensitive one is what the
-    // snapshot's value redaction withholds, so such a field gives none here.
+    // The text an element is described by, up to `max`: what a user sees in
+    // it, as the snapshot reads it. A textarea's text is its default value,
+    // which for a sensitive one is what the snapshot's value redaction
+    // withholds, so such a field gives none here.
     function elementText(element, max) {
-        if (!element.textContent || isSensitiveInput(element)) return "";
-        return clipText(element.textContent.trim(), max);
+        return isSensitiveInput(element) ? "" : renderedText(element, max);
     }
 
     function describeElement(element) {

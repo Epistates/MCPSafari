@@ -180,6 +180,7 @@ test("every string a snapshot node carries is capped", async () => {
 test("find caps the strings it describes", async () => {
     const big = pageEl("button", { id: MEGABYTE, attributes: { "aria-label": MEGABYTE }, className: MEGABYTE });
     big.textContent = MEGABYTE;
+    big.childNodes = [{ nodeType: 3, textContent: MEGABYTE }];
     const body = el("body");
     body.childNodes = [big];
     const { call } = loadContent(body, { querySelectorAll: () => [big] });

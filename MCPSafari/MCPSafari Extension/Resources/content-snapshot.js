@@ -700,6 +700,38 @@
         return matched.sort((a, b) => a.order - b.order);
     }
 
+    // The text a user sees inside one element, read by the rules above, with
+    // its whitespace collapsed, up to `max` characters. `find` and `click`
+    // describe an element by it, so a button found by "Cancel" is not reported
+    // as "CancelDelete account" from a hidden child, and a script's source is
+    // not reported as page text. The element's own children are read whatever
+    // it is, so a textarea gives its default text and a hidden element found
+    // by selector gives what it holds. It stops once it has `max` characters,
+    // and reads only the start of each text node, so describing a container
+    // does not read the whole page under it.
+    function renderedText(element, max) {
+        let length = 0;
+        const read = (node, depth) => {
+            let text = "";
+            for (const child of renderedChildNodes(node)) {
+                if (length > max) break;
+                if (child.nodeType === Node.TEXT_NODE) {
+                    const part = clipText(child.textContent, max * 4).replace(/\s+/g, " ");
+                    text += part;
+                    length += part.length;
+                } else if (child.nodeType === Node.ELEMENT_NODE) {
+                    if (depth >= MAX_RENDERED_DEPTH || !isVisible(child)) continue;
+                    const tag = child.tagName.toLowerCase();
+                    if (NEVER_RENDERED_TAGS.has(tag) || NAME_SKIPPED_TAGS.has(tag)) continue;
+                    const run = read(child, depth + 1);
+                    text += run && startsNewRun(child) ? ` ${run} ` : run;
+                }
+            }
+            return text;
+        };
+        return clipText(read(element, 0).replace(/\s+/g, " ").trim(), max);
+    }
 
-    Object.assign(mcp, { deepQueryAll, deepQueryFirst, getAccessibleName, getPageText, getRole, isSensitiveInput, readPage, renderedElements, takeSnapshot, truncateText });
+
+    Object.assign(mcp, { deepQueryAll, deepQueryFirst, getAccessibleName, getPageText, getRole, isSensitiveInput, readPage, renderedElements, renderedText, takeSnapshot, truncateText });
 })();

@@ -36,6 +36,7 @@ function el(rect, covering) {
         tagName: "DIV",
         hidden: false,
         id: "",
+        childNodes: [],
         getAttribute: () => null,
         scrollIntoView() {},
         getBoundingClientRect: () => rect,
