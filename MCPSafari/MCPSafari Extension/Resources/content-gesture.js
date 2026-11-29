@@ -47,10 +47,30 @@
 
     // --- Press Key ---------------------------------------------------
 
+    // The parts of a key combination, the key last. A `+` separates two parts
+    // only once there is a part before it, as Playwright reads a combination,
+    // so `+` alone and the last `+` of `Meta++` are the key, and a trailing one
+    // leaves an empty key. The server reads native combinations the same way.
+    function keyParts(keyString) {
+        const parts = [];
+        let building = "";
+        for (const char of keyString) {
+            if (char === "+" && building) {
+                parts.push(building);
+                building = "";
+            } else {
+                building += char;
+            }
+        }
+        parts.push(building);
+        return parts;
+    }
 
     function pressKey(params) {
         const keyString = params.key;
-        if (typeof keyString !== "string" || keyString === "") {
+        const parts = typeof keyString === "string" ? keyParts(keyString) : [];
+        const key = parts.pop();
+        if (!key) {
             throw toolError(
                 "invalid_input",
                 "press_key requires a non-empty key such as Enter, Tab, or Meta+a",
@@ -58,8 +78,6 @@
                 "fix_input"
             );
         }
-        const parts = keyString.split("+");
-        const key = parts.pop();
         const modifiers = parts.map((m) => m.toLowerCase());
 
         const eventOpts = {

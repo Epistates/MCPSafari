@@ -131,6 +131,27 @@ struct NativeKeyComboTests {
         #expect(message?.hasPrefix("Native press_key cannot type a") == true)
     }
 
+    // `+` both joins the parts of a combination and is a key, which zooming in
+    // with Command and a calculator both need. It joins only once there is a
+    // part before it, so `Meta++` is Command with `+` and `+` alone is the key.
+    @Test func thePlusKeyCanBePressedAloneOrWithModifiers() throws {
+        var table = Self.qwerty
+        table["+"] = .init(keyCode: 24, needsShift: true)
+        table["="] = .init(keyCode: 24, needsShift: false)
+        let layouts = SafariMCPServer.KeyboardLayouts(table: table)
+
+        let plus = try SafariMCPServer.nativeKeyCombo("+", layouts: layouts)
+        #expect(plus.keyCode == 24)
+        #expect(plus.flags == .maskShift)
+        let zoom = try SafariMCPServer.nativeKeyCombo("Meta++", layouts: layouts)
+        #expect(zoom.keyCode == 24)
+        #expect(zoom.flags == [.maskCommand, .maskShift])
+        #expect(zoom.label == "Meta++")
+        #expect(try SafariMCPServer.nativeKeyCombo("Control+Shift++", layouts: layouts).flags == [.maskControl, .maskShift])
+        // A trailing `+` leaves no key, rather than reading as one.
+        #expect(errorMessage(for: "Meta+", layouts) == "press_key requires a non-empty key such as Enter, Tab, or Meta+a")
+    }
+
     @Test func addsShiftForCharactersThatNeedIt() throws {
         let combo = try combo("?")
         #expect(combo.keyCode == 44)

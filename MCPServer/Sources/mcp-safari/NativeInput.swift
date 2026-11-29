@@ -689,11 +689,31 @@ extension SafariMCPServer {
         return String(utf16CodeUnits: characters, count: length)
     }
 
+    /// The parts of a key combination, the key last. A `+` separates two parts
+    /// only once there is a part before it, as Playwright reads a combination,
+    /// so `+` alone and the last `+` of `Meta++` are the key, and a trailing
+    /// one leaves an empty key. The extension's `press_key` reads it the same
+    /// way, so a combination means one thing with or without `native`.
+    private nonisolated static func keyComboParts(_ keyString: String) -> [String] {
+        var parts: [String] = []
+        var building = ""
+        for character in keyString {
+            if character == "+", !building.isEmpty {
+                parts.append(building)
+                building = ""
+            } else {
+                building.append(character)
+            }
+        }
+        parts.append(building)
+        return parts
+    }
+
     nonisolated static func nativeKeyCombo(
         _ keyString: String,
         layouts: KeyboardLayouts = .live
     ) throws -> NativeKeyCombo {
-        var parts = keyString.split(separator: "+", omittingEmptySubsequences: true).map(String.init)
+        var parts = keyComboParts(keyString)
         guard let key = parts.popLast(), !key.isEmpty else {
             throw ToolInputError("press_key requires a non-empty key such as Enter, Tab, or Meta+a")
         }
