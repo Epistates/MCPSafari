@@ -216,7 +216,13 @@
             chars: MAX_SNAPSHOT_CHARS - allowed,
             cut: false,
         };
-        const tree = visibilityOf(root) === "visible" ? buildTree(root, 0, budget) : null;
+        // The root is judged like any other element, except that the tree has to
+        // hang from something: hidden by `visibility`, as a page that stops
+        // itself flashing hides its body and shows `#app`, it still has a node,
+        // with none of its own text, and the children that show under it.
+        // Leaving it out returned no snapshot of a page `find` and `click` could see.
+        const shown = visibilityOf(root);
+        const tree = shown === "pruned" ? null : buildTree(root, 0, budget, shown === "visible");
         // Marked on the root as well, so a caller reading the top of a large
         // tree can tell a cut snapshot from a complete one without scanning it.
         if (tree && budget.cut) tree.truncated = true;
@@ -236,8 +242,9 @@
         return text;
     }
 
-    // The node for an element the caller has found visible.
-    function buildTree(element, depth, budget) {
+    // The node for an element the caller has found visible, or for the root
+    // when `ownTextShows` is false because `visibility` hides it.
+    function buildTree(element, depth, budget, ownTextShows = true) {
         if (budgetSpent(budget)) {
             budget.cut = true;
             return null;
@@ -294,7 +301,7 @@
         // nodes claimed the words of children that were hidden, or cut at a
         // limit, as its own, so a button with a hidden "Delete account" read as
         // "CancelDelete account", and a deep button as words on the div above it.
-        const rawText = ownTextContent(element);
+        const rawText = ownTextShows ? ownTextContent(element) : "";
         // A textarea's text content is its default value, so a sensitive one
         // would otherwise leak here what the `value` redaction above withheld.
         let text = "";
