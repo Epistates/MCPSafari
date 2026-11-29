@@ -203,6 +203,19 @@
         );
     }
 
+    // The element that has the keyboard, which is what a call that names no
+    // target acts on. `document.activeElement` is retargeted to the shadow host,
+    // as the HTML spec says, so on a page built from web components it names
+    // the component and never the field inside it. Each open root says which
+    // of its own elements is focused, so this steps in until one does not.
+    function deepActiveElement() {
+        let active = document.activeElement;
+        while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+            active = active.shadowRoot.activeElement;
+        }
+        return active;
+    }
+
     // `document.elementFromPoint` stops at a shadow host: it answers with the
     // host and never the button inside, so a coordinate click on a web
     // component landed on the component rather than on what the user sees. Each
@@ -267,5 +280,5 @@
     // A caller-supplied point is not scrolled to: elementFromPoint already
     // proved it visible, and scrolling would move the element out from under it.
 
-    Object.assign(mcp, { aimPoint, assertReachable, elementAtPoint, elementText, findElements, resolveElement, scrollToTarget });
+    Object.assign(mcp, { aimPoint, assertReachable, deepActiveElement, elementAtPoint, elementText, findElements, resolveElement, scrollToTarget });
 })();

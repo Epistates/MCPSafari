@@ -63,11 +63,14 @@ function el(tag, options = {}, children = []) {
         scrollIntoView() { lastScrolled = node; },
         closest: () => null,
         contains: (other) => other === node,
-        focus() {},
-        dispatchEvent() {
+        focus() { focused = node; },
+        dispatchEvent(event) {
             node.clicked += 1;
+            node.events.push(event.type);
             return true;
         },
+        events: [],
+        ...options.props,
     };
     Object.defineProperty(node, "children", {
         get: () => node.childNodes.filter((c) => c.nodeType === ELEMENT_NODE),
@@ -100,8 +103,20 @@ function shadowRoot(children) {
 
 function attachShadow(host, children) {
     host.shadowRoot = shadowRoot(children);
+    host.shadowRoot.host = host;
+    Object.defineProperty(host.shadowRoot, "activeElement", { get: () => retarget(focused, host.shadowRoot) });
     for (const child of children) markRoot(child, host.shadowRoot);
     return host;
+}
+
+// What `activeElement` reports, per the HTML spec: the focused element
+// retargeted against the root that asks, so the document sees the shadow host
+// and never the field inside it that has the keyboard.
+function retarget(node, scope) {
+    for (let current = node; current; current = current.ownerRoot?.host) {
+        if ((current.ownerRoot || documentRef) === scope) return current;
+    }
+    return null;
 }
 
 function markRoot(node, root) {
@@ -112,6 +127,8 @@ function markRoot(node, root) {
 let documentRef;
 // Nothing covers anything in these fixtures: a hit lands on the scrolled-to element.
 let lastScrolled = null;
+// The element that has the keyboard, wherever it is.
+let focused = null;
 
 // The click path constructs real event objects; only the type and the options
 // matter to these fixtures.
@@ -124,10 +141,12 @@ class FakeEvent {
 
 function loadContent(body) {
     let listener;
+    focused = null;
     const document = {
         body,
         documentElement: body,
-        activeElement: null,
+        get activeElement() { return retarget(focused, documentRef); },
+        hasFocus: () => true,
         elementFromPoint: () => null,
         getElementById: () => null,
         createTreeWalker(root, _show, filter) {
@@ -162,6 +181,8 @@ function loadContent(body) {
         MouseEvent: FakeEvent,
         PointerEvent: FakeEvent,
         KeyboardEvent: FakeEvent,
+        HTMLInputElement: class {},
+        HTMLTextAreaElement: class {},
         WeakRef,
         setTimeout,
         clearTimeout,
@@ -273,6 +294,51 @@ test("a closed shadow root is marked instead of reading as an empty element", as
 
     assert.ok(node, "the host itself should still be reported");
     assert.equal(node.shadowClosed, true);
+});
+
+// <my-field> wraps its input in an open shadow root, as Shoelace, Lightning and
+// most design-system text fields do.
+function fieldFixture() {
+    const input = el("input", { id: "inner", props: { type: "text", value: "", disabled: false, readOnly: false } });
+    const host = attachShadow(el("my-field"), [input]);
+    return { body: el("body", {}, [host]), input, host };
+}
+
+test("native typing focuses a field inside a shadow root", async () => {
+    const { body } = fieldFixture();
+    const call = loadContent(body);
+
+    const response = await call("prepare_native_input", { selector: "#inner" });
+
+    // The document's activeElement is the host, so checking it alone refused
+    // every such field as one that would not take focus, and called that retryable.
+    assert.equal(response.errorCode, undefined, response.error);
+    assert.equal(response.data, "Focused <input> for native typing");
+});
+
+test("typing with no target reaches the field inside a shadow root that has focus", async () => {
+    const { body, input, host } = fieldFixture();
+    const call = loadContent(body);
+    input.focus();
+
+    const native = await call("prepare_native_input", {});
+    const synthetic = await call("type_text", { text: "hi" });
+
+    assert.equal(native.data, "Focused <input> for native typing");
+    assert.equal(synthetic.data, "Typed 2 character(s) into <input>");
+    assert.equal(input.value, "hi");
+    assert.equal(host.value, undefined);
+});
+
+test("press_key goes to the field inside a shadow root that has focus", async () => {
+    const { body, input, host } = fieldFixture();
+    const call = loadContent(body);
+    input.focus();
+
+    await call("press_key", { key: "a" });
+
+    assert.deepEqual(input.events, ["keydown", "keypress", "keyup"]);
+    assert.deepEqual(host.events, []);
 });
 
 test("an ordinary element with no shadow root is not marked closed", async () => {

@@ -7,7 +7,7 @@
     const mcp = window.__mcpSafari;
     if (!mcp || mcp.loaded.has("input")) return;
     mcp.loaded.add("input");
-    const { assertPageFocused, assertReachable, deepQueryFirst, elementAtPoint, elementText, eventInit, firesKeypress, keyboardEvent, mouseEvent, pointerEvent, resolveElement, scrollToTarget, toolError } = mcp;
+    const { assertPageFocused, assertReachable, deepActiveElement, deepQueryFirst, elementAtPoint, elementText, eventInit, firesKeypress, keyboardEvent, mouseEvent, pointerEvent, resolveElement, scrollToTarget, toolError } = mcp;
 
     // --- Click -------------------------------------------------------
 
@@ -152,7 +152,7 @@
     function prepareNativeInput(params) {
         const el = (params.uid || params.selector)
             ? resolveElement(params)
-            : document.activeElement;
+            : deepActiveElement();
         if (!el) {
             throw toolError(
                 "target_not_found",
@@ -179,7 +179,8 @@
 
         el.scrollIntoView({ block: "center", inline: "center" });
         el.focus({ preventScroll: true });
-        if (document.activeElement !== el && !el.contains(document.activeElement)) {
+        const active = deepActiveElement();
+        if (active !== el && !el.contains(active)) {
             throw toolError(
                 "native_input_focus_failed",
                 `Could not focus <${tag}> for native typing`,
@@ -196,7 +197,7 @@
     function typeText(params) {
         const el = (params.uid || params.selector)
             ? resolveElement(params)
-            : document.activeElement;
+            : deepActiveElement();
         if (!el) {
             throw toolError(
                 "target_not_found",
