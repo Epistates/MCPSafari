@@ -77,6 +77,21 @@ actor WebSocketBridge {
     /// Callers waiting briefly for an extension connection to finish starting up
     /// or reconnecting instead of failing immediately with `bridge_disconnected`.
     private var connectionWaiters: [UUID: ConnectionWaiter] = [:]
+
+    private struct HeldTraceStop {
+        let traceID: String
+        let tabID: Int
+    }
+
+    /// Page-trace stops that found no connection to go out on, or lost it, by
+    /// profile ID. A stop waits for Safari only as long as its call has left, which in a batch
+    /// can be a moment, while the extension keeps a dropped connection's traces
+    /// for its server to stop when it is back. Sent then, from `authenticate`;
+    /// unsent, the trace watched the page until its own 10-minute limit.
+    private var heldTraceStops: [String: [HeldTraceStop]] = [:]
+    /// Each one is a call that ended with Safari away. A profile that never comes
+    /// back keeps only the latest, and a trace ends by itself anyway.
+    private static let maxHeldTraceStops = 32
     /// The lock on this bridge's `<port>.pid` file while it owns a token. See
     /// `BridgeOwnerRecord`.
     private var ownerLock: Int32?
@@ -1414,6 +1429,27 @@ actor WebSocketBridge {
         if let client { ok["client"] = client.frameObject }
         sendAuthResponse(ok, to: conn)
         notifyConnectionWaiters()
+        sendHeldTraceStops(for: profileID, on: conn)
+    }
+
+    /// Keeps the stop for a page trace that Safari may not have had, for when the
+    /// profile at `profileIndex` connects again.
+    func holdTraceStop(traceID: String, tabID: Int, profileIndex: Int) {
+        guard let profileID = profileID(atIndex: profileIndex) else { return }
+        let held = heldTraceStops[profileID, default: []] + [HeldTraceStop(traceID: traceID, tabID: tabID)]
+        heldTraceStops[profileID] = Array(held.suffix(Self.maxHeldTraceStops))
+    }
+
+    /// No caller is waiting on these, so their answers, and their failures, are
+    /// for no one. A trace that has ended already answers that it was not found.
+    private func sendHeldTraceStops(for profileID: String, on conn: BridgeConnection) {
+        guard let held = heldTraceStops.removeValue(forKey: profileID) else { return }
+        for stop in held {
+            let params: [String: AnyCodable] = ["id": AnyCodable(stop.traceID), "tabId": AnyCodable(stop.tabID)]
+            Task {
+                _ = try? await self.send(action: "stop_trace", params: params, timeout: 10, on: conn, checkOnTimeout: false)
+            }
+        }
     }
 
     private func sendAuthResponse(

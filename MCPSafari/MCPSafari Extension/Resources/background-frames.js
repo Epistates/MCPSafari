@@ -393,8 +393,8 @@ async function sendToContentScript(tabId, message, frameId = 0) {
 //   - discard_files: letting go of what is already gone does nothing.
 // Not here: click, type_text, form_input, select_option, press_key, hover, drag
 // and the file actions dispatch events, scroll is relative, start_trace,
-// stop_trace and handle_dialog hold state that a second call would reset or
-// consume, and a second stage_files would stage the files a second time.
+// stop_trace, handle_dialog and read_dialog hold state that a second call would
+// reset or consume, and a second stage_files would stage the files a second time.
 const REPEAT_SAFE_ACTIONS = new Set([
     "read_page",
     "get_page_text",

@@ -120,6 +120,22 @@ struct ToolParametersTests {
         #expect(note?.contains("ask the user") == true)
     }
 
+    /// A read goes as `read_dialog`, which an extension older than it refuses
+    /// as an unknown action. That says nothing a caller could act on, and the
+    /// older `handle_dialog` would have armed, so the failure says to update.
+    @Test func anExtensionThatCannotReadADialogIsCalledOut() {
+        let unknown = ToolFailure(
+            code: "extension_error", message: "Unknown action: read_dialog", retryable: false, recoveryAction: "inspect_error"
+        )
+        let outdated = SafariMCPServer.dialogReadFailure(unknown)
+        #expect(outdated.code == "extension_outdated")
+        #expect(outdated.recoveryAction == "ask_user")
+        #expect(outdated.retryable == false)
+        #expect(outdated.message.contains("Update the MCPSafari app"))
+        let other = ToolFailure(code: "permission_required", message: "Not allowed", retryable: true, recoveryAction: "ask_user")
+        #expect(SafariMCPServer.dialogReadFailure(other) == other)
+    }
+
     @Test func waitRefusesWrongTypesRatherThanFallingBackToTheDefaults() {
         #expect(refusal("wait", ["seconds": "5"]) == "seconds must be a number")
         #expect(refusal("wait", ["timeout": "5", "selector": "#a"]) == "timeout must be a number")

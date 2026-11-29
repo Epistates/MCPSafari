@@ -263,29 +263,55 @@ async function createTabInNewWindow(url) {
     // Safari's answer narrows the search only when it names a window that is
     // actually new. Two windows opened at once by two agents are told apart by it.
     const reported = Number.isInteger(created?.id) && !knownWindows.has(created.id) ? created.id : null;
+    // Safari can report the window's tab created before it lists it.
+    if (reported !== null) awaitAgentWindowTab(reported);
 
-    let fresh = [];
     for (let attempt = 0; attempt < NEW_WINDOW_TAB_ATTEMPTS; attempt += 1) {
-        fresh = (await listTabsForNewWindow()).filter((tab) =>
+        const fresh = (await listTabsForNewWindow()).filter((tab) =>
             !knownTabs.has(tab.id) && !knownWindows.has(tab.windowId)
             && (reported === null || tab.windowId === reported));
         const windows = new Set(fresh.map((tab) => tab.windowId));
         if (windows.size === 1) {
+            if (reported !== null) agentWindowsAwaitingTab.delete(reported);
             return fresh.sort((a, b) => (a.index ?? 0) - (b.index ?? 0))[0];
         }
         if (windows.size > 1) break;
         await delay(NEW_WINDOW_TAB_POLL_MS);
     }
-    // The window is open whatever happens next, and the caller is sent to find
-    // its tab with tabs_context. Unrecorded, that tab could not be closed. Every
-    // tab here is new, in a window that is new, and opened during this call, so
-    // none holds anything of the user's yet, and each is recorded as an agent's.
-    // Safari's answer is not trusted for this any more than for picking the tab.
-    for (const tab of fresh) recordAgentTab(tab.id);
+    // The window is open whatever happens next, and its tab is recorded as an
+    // agent's only when it is certainly this call's. A new tab in some other new
+    // window may be the user's, opened with Command+N while this call ran, and
+    // recording it would let an agent close it. So only the window Safari named,
+    // when that window is new, counts as this call's, and its tab, which Safari
+    // has not listed yet, is recorded when Safari reports it created. With no
+    // such window nothing is recorded, and close_tab refuses the tab.
+    if (reported !== null) awaitAgentWindowTab(reported);
     throw new Error(
         "Safari opened a new window but didn't make clear which tab is in it, so no tab is "
-        + "returned rather than a guess. Call tabs_context and look for the tab in a window of its own."
+        + "returned rather than a guess. Call tabs_context and look for the tab in a window of its own. "
+        + "If close_tab later refuses that tab, ask the user to close the window."
     );
+}
+
+// How long a window tabs_create opened, but couldn't find the tab of, waits for
+// Safari to report that tab created (`claimAgentWindowTab`).
+const AGENT_WINDOW_TAB_WAIT_MS = 5000;
+
+/** @type {Map<number, number>} The windows waiting for their tab, and until when. */
+const agentWindowsAwaitingTab = new Map();
+
+function awaitAgentWindowTab(windowId) {
+    agentWindowsAwaitingTab.set(windowId, Date.now() + AGENT_WINDOW_TAB_WAIT_MS);
+}
+
+// Whether a tab created in `windowId` is the one tabs_create opened the window
+// for. Only the first is: the window was opened with one tab, and a second may
+// be the user's.
+function claimAgentWindowTab(windowId) {
+    const until = agentWindowsAwaitingTab.get(windowId);
+    if (until === undefined) return false;
+    agentWindowsAwaitingTab.delete(windowId);
+    return Date.now() < until;
 }
 
 // Deadlined like the listing tabs_context makes, for the same reason.

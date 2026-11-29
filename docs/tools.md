@@ -157,7 +157,7 @@ A call that names no tab acts on the selected tab, and its follow-ups stay on th
 
 The tab `select_tab` pins belongs to the MCP client that pinned it. When two clients run two servers at once, each has its own pin, and one client's `select_tab` does not change where the other's calls with no `tabId` land. A pin also ends with the server that made it: a server started later on the same port begins with none, rather than inheriting the last one's tab.
 
-`close_tab` closes only a tab an agent opened: one that `tabs_create` made, in a new window or not and for any server, or a tab that a page in one of those opened, such as a sign-in popup or a link with `target="_blank"`. Any other tab may be the user's and hold something they typed and haven't saved, so it is left open and the call fails with `tab_not_owned` and `ask_user`, which is not retryable: ask the user to close it. `select_tab` and `navigate` don't make a tab an agent's. MCPSafari keeps this record until Safari quits or MCPSafari is updated or switched off, so tabs opened before this version, or before Safari last restarted, count as the user's. A `close_tab` on a tab that has already closed fails with `tab_closed`.
+`close_tab` closes only a tab an agent opened: one that `tabs_create` made, in a new window or not and for any server, or a tab that a page in one of those opened, such as a sign-in popup or a link with `target="_blank"`. Any other tab may be the user's and hold something they typed and haven't saved, so it is left open and the call fails with `tab_not_owned` and `ask_user`, which is not retryable: ask the user to close it. When `tabs_create` with `newWindow: true` fails because it couldn't tell which tab is in the window it opened, that tab counts as an agent's only if Safari named the new window and reports the tab within a few seconds, so `close_tab` may refuse it: ask the user to close the window. `select_tab` and `navigate` don't make a tab an agent's. MCPSafari keeps this record until Safari quits or MCPSafari is updated or switched off, so tabs opened before this version, or before Safari last restarted, count as the user's. A `close_tab` on a tab that has already closed fails with `tab_closed`.
 
 Naming a profile that is not connected fails with `profile_not_connected` rather than falling back to another one, because answering from a different browser window is worse than refusing.
 
@@ -390,7 +390,7 @@ Interaction tools support `trace: true` and `traceDuration` to return a short pa
 
 Attribute mutation events carry the attribute's old and new value, cut to 512 characters with `truncated: true`. They never carry the `value` or `checked` attribute, because frameworks mirror what a user types into `value`, nor any attribute of a field the snapshot would redact, such as a password or one-time-code input. Those events say `valueOmitted: true` instead. When the attribute holds a URL, such as `href`, `src` or `action`, the old and new value are redacted like any other URL in a result.
 
-A trace watches the page from the start of the call until the call stops it. A call your client cancels still stops its trace, without waiting out `traceDuration`, and when a server goes away, the extension stops the traces that server left running. A connection that drops is given 15 seconds to come back from the same server, which then stops its traces as usual, so a call whose connection blipped still gets its trace. One that is never stopped anyway ends by itself 10 minutes after it started.
+A trace watches the page from the start of the call until the call stops it. A call your client cancels still stops its trace, without waiting out `traceDuration`, and when a server goes away, the extension stops the traces that server left running. A connection that drops is given 15 seconds to come back from the same server, which then stops its traces as usual, so a call whose connection blipped still gets its trace. A stop that ran out of time waiting for Safari to come back is sent when that profile reconnects. One that is never stopped anyway ends by itself 10 minutes after it started.
 
 ### Bounded action batches
 
@@ -428,7 +428,10 @@ the dialog and, for a prompt, the text it answered with. A call that finds a
 captured result returns it and arms nothing, with or without `action`, and says
 so when it was given one; call again with `action` to arm the next dialog.
 Without `action` and with nothing captured, it says what is armed and how long is
-left, or that nothing is. Already-open native dialogs require user
+left, or that nothing is. With a Safari extension older than this server, a call
+without `action` fails with `extension_outdated` and `ask_user` rather than arm a
+dialog, as that extension would: ask the user to update the MCPSafari app, and
+until then read with the action you armed. Already-open native dialogs require user
 interaction. Navigation clears an armed policy; a disconnect leaves it armed only
 until its existing deadline. Captured fields are limited to 4,096 UTF-16 code
 units with `truncated: true` when shortened.

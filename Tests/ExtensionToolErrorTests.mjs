@@ -322,7 +322,7 @@ test("only actions that change nothing are sent a second time", () => {
     }
     for (const action of [
         "click", "type_text", "form_input", "select_option", "scroll", "press_key", "hover", "drag",
-        "upload_file", "drop_file", "start_trace", "stop_trace", "handle_dialog",
+        "upload_file", "drop_file", "start_trace", "stop_trace", "handle_dialog", "read_dialog",
     ]) {
         assert.equal(repeatable(action), false, action);
     }

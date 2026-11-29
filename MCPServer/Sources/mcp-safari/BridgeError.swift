@@ -54,6 +54,15 @@ extension WebSocketBridge {
             }
         }
 
+        /// The request found no connection to go out on, or lost the one it went
+        /// out on before an answer came.
+        var isDisconnection: Bool {
+            switch self {
+            case .notConnected, .profileNotConnected: true
+            default: false
+            }
+        }
+
         var toolFailure: ToolFailure {
             switch self {
             case .notConnected:

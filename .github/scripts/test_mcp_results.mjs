@@ -380,8 +380,22 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
         if (options.trace) assert.deepEqual(result.structuredContent.trace, trace, name);
         if (options.waitForSelector) assert.deepEqual(result.structuredContent.wait, { matched: true }, name);
     }
-    // Without `action`, handle_dialog reads what was captured or armed.
+    // Without `action`, handle_dialog reads what was captured or armed, and goes
+    // to the extension as its own action: an extension older than reading
+    // without arming takes any handle_dialog that finds nothing as an order to arm.
     assert.equal(typeof (await tool("handle_dialog", {})).structuredContent.result, "string");
+    assert.equal(requests.at(-1).action, "read_dialog");
+    await tool("handle_dialog", { action: "accept" });
+    assert.equal(requests.at(-1).action, "handle_dialog");
+    // That older extension refuses the read, and the caller hears why.
+    failAction = "read_dialog";
+    failWith = { error: "Unknown action: read_dialog", errorCode: "extension_error", retryable: false, recoveryAction: "inspect_error" };
+    const outdated = await tool("handle_dialog", {}, false);
+    failAction = undefined;
+    failWith = refusal;
+    assert.equal(outdated.structuredContent.code, "extension_outdated");
+    assert.equal(outdated.structuredContent.recoveryAction, "ask_user");
+    assert.match(outdated.structuredContent.message, /Update the MCPSafari app/);
     await tool("resize_window", { width: 800, height: 600 });
     // Clears a profile, not a tab: a handle only picks the profile and no tab id is sent.
     for (const args of [{ domain: "IdP.Example.com" }, { domain: "idp.example.com", tabId: "p0t7" }]) {
@@ -999,4 +1013,47 @@ test("a client that introduces itself after Safari connected is named to it", { 
 
     const reported = (await ask("tools/call", { name: "status", arguments: {} })).structuredContent;
     assert.deepEqual(reported.instance.client, { name: "late-client", version: "3.0" });
+});
+
+// A trace's stop waits for Safari only as long as its call has left, which in a
+// batch can be a moment. The extension keeps a dropped connection's traces for
+// the server to stop when it is back, so the stop has to come then, or the trace
+// watches the page until its own 10-minute limit.
+test("a trace stop that found no connection is sent when Safari is back", { timeout: 30000 }, async (t) => {
+    const { ask, port, tokenFile } = await startServer(t, "trace-stop-test");
+    const token = await readFile(tokenFile, "utf8");
+    const context = await startExtension(t, port, token);
+    runInContext(`
+        globalThis.seen = [];
+        handleRequest = async (request) => {
+            seen.push({ action: request.action, params: request.params });
+            if (request.action === "start_trace") {
+                return { id: request.id, success: true, data: "trace-a", resolvedTabId: 7 };
+            }
+            if (request.action === "click") {
+                // Cut off mid-call, and kept off until the batch has given up.
+                authTokensByPort.delete(${port});
+                connections.get(${port}).ws.close();
+                return new Promise(() => {});
+            }
+            return { id: request.id, success: true, data: "{}", resolvedTabId: 7 };
+        };
+    `, context);
+    const stops = () => JSON.parse(runInContext(
+        "JSON.stringify(seen.filter(({ action }) => action === 'stop_trace').map(({ params }) => [params.id, params.tabId]))",
+        context
+    ));
+
+    const batch = await ask("tools/call", {
+        name: "run_steps",
+        arguments: { timeout: 2, trace: true, traceDuration: 0, steps: [{ tool: "click", arguments: { selector: "body" } }] },
+    });
+    assert.equal(batch.isError, true);
+    assert.deepEqual(stops(), []);
+
+    runInContext(`authTokensByPort.set(${port}, ${JSON.stringify(token)}); connectToPort(${port});`, context);
+    for (let attempt = 0; attempt < 100 && stops().length === 0; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.deepEqual(stops(), [["trace-a", 7]]);
 });
