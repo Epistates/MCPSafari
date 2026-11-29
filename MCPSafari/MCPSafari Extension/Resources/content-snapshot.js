@@ -698,6 +698,15 @@
     // children are the flattened ones, and a form control contributes no text
     // of its own.
     function renderedElements(test) {
+        return walkRendered(test).matched;
+    }
+
+    // What rendered text is compared as: whitespace collapsed, lower case.
+    const collapseText = (text) => text.replace(/\s+/g, " ").trim().toLowerCase();
+
+    // The walk behind `renderedElements`: the entries that matched, in document
+    // order, and the text of the whole page as the walk read it.
+    function walkRendered(test) {
         const root = document.body || document.documentElement;
         const matched = [];
         let order = 0;
@@ -732,14 +741,14 @@
                     }
                 }
             }
-            entry.text = text.replace(/\s+/g, " ").trim().toLowerCase();
+            entry.text = collapseText(text);
             // The body itself is never offered: it holds everything, and so
             // matches whatever any element does.
             if (element !== root && test(element, entry.text)) matched.push(entry);
             return text;
         };
-        if (root) walk(root, 0, null);
-        return matched.sort((a, b) => a.order - b.order);
+        const text = root ? walk(root, 0, null) : "";
+        return { matched: matched.sort((a, b) => a.order - b.order), text };
     }
 
 
