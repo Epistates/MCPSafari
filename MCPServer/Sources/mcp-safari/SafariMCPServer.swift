@@ -628,7 +628,7 @@ actor SafariMCPServer {
 
     private func handleNavigate(_ args: [String: Value]) async throws -> CallTool.Result {
         let response = try await send("navigate", args, params: try Self.navigateParams(args))
-        return try await resultAfterAction(response, args)
+        return await resultAfterAction(response, args)
     }
 
     private func handleReadPage(_ args: [String: Value]) async throws -> CallTool.Result {
@@ -767,15 +767,18 @@ actor SafariMCPServer {
         // The action goes to the tab the trace is on, not to whichever is selected
         // by the time it is sent.
         let args = traceSession?.pinning(args) ?? args
+        // Only the action's own request: once it has answered, `resultAfterAction`
+        // stops the trace however the rest goes.
+        let response: BridgeResponse
         do {
-            let response = try await send(action, args, params: params)
-            return try await resultAfterAction(response, args, wantSnapshot: wantSnapshot, traceSession: traceSession)
+            response = try await send(action, args, params: params)
         } catch {
             if let traceSession {
                 _ = try? await stopTraceResponse(traceSession, args, waitForDuration: false)
             }
             throw error
         }
+        return await resultAfterAction(response, args, wantSnapshot: wantSnapshot, traceSession: traceSession)
     }
 
     /// Forwards the caller's arguments to the extension verbatim, minus the ones
@@ -838,9 +841,12 @@ actor SafariMCPServer {
         try Self.ensureNativeInputReady()
         let traceSession = try await startTraceIfNeeded(args)
         let args = traceSession?.pinning(args) ?? args
+        // Up to the end of the posting; from there `resultAfterAction` stops the
+        // trace however the rest goes.
+        let prepared: (BridgeResponse, String?)
         do {
             try await waitForSafari(args)
-            let (preparation, delivered) = try await NativeInputLock.withLock(
+            prepared = try await NativeInputLock.withLock(
                 timeout: Self.bridgeTimeout(args)
             ) { () -> (BridgeResponse, String?) in
                 // Inside the lock, so another server's typing has finished and
@@ -859,28 +865,29 @@ actor SafariMCPServer {
                 defer { UserActivity.recordOwnInput() }
                 return (preparation, try await perform(preparation))
             }
-            guard let message = delivered else {
-                return try await resultAfterAction(preparation, args, traceSession: traceSession)
-            }
-
-            let response = BridgeResponse(
-                id: preparation.id,
-                success: true,
-                data: AnyCodable(message),
-                error: nil,
-                errorCode: nil,
-                retryable: nil,
-                recoveryAction: nil,
-                resolvedTabId: preparation.resolvedTabId,
-                profileIndex: preparation.profileIndex
-            )
-            return try await resultAfterAction(response, args, traceSession: traceSession)
         } catch {
             if let traceSession {
                 _ = try? await stopTraceResponse(traceSession, args, waitForDuration: false)
             }
             throw error
         }
+        let (preparation, delivered) = prepared
+        guard let message = delivered else {
+            return await resultAfterAction(preparation, args, traceSession: traceSession)
+        }
+
+        let response = BridgeResponse(
+            id: preparation.id,
+            success: true,
+            data: AnyCodable(message),
+            error: nil,
+            errorCode: nil,
+            retryable: nil,
+            recoveryAction: nil,
+            resolvedTabId: preparation.resolvedTabId,
+            profileIndex: preparation.profileIndex
+        )
+        return await resultAfterAction(response, args, traceSession: traceSession)
     }
 
     private func handlePressKey(_ args: [String: Value]) async throws -> CallTool.Result {
@@ -946,15 +953,16 @@ actor SafariMCPServer {
         let params: [String: AnyCodable] = ["fields": AnyCodable(try Self.formInputFields(args))]
         let traceSession = try await startTraceIfNeeded(args)
         let args = traceSession?.pinning(args) ?? args
+        let response: BridgeResponse
         do {
-            let response = try await send("form_input", args, params: params)
-            return try await resultAfterAction(response, args, traceSession: traceSession)
+            response = try await send("form_input", args, params: params)
         } catch {
             if let traceSession {
                 _ = try? await stopTraceResponse(traceSession, args, waitForDuration: false)
             }
             throw error
         }
+        return await resultAfterAction(response, args, traceSession: traceSession)
     }
 
     private func handleScreenshot(_ args: [String: Value]) async throws -> CallTool.Result {
@@ -1150,20 +1158,9 @@ actor SafariMCPServer {
         // whose actions all happened.
         let completedSteps = plan.steps.count
         var details = Self.runStepsDetails(results: results, completedSteps: completedSteps)
-        if let traceSession {
-            do {
-                let traceResponse = try await stopTraceResponse(traceSession, batchArgs)
-                let traceText = responseText(traceResponse)
-                content.append(Self.textContent("--- Page Trace ---\n\(traceText)"))
-                details["trace"] = Self.structuredPayload(traceResponse.data)
-                guard traceResponse.success else {
-                    let failure = Self.batchFailure(traceResponse.toolFailure, completedSteps: completedSteps)
-                    return Self.failureResult(failure, content: content, details: details)
-                }
-            } catch {
-                let failure = Self.batchFailure(toolFailure(for: error), completedSteps: completedSteps)
-                return Self.failureResult(failure, content: content, details: details)
-            }
+        if let traceSession, let traceFailure = await stopTrace(traceSession, batchArgs, content: &content, details: &details) {
+            let failure = Self.batchFailure(traceFailure, completedSteps: completedSteps)
+            return Self.failureResult(failure, content: content, details: details)
         }
 
         if args["includeSnapshot"]?.boolValue == true {
@@ -1268,50 +1265,63 @@ actor SafariMCPServer {
         _ args: [String: Value],
         wantSnapshot: Bool? = nil,
         traceSession: TraceSession? = nil
-    ) async throws -> CallTool.Result {
+    ) async -> CallTool.Result {
         // Everything after the action goes to the tab the action went to.
         let args = Self.pinned(args, to: response)
         var content = [Self.textContent(responseText(response))]
         var details: [String: Value] = ["result": Self.structuredPayload(response.data)]
-        // A step after the action can fail when the action itself did not. The
-        // failure carries everything gathered so far in `details`, so a caller
-        // told the wait timed out can still read what the click returned, and
-        // it is never retryable, since the action happened.
+        // This is where the trace is stopped, once, however the call ends, and
+        // nothing here throws: a bridge error in the wait, the stop or the
+        // snapshot fails the call like the failure the extension would have
+        // sent, rather than escaping to a caller that would stop the trace again
+        // and report the bridge error in place of what happened.
         guard response.success else {
             details["result"] = nil // the action failed; the failure is its result
             if let traceSession {
-                let traceResponse = try await stopTraceResponse(traceSession, args, waitForDuration: false)
-                content.append(Self.textContent("--- Page Trace ---\n\(responseText(traceResponse))"))
-                details["trace"] = Self.structuredPayload(traceResponse.data)
+                _ = await stopTrace(traceSession, args, waitForDuration: false, content: &content, details: &details)
             }
             return Self.failureResult(response.toolFailure, content: content, details: details)
         }
 
-        if let waitResponse = try await waitAfterAction(args) {
-            guard waitResponse.success else {
+        // A step after the action can fail when the action itself did not. The
+        // failure carries everything gathered so far in `details`, so a caller
+        // told the wait timed out can still read what the click returned, and
+        // it is never retryable, since the action happened.
+        var waitFailure: ToolFailure?
+        do {
+            if let waitResponse = try await waitAfterAction(args) {
                 content.append(Self.textContent(responseText(waitResponse)))
-                if let traceSession {
-                    let traceResponse = try await stopTraceResponse(traceSession, args, waitForDuration: false)
-                    content.append(Self.textContent("--- Page Trace ---\n\(responseText(traceResponse))"))
-                    details["trace"] = Self.structuredPayload(traceResponse.data)
+                if waitResponse.success {
+                    details["wait"] = Self.structuredPayload(waitResponse.data)
+                } else {
+                    waitFailure = waitResponse.toolFailure
                 }
-                return Self.failureResult(Self.failureAfterAction(waitResponse.toolFailure), content: content, details: details)
             }
-            content.append(Self.textContent(responseText(waitResponse)))
-            details["wait"] = Self.structuredPayload(waitResponse.data)
+        } catch {
+            let failure = toolFailure(for: error)
+            content.append(Self.textContent(failure.message))
+            waitFailure = failure
+        }
+        if let waitFailure {
+            if let traceSession {
+                _ = await stopTrace(traceSession, args, waitForDuration: false, content: &content, details: &details)
+            }
+            return Self.failureResult(Self.failureAfterAction(waitFailure), content: content, details: details)
         }
 
-        if let traceSession {
-            let traceResponse = try await stopTraceResponse(traceSession, args)
-            details["trace"] = Self.structuredPayload(traceResponse.data)
-            content.append(Self.textContent("--- Page Trace ---\n\(responseText(traceResponse))"))
-            guard traceResponse.success else {
-                return Self.failureResult(Self.failureAfterAction(traceResponse.toolFailure), content: content, details: details)
-            }
+        if let traceSession, let traceFailure = await stopTrace(traceSession, args, content: &content, details: &details) {
+            return Self.failureResult(Self.failureAfterAction(traceFailure), content: content, details: details)
         }
 
         if wantSnapshot ?? args["includeSnapshot"]?.boolValue == true {
-            let snapResponse = try await snapshotResponse(args)
+            let snapResponse: BridgeResponse
+            do {
+                snapResponse = try await snapshotResponse(args)
+            } catch {
+                let failure = toolFailure(for: error)
+                content.append(Self.textContent("--- Page Snapshot ---\n\(failure.message)"))
+                return Self.failureResult(Self.failureAfterAction(failure), content: content, details: details)
+            }
             details["snapshot"] = Self.structuredPayload(snapResponse.data)
             let snapText = responseText(snapResponse)
             content.append(Self.textContent("--- Page Snapshot ---\n\(snapText)"))

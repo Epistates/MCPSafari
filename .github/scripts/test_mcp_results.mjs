@@ -148,6 +148,8 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
     let failAction;
     const refusal = { error: "Fixture refusal", errorCode: "permission_required", retryable: true, recoveryAction: "ask_user" };
     let failWith = refusal;
+    // `malformedAction` is answered with a reply the server cannot read.
+    let malformedAction;
     // The shape the extension sends: tabs_query entries carry the browser's tab
     // fields plus `access`, and url and title only for a granted site. An
     // ungranted tab also carries `accessHint`.
@@ -281,6 +283,7 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
         const resolvedTabId = untargeted.has(action) ? null : (params.tabId ?? selectedTab);
         if (action === moveSelectionAfter) selectedTab = 9;
         if (action === failAction) return { success: false, ...failWith, resolvedTabId };
+        if (action === malformedAction) return { success: "not-a-bool" };
         const data = responseData(action, params);
         return {
             success: true,
@@ -716,6 +719,28 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
     assert.equal(noTraceId.structuredContent.code, "extension_error");
     assert.equal(noTraceId.structuredContent.recoveryAction, "inspect_error");
     assert.deepEqual(sentSince(start), ["start_trace:-"]);
+    // A trace is stopped once, however the call ends. A stop whose reply cannot
+    // be read is noted beside the call's own failure rather than put in its
+    // place, and it is not sent a second time.
+    malformedAction = "stop_trace";
+    for (const [action, options] of [["click", {}], ["wait", { waitForText: "Done" }]]) {
+        failAction = action;
+        start = requests.length;
+        const stopUnread = await tool("click", { selector: "body", trace: true, traceDuration: 0, ...options }, false);
+        assert.equal(stopUnread.structuredContent.code, "permission_required", action);
+        assert.match(stopUnread.content.at(-1).text, /^--- Page Trace ---\nFailed to stop trace/, action);
+        assert.equal(sentSince(start).filter((sent) => sent.startsWith("stop_trace")).length, 1, action);
+    }
+    failAction = undefined;
+    // After a click that worked, it fails the call, as a stop that answered with
+    // a failure does, and is not retryable either.
+    start = requests.length;
+    const clickedStopUnread = await tool("click", { selector: "body", trace: true, traceDuration: 0 }, false);
+    malformedAction = undefined;
+    assert.equal(clickedStopUnread.structuredContent.code, "malformed_response");
+    assert.equal(clickedStopUnread.structuredContent.result, "Completed click");
+    assert.equal(clickedStopUnread.structuredContent.retryable, false);
+    assert.deepEqual(sentSince(start), ["start_trace:-", "click:7", "stop_trace:7"]);
     await connect("work", () => ({ success: false, error: "Profile unavailable" }));
     const partial = await tool("tabs_context");
     assert.equal(partial.structuredContent.tabs.length, 1);
