@@ -301,9 +301,24 @@
     async function handleDialog(params) {
         const result = await requestMainWorld("handle_dialog", params);
         if (result.handled) {
-            const action = params.action === "accept" ? "Accepted" : "Dismissed";
+            // The action that answered the page. The call reading the result
+            // carries an action too, which need not be the same one.
+            const action = result.action === "accept" ? "Accepted" : "Dismissed";
+            const answer = result.type === "prompt" && typeof result.result === "string"
+                ? `, answered "${result.result}"`
+                : "";
             const suffix = result.alreadyHandled ? " (dialog was already auto-handled)" : "";
-            return `${action} ${result.type} dialog: "${result.message}"${suffix}`;
+            return `${action} ${result.type} dialog: "${result.message}"${answer}${suffix}`;
+        }
+        // Arming used to come back as "No pending dialog found", which reads as
+        // a failure, so an agent could not tell that the next dialog was taken care of.
+        if (result.armed) {
+            const action = result.action === "accept" ? "accept" : "dismiss";
+            const seconds = Math.ceil(result.expiresInMs / 1000);
+            if (result.alreadyArmed) {
+                return `No dialog yet. Still armed to ${action} the next dialog for ${seconds} s; this call changed nothing.`;
+            }
+            return `Armed to ${action} the next dialog for ${seconds} s`;
         }
         return "No pending dialog found";
     }

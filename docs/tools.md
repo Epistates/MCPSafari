@@ -403,11 +403,15 @@ The batch stops at the first structured failure and reports `completedSteps`, `f
 ### Dialog automation
 
 Call `handle_dialog` before triggering an alert, confirm, or prompt. It arms one
-dialog for up to 30 seconds; the next dialog consumes the policy and restores native
-APIs. Call it again to read the captured result (this does not rearm). Already-open
-native dialogs require user interaction. Navigation clears an armed policy; a
-disconnect leaves it armed only until its existing deadline. Captured fields are
-limited to 4,096 UTF-16 code units with `truncated: true` when shortened.
+dialog for up to 30 seconds and says so; the next dialog consumes the policy and
+restores native APIs. Call it again to read the captured result, which names the
+action that answered the dialog and, for a prompt, the text it answered with.
+Reading does not rearm. A call made while a dialog is armed and has not come yet
+changes nothing, whatever its own `action`: the first call's action and deadline
+stand, and the reply says how long is left. Already-open native dialogs require
+user interaction. Navigation clears an armed policy; a disconnect leaves it armed
+only until its existing deadline. Captured fields are limited to 4,096 UTF-16 code
+units with `truncated: true` when shortened.
 
 ### Capture and filter limits
 
