@@ -49,7 +49,7 @@ After upgrading, reload the Safari tabs you want agents to use. Safari keeps the
 
 Open MCPSafari.app once so Safari picks up the extension, then enable **MCPSafari Extension** in Safari → Settings → Extensions. The app doesn't need to stay open after that: Safari runs the extension, and each MCP client starts its own `mcp-safari` server.
 
-Grant access to the sites you want your agent to use. When an agent needs a site you haven't allowed, MCPSafari's toolbar button shows a "!": click it on that site and choose **Always Allow on This Website**.
+Grant access to the sites you want your agent to use. When an agent needs a site you haven't allowed, MCPSafari's toolbar button shows a "!": click it on that site and choose **Always Allow on This Website**. **Allow for One Day** lasts only 24 hours, after which the agent is refused on that site again, so agents working unattended need **Always Allow**.
 
 Homebrew installs the published release. This README and the [tool reference](docs/tools.md) describe `main`, which may include unreleased features. Check [Releases](https://github.com/Epistates/MCPSafari/releases) for your version.
 
