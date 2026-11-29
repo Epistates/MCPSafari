@@ -380,6 +380,8 @@ Interaction tools support `trace: true` and `traceDuration` to return a short pa
 
 Attribute mutation events carry the attribute's old and new value, cut to 512 characters with `truncated: true`. They never carry the `value` or `checked` attribute, because frameworks mirror what a user types into `value`, nor any attribute of a field the snapshot would redact, such as a password or one-time-code input. Those events say `valueOmitted: true` instead. When the attribute holds a URL, such as `href`, `src` or `action`, the old and new value are redacted like any other URL in a result.
 
+A trace watches the page from the start of the call until the call stops it. One that is never stopped, such as when the server is killed mid-call, ends by itself 10 minutes after it started.
+
 ### Bounded action batches
 
 Use `run_steps` for a fixed sequence of existing interactions and waits with a shared default tab:
