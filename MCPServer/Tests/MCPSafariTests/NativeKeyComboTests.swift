@@ -236,7 +236,9 @@ struct NativeKeyComboTests {
     @Test func theRefusalListIsSmallAndNamed() {
         let names = SafariMCPServer.blockedNativeCombos.map(\.name)
         #expect(names.count == Set(names).count)
-        #expect(names.count <= 32)
+        // A bound, so the list stays a short deny list of what leaves the page or
+        // changes the Mac rather than growing into an allow list in disguise.
+        #expect(names.count <= 40)
         #expect(names.contains("Command+Q"))
     }
 
@@ -331,19 +333,22 @@ struct NativeKeyComboTests {
         "d": .init(keyCode: 2, needsShift: false), "f": .init(keyCode: 3, needsShift: false),
         "n": .init(keyCode: 45, needsShift: false), "`": .init(keyCode: 50, needsShift: false),
         ",": .init(keyCode: 43, needsShift: false), "/": .init(keyCode: 44, needsShift: false),
-        "?": .init(keyCode: 44, needsShift: true),
+        "?": .init(keyCode: 44, needsShift: true), "8": .init(keyCode: 28, needsShift: false),
     ]
 
-    // Command+Option+D turns Dock hiding on for the whole Mac and Control+F1
-    // full keyboard access, Control+Command+F moves the window to a Space of its
-    // own, Command+` raises another window, Command+, opens Settings, and
-    // Command+Shift+/ and the other Control+F keys move the keyboard into the
-    // menus, the toolbar or another window, where one key per call could reach
-    // an item whose own shortcut is refused.
+    // Command+Option+D turns Dock hiding on for the whole Mac, Control+F1 full
+    // keyboard access, Command+F5 VoiceOver (with Option, the accessibility
+    // controls), Command+Option+8 Zoom (with Control, inverted colours) and
+    // Control+F7 how Tab moves focus. Control+Command+F moves the window to a
+    // Space of its own, Command+` raises another window, Command+, opens
+    // Settings, and Command+Shift+/ and the other Control+F keys move the
+    // keyboard into the menus, the toolbar or another window, where one key per
+    // call could reach an item whose own shortcut is refused.
     @Test(arguments: [
         "Meta+Alt+d", "Command+Option+D", "Meta+Alt+Shift+d", "Control+F1", "Control+Shift+F1",
         "Control+Meta+f", "Control+Meta+Shift+f", "Meta+`", "Meta+Shift+`", "Meta+,", "Meta+Shift+/", "Meta+?",
         "Control+F2", "Control+F4", "Control+F5", "Control+F6", "Control+F8", "Control+Shift+F2",
+        "Meta+F5", "Meta+Alt+F5", "Control+F7", "Meta+Alt+8", "Control+Meta+Alt+8",
     ])
     func refusesShortcutsThatChangeASettingOrMoveTheKeyboardOutOfThePage(_ key: String) {
         let message = errorMessage(for: key, .init(table: Self.punctuation))
@@ -354,7 +359,8 @@ struct NativeKeyComboTests {
     // in Safari's window.
     @Test(arguments: [
         "Meta+n", "Meta+Shift+n", "Meta+f", "Control+f", "Meta+/", "Alt+d",
-        "F1", "F2", "F4", "F5", "F6", "F8", "Shift+F1", "Shift+F2", "`", ",", "/", "?",
+        "F1", "F2", "F4", "F5", "F6", "F7", "F8", "Shift+F1", "Shift+F2", "`", ",", "/", "?",
+        "Alt+F5", "Meta+8", "Alt+8",
     ])
     func stillSendsTheNeighboursOfTheSettingAndKeyboardShortcuts(_ key: String) throws {
         #expect(try SafariMCPServer.nativeKeyCombo(key, layouts: .init(table: Self.punctuation)).label == key)

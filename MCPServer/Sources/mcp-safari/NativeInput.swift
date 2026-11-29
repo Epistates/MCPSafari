@@ -774,10 +774,10 @@ extension SafariMCPServer {
     /// opens something outside the page: quit, close, hide, minimize, switch
     /// application, window or Space, go full screen, show the desktop, take a
     /// screenshot, log out, lock, force quit, empty the Trash, raise the open,
-    /// save or print sheet, open Settings, turn Dock hiding or full keyboard
-    /// access on or off, or move the keyboard into the menus, the toolbar or
-    /// another window, where one key per call could reach an item whose own
-    /// shortcut is here. A real key event cannot be told apart from the user's
+    /// save or print sheet, open Settings, turn Dock hiding, full keyboard
+    /// access, VoiceOver or Zoom on or off, change how Tab moves focus, or move
+    /// the keyboard into the menus, the toolbar or another window, where one
+    /// key per call could reach an item whose own shortcut is here. A real key event cannot be told apart from the user's
     /// own, so unlike a synthetic one there is no page to contain it. Kept short
     /// on purpose; documented in docs/tools.md.
     nonisolated static let blockedNativeCombos: [BlockedNativeCombo] = [
@@ -813,6 +813,9 @@ extension SafariMCPServer {
         .init(modifiers: .maskControl, key: "f5", name: "Control+F5"),
         .init(modifiers: .maskControl, key: "f6", name: "Control+F6"),
         .init(modifiers: .maskControl, key: "f8", name: "Control+F8"),
+        .init(modifiers: .maskCommand, key: "f5", name: "Command+F5"),
+        .init(modifiers: .maskControl, key: "f7", name: "Control+F7"),
+        .init(modifiers: [.maskCommand, .maskAlternate], key: "8", name: "Command+Option+8"),
     ]
 
     private nonisolated static func namedKeyIdentity(code: CGKeyCode) -> String? {
@@ -829,8 +832,9 @@ extension SafariMCPServer {
         case 120: "f2" // With Control, the menu bar
         case 99: "f3" // Mission Control
         case 118: "f4" // With Control, the next window
-        case 96: "f5" // With Control, the toolbar
+        case 96: "f5" // With Control, the toolbar; with Command, VoiceOver
         case 97: "f6" // With Control, a floating window
+        case 98: "f7" // With Control, how Tab moves focus
         case 100: "f8" // With Control, the status menus
         case 103: "f11" // Show Desktop
         default: nil
