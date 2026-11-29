@@ -146,7 +146,7 @@
         for (const shadowRoot of allRoots()) watchForPasswordFields(shadowRoot);
         const requested = Number(params.maxNodes);
         const budget = { remaining: requested > 0 ? requested : MAX_SNAPSHOT_NODES, chars: 0, cut: false };
-        const tree = buildTree(root, 0, budget);
+        const tree = visibilityOf(root) === "visible" ? buildTree(root, 0, budget) : null;
         // Marked on the root as well, so a caller reading the top of a large
         // tree can tell a cut snapshot from a complete one without scanning it.
         if (tree && budget.cut) tree.truncated = true;
@@ -163,9 +163,9 @@
         return text;
     }
 
+    // The node for an element the caller has found visible.
     function buildTree(element, depth, budget) {
         if (depth > MAX_TREE_DEPTH) return null;
-        if (!isVisible(element)) return null;
         if (budgetSpent(budget)) {
             budget.cut = true;
             return null;
@@ -210,13 +210,7 @@
 
         // Children
         const children = [];
-        let droppedChildren = false;
-        for (const child of renderedChildren(element)) {
-            const childNode = buildTree(child, depth + 1, budget);
-            if (childNode) children.push(childNode);
-            else if (budgetSpent(budget)) droppedChildren = true;
-        }
-        if (droppedChildren) node.childrenTruncated = true;
+        if (addChildNodes(children, element, depth, budget)) node.childrenTruncated = true;
         if (children.length === 0 && hasClosedShadowRoot(element)) node.shadowClosed = true;
 
         // Leaf nodes report their whole text content. Nodes that also have
@@ -247,6 +241,25 @@
         return node;
     }
 
+    // Appends the nodes `element`'s children contribute to `nodes`, and says
+    // whether the budget dropped any. A child hidden only by `visibility` has no
+    // node, but its own children may show, and those take its place.
+    function addChildNodes(nodes, element, depth, budget) {
+        let dropped = false;
+        for (const child of renderedChildren(element)) {
+            const shown = visibilityOf(child);
+            if (shown === "pruned") continue;
+            if (shown === "invisible") {
+                if (depth + 1 <= MAX_TREE_DEPTH && addChildNodes(nodes, child, depth + 1, budget)) dropped = true;
+                continue;
+            }
+            const childNode = buildTree(child, depth + 1, budget);
+            if (childNode) nodes.push(childNode);
+            else if (budgetSpent(budget)) dropped = true;
+        }
+        return dropped;
+    }
+
     // Text of an element's direct text-node children only, in document order.
     function ownTextContent(element) {
         let text = "";
@@ -256,17 +269,25 @@
         return text;
     }
 
-    function isVisible(element) {
-        if (!element || element.nodeType !== Node.ELEMENT_NODE) return false;
-        if (element.getAttribute("aria-hidden") === "true") return false;
-        if (element.hidden) return false;
+    // How an element shows, which is what the snapshot, names and text
+    // targeting go by. Most ways of hiding take everything inside the element
+    // with them, and nothing inside can undo them: `aria-hidden`, `hidden`,
+    // `display: none` and `opacity: 0`. Those prune the subtree. `visibility:
+    // hidden` (or `collapse`) hides the element and its own text only: it is
+    // inherited, and a child that sets `visibility: visible` shows again, so
+    // each child is still judged by its own style.
+    /** @returns {"visible" | "invisible" | "pruned"} */
+    function visibilityOf(element) {
+        if (!element || element.nodeType !== Node.ELEMENT_NODE) return "pruned";
+        if (element.getAttribute("aria-hidden") === "true") return "pruned";
+        if (element.hidden) return "pruned";
 
         const style = window.getComputedStyle(element);
-        if (style.display === "none") return false;
-        if (style.visibility === "hidden") return false;
-        if (parseFloat(style.opacity) === 0) return false;
+        if (style.display === "none") return "pruned";
+        if (parseFloat(style.opacity) === 0) return "pruned";
+        if (style.visibility === "hidden" || style.visibility === "collapse") return "invisible";
 
-        return true;
+        return "visible";
     }
 
     function getRole(element) {
@@ -598,11 +619,12 @@
 
     // The ARIA text alternative of an element's content, in document order.
     // This walks the nodes rather than reading innerText so that it follows
-    // the same rules as the rest of the snapshot: whatever isVisible drops
-    // (aria-hidden, display:none) contributes nothing, and form controls are
-    // skipped by tag. An icon `<svg aria-hidden>` beside a label therefore
-    // does not pollute the name. It stays cheap because it stops once it has
-    // more than a name can hold.
+    // the same rules as the rest of the snapshot: whatever `visibilityOf`
+    // prunes (aria-hidden, display:none) contributes nothing, an element hidden
+    // by `visibility` contributes only the children that show, and form
+    // controls are skipped by tag. An icon `<svg aria-hidden>` beside a label
+    // therefore does not pollute the name. It stays cheap because it stops once
+    // it has more than a name can hold.
     function contentName(element) {
         const parts = [];
         let length = 0;
@@ -619,9 +641,16 @@
                 return;
             }
             if (node.nodeType !== Node.ELEMENT_NODE) return;
-            if (!isVisible(node)) return;
+            const shown = visibilityOf(node);
+            if (shown === "pruned") return;
             const tag = node.tagName.toLowerCase();
             if (NAME_SKIPPED_TAGS.has(tag) || NEVER_RENDERED_TAGS.has(tag)) return;
+            if (shown === "invisible") {
+                for (const child of renderedChildNodes(node)) {
+                    if (child.nodeType === Node.ELEMENT_NODE) walk(child, depth + 1);
+                }
+                return;
+            }
             // A nested element that names itself (an icon with aria-label, an
             // image with alt) is read by that name rather than by its insides.
             const label = nameText(node.getAttribute("aria-label") || node.alt);
@@ -653,17 +682,33 @@
     // `textContent` is the wrong thing to match on. It includes the text of
     // hidden children, script and style, so `<button>Cancel<span hidden>Delete
     // account</span></button>` was found by "Delete account" and clicked. This
-    // follows the same rules as the tree: whatever `isVisible` drops is pruned
-    // with everything under it, the children are the flattened ones, and a
-    // form control contributes no text of its own.
+    // follows the same rules as the tree: whatever `visibilityOf` prunes goes
+    // with everything under it, an element hidden by `visibility` is not
+    // offered and has no text of its own but its children that show are, the
+    // children are the flattened ones, and a form control contributes no text
+    // of its own.
     function renderedElements(test) {
         const root = document.body || document.documentElement;
         const matched = [];
         let order = 0;
         const walk = (element, depth, parent) => {
-            if (depth > MAX_RENDERED_DEPTH || !isVisible(element)) return "";
+            if (depth > MAX_RENDERED_DEPTH) return "";
+            const shown = visibilityOf(element);
+            if (shown === "pruned") return "";
             const tag = element.tagName.toLowerCase();
             if (NEVER_RENDERED_TAGS.has(tag)) return "";
+            if (shown === "invisible") {
+                if (NAME_SKIPPED_TAGS.has(tag)) return "";
+                // Its children that show are offered under the nearest
+                // ancestor that does, in its place.
+                let text = "";
+                for (const child of renderedChildNodes(element)) {
+                    if (child.nodeType !== Node.ELEMENT_NODE) continue;
+                    const run = walk(child, depth + 1, parent);
+                    text += run && startsNewRun(child) ? ` ${run} ` : run;
+                }
+                return text;
+            }
 
             const entry = { element, parent, order: order++ };
             let text = "";
@@ -680,7 +725,7 @@
             entry.text = text.replace(/\s+/g, " ").trim().toLowerCase();
             // The body itself is never offered: it holds everything, and so
             // matches whatever any element does.
-            if (parent && test(element, entry.text)) matched.push(entry);
+            if (element !== root && test(element, entry.text)) matched.push(entry);
             return text;
         };
         if (root) walk(root, 0, null);
