@@ -114,7 +114,7 @@ extension SafariMCPServer {
             ),
             Tool(
                 name: "close_tab",
-                description: "Close a tab by handle.",
+                description: "Close a tab an agent opened: one from tabs_create, or a tab a page in one of those opened. Any other tab may be the user's, so it is left open and the call fails with tab_not_owned; ask the user to close it.",
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object(["tabId": Self.tab]),

@@ -191,6 +191,8 @@ for (const navigation of NAVIGATE_GATED) {
 for (const [action, reason] of UNGATED) {
     test(`${action} stays available on an ungranted tab: ${reason}`, async () => {
         const harness = loadBackground();
+        // close_tab closes only a tab an agent opened, as this one stands for.
+        if (action === "tabs_close") harness.evaluate("recordAgentTab(1)");
 
         const response = await harness.request(action, PARAMS[action] ?? {});
 
