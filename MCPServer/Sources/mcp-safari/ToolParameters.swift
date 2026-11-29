@@ -47,9 +47,6 @@ extension SafariMCPServer {
             _ = try traceOptions(args)
             _ = try optionalBool("includeSnapshot", in: args)
         }
-        if nativeCapableTools.contains(tool) {
-            _ = try optionalBool("native", in: args)
-        }
         switch tool {
         case "run_steps":
             _ = try traceOptions(args)
@@ -126,9 +123,6 @@ extension SafariMCPServer {
             throw ToolInputError("x and y must be given together: a viewport point needs both")
         }
     }
-
-    /// The tools that take `native: true`.
-    nonisolated static let nativeCapableTools: Set<String> = ["type_text", "press_key", "hover", "drag"]
 
     // MARK: Files
 
