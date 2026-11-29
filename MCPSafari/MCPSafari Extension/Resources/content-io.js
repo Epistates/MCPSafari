@@ -303,16 +303,19 @@
     async function handleDialog(params) {
         const result = await requestMainWorld("handle_dialog", params);
         if (result.handled) {
-            // The action that answered the page. A call that arms while it
-            // reads the result carries an action too, which need not be the same one.
+            // The action that answered the page. The call reading the result
+            // may carry an action too, which need not be the same one.
             const action = result.action === "accept" ? "Accepted" : "Dismissed";
             const answer = result.type === "prompt" && typeof result.result === "string"
                 ? `, answered "${result.result}"`
                 : "";
             const suffix = result.alreadyHandled ? " (dialog was already auto-handled)" : "";
-            // The call came to arm, and did, so the reply says that as well.
-            const armed = result.armedNext ? `. Armed to ${armedFor(result.armedNext)}` : "";
-            return `${action} ${result.type} dialog: "${result.message}"${answer}${suffix}${armed}`;
+            // A call that came to arm finds a result instead, and arms nothing,
+            // so it must not be taken for armed.
+            const unarmed = params.action != null
+                ? ". Nothing is armed: call handle_dialog with action again to arm the next dialog."
+                : "";
+            return `${action} ${result.type} dialog: "${result.message}"${answer}${suffix}${unarmed}`;
         }
         if (result.armed) {
             if (result.alreadyArmed) return `No dialog yet. Still armed to ${armedFor(result)}.`;

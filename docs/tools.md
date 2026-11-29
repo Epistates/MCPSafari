@@ -68,7 +68,7 @@ Several servers can run at once, one per MCP client, and they share your one key
 
 | Tool | Description |
 |-|-|
-| `handle_dialog` | With `action`, arm the next dialog (30-second expiry); without, read its captured result or what is armed |
+| `handle_dialog` | Arm the next dialog with `action` (30-second expiry), or read its captured result or what is armed |
 
 ### Screenshots
 
@@ -423,11 +423,12 @@ the next dialog consumes the policy and restores native APIs. A later call with
 armed `accept` can still decide to dismiss. `promptText` is what an accepted
 prompt answers, and needs `action`.
 
-Call it without `action` to read: the captured result, which names the action
-that answered the dialog and, for a prompt, the text it answered with, or else
-what is armed and how long is left, or that nothing is. Reading never arms or
-rearms. A captured result is returned by a call with `action` too, which then
-also arms the next dialog and says so. Already-open native dialogs require user
+Call it again to read the captured result, which names the action that answered
+the dialog and, for a prompt, the text it answered with. A call that finds a
+captured result returns it and arms nothing, with or without `action`, and says
+so when it was given one; call again with `action` to arm the next dialog.
+Without `action` and with nothing captured, it says what is armed and how long is
+left, or that nothing is. Already-open native dialogs require user
 interaction. Navigation clears an armed policy; a disconnect leaves it armed only
 until its existing deadline. Captured fields are limited to 4,096 UTF-16 code
 units with `truncated: true` when shortened.

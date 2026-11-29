@@ -20,7 +20,8 @@ test("ordinary browsing keeps native dialogs and one armed dialog restores them"
     assert.equal(window.__mcpHandleDialog({ action: "accept" }).armed, true);
     assert.equal(window.confirm("automated"), true);
     assert.equal(window.confirm, native.confirm);
-    const result = window.__mcpHandleDialog({});
+    // Read the way every agent written before `action` was optional reads.
+    const result = window.__mcpHandleDialog({ action: "dismiss" });
     assert.equal(result.handled, true);
     assert.equal(result.message, "automated");
     assert.equal(window.confirm, native.confirm, "reading a result must not arm another policy");
@@ -123,19 +124,20 @@ test("arming again restarts the 30 seconds", () => {
     assert.equal(window.confirm("still armed"), true);
 });
 
-// A call that arms while an earlier dialog's result is waiting gets that
-// result, and is armed as well, so it does not have to be made twice.
-test("a call with an action returns a waiting dialog and arms the next one", () => {
-    const { window } = harness();
+// Agents written while `action` was required pass one on every read. Arming
+// then would open a window in which the next dialog, one nobody expected, is
+// answered for them.
+test("a call that finds a captured dialog returns it and arms nothing, whatever it says", () => {
+    const { window, native } = harness();
     window.__mcpHandleDialog({ action: "accept" });
     window.confirm("First?");
 
-    const result = window.__mcpHandleDialog({ action: "dismiss" });
+    const result = window.__mcpHandleDialog({ action: "accept" });
 
     assert.equal(result.handled, true);
     assert.equal(result.message, "First?");
-    assert.equal(result.armedNext.action, "dismiss");
-    assert.equal(window.confirm("Second?"), false);
+    assert.equal(window.confirm, native.confirm);
+    assert.equal(window.confirm("Unexpected"), "native");
 });
 
 test("once an armed dialog has expired, a call arms afresh", () => {
@@ -246,7 +248,7 @@ test("changing the armed action says what is armed now", async () => {
     assert.equal(window.confirm("Delete everything?"), false);
 });
 
-test("arming while a result is waiting gives the result and says what is armed", async () => {
+test("a call with an action that finds a result says it armed nothing", async () => {
     const { window, handleDialog } = page();
     await handleDialog({ action: "accept" });
     window.confirm("First?");
@@ -254,6 +256,15 @@ test("arming while a result is waiting gives the result and says what is armed",
     assert.equal(
         await handleDialog({ action: "dismiss" }),
         'Accepted confirm dialog: "First?" (dialog was already auto-handled). '
-        + "Armed to dismiss the next dialog for 30 s"
+        + "Nothing is armed: call handle_dialog with action again to arm the next dialog."
     );
+    assert.equal(window.confirm("Second?"), "native");
+});
+
+test("a read without an action that finds a result says nothing more", async () => {
+    const { window, handleDialog } = page();
+    await handleDialog({ action: "accept" });
+    window.confirm("First?");
+
+    assert.equal(await handleDialog({}), 'Accepted confirm dialog: "First?" (dialog was already auto-handled)');
 });

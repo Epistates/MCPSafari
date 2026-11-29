@@ -370,7 +370,7 @@ extension SafariMCPServer {
             ),
             Tool(
                 name: "handle_dialog",
-                description: "With action, arm accept or dismiss for the next alert, confirm, or prompt within 30 seconds, replacing any action armed before and restarting the 30 seconds. Call it before triggering the dialog. Without action, only read: the captured result, else what is armed. A captured result is returned by either kind of call. Native dialogs already open cannot be handled.",
+                description: "With action, arm accept or dismiss for the next alert, confirm, or prompt within 30 seconds, replacing any action armed before and restarting the 30 seconds. Call it before triggering the dialog. Without action, only read what is armed. A call that finds a captured result returns it and arms nothing, with or without action. Native dialogs already open cannot be handled.",
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object([

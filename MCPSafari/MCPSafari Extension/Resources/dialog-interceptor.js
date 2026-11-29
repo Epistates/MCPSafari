@@ -54,8 +54,8 @@
                 droppedDialogs++;
             }
             capturedDialogs.push({
-                // A call that arms while reading this carries an action of its
-                // own, which says nothing about how the page was answered.
+                // The call that reads this may carry an action of its own,
+                // which says nothing about how the page was answered.
                 action: current.action,
                 type, message: bounded(message),
                 defaultValue: defaultValue === null ? null : bounded(defaultValue),
@@ -83,25 +83,25 @@
         ? { action: policy.action, expiresInMs: policy.expiresAt - Date.now() }
         : null);
 
-    // A call with an action arms, and one without only reads. A read used to
-    // need an action too, so the two could not be told apart: arming on every
-    // call let a read turn an armed dismiss into an accept, and keeping the
-    // first policy for its 30 seconds meant an agent that armed accept and then
-    // decided to dismiss a delete confirmation could not say so. Arming replaces
-    // whatever was armed and restarts the 30 seconds.
+    // A dialog that has already come is the answer, and the call arms nothing,
+    // whatever it says. `action` used to be required, so agents written then
+    // pass one on every read, and arming on it would open a window in which
+    // the next dialog, one nobody expected, is answered for them.
+    //
+    // Otherwise a call with an action arms, and one without only reads. Arming
+    // on every call let a read turn an armed dismiss into an accept, and keeping
+    // the first policy for its 30 seconds meant an agent that armed accept and
+    // then decided to dismiss a delete confirmation could not say so. Arming
+    // replaces whatever was armed and restarts the 30 seconds.
     window.__mcpHandleDialog = (params = {}) => {
-        if (params.action != null) arm(params);
-        const next = armedNow();
-        // A dialog that has already come is the answer to either kind of call.
         if (capturedDialogs.length) {
             const dialog = capturedDialogs.shift();
             const dropped = droppedDialogs;
             droppedDialogs = 0;
-            return {
-                handled: true, ...dialog, alreadyHandled: true, droppedDialogs: dropped,
-                ...(params.action != null ? { armedNext: next } : {}),
-            };
+            return { handled: true, ...dialog, alreadyHandled: true, droppedDialogs: dropped };
         }
+        if (params.action != null) arm(params);
+        const next = armedNow();
         if (!next) return { handled: false, armed: false };
         return {
             handled: false, armed: true, action: next.action, expiresInMs: next.expiresInMs, dialogsRemaining: 1,
