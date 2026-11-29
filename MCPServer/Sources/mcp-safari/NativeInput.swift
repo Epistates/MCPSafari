@@ -768,6 +768,13 @@ extension SafariMCPServer {
 
     /// Off the actor like the typing loop: the pause is a suspension, so the
     /// caller's executor is free while it lasts.
+    ///
+    /// Where the keyboard is gets asked before the key, as it is before typing:
+    /// with the address bar, the find bar or a menu holding it, the key would
+    /// act there, and one key per call can walk a menu to an item whose own
+    /// shortcut is refused. Only Safari being in front is asked after, because
+    /// a key that moves the keyboard out of the page, such as Tab on the last
+    /// field or Command+L, is what native `press_key` is for.
     nonisolated static func pressNativeKey(
         _ combo: NativeKeyCombo,
         deadline: Double? = nil,
@@ -775,8 +782,8 @@ extension SafariMCPServer {
     ) async throws -> String {
         try checkNativeDeadline(deadline)
         let keyboard = try keyboard ?? NativeKeyboard.live()
-        guard keyboard.safariIsFrontmost() else {
-            throw NativeInputError(failure: nativeFocusFailure(eventsAlreadySent: false))
+        if let problem = keyboard.focusProblem().problem {
+            throw NativeInputError(failure: nativeFocusFailure(eventsAlreadySent: false, problem: problem))
         }
         try keyboard.postKey(combo.keyCode, combo.flags)
         try await nativeKeystrokePause()

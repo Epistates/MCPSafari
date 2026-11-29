@@ -396,4 +396,41 @@ struct NativePointerGuardTests {
         #expect(sent.withLock { $0 } == [36])
         #expect(failed?.message.contains("some events may have gone to another application") == true)
     }
+
+    // Safari being in front says nothing about where its keyboard is. With the
+    // address bar, the find bar or a menu holding it, the key went there.
+    @Test func aKeyIsNotPressedWhenTheKeyboardIsOutsideThePage() async {
+        let combo = SafariMCPServer.NativeKeyCombo(keyCode: 36, flags: [], label: "Enter")
+        let sent = OSAllocatedUnfairLock(initialState: [CGKeyCode]())
+        let keyboard = SafariMCPServer.NativeKeyboard(
+            safariIsFrontmost: { true },
+            keyboardPlace: { .outsidePage },
+            postText: { _ in },
+            postKey: { code, _ in sent.withLock { $0.append(code) } }
+        )
+        let failed = await failure { try await SafariMCPServer.pressNativeKey(combo, keyboard: keyboard) }
+
+        #expect(sent.withLock { $0 }.isEmpty)
+        #expect(failed?.code == "native_input_focus_lost")
+        #expect(failed?.retryable == true)
+        #expect(failed?.message.contains("Keyboard focus is not in the page") == true)
+    }
+
+    // A key that moves the keyboard out of the page on purpose, such as Tab at
+    // the end of it or Command+L, is what native press_key is for, so only the
+    // check before the key asks where the keyboard is.
+    @Test func aKeyThatMovesTheKeyboardOutOfThePageStillSucceeds() async throws {
+        let combo = SafariMCPServer.NativeKeyCombo(keyCode: 48, flags: [], label: "Tab")
+        let places = OSAllocatedUnfairLock(initialState: 0)
+        let keyboard = SafariMCPServer.NativeKeyboard(
+            safariIsFrontmost: { true },
+            keyboardPlace: { places.withLock { $0 += 1; return $0 == 1 ? .page(nil) : .outsidePage } },
+            postText: { _ in },
+            postKey: { _, _ in }
+        )
+        let message = try await SafariMCPServer.pressNativeKey(combo, keyboard: keyboard)
+
+        #expect(message == "Pressed Tab with native input")
+        #expect(places.withLock { $0 } == 1)
+    }
 }
