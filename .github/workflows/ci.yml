@@ -24,9 +24,11 @@ permissions:
   contents: read
 
 # A newer push to a pull request makes the earlier run moot. Pushes to main are
-# never cancelled, so every commit on main keeps its own result.
+# never cancelled, so every commit on main keeps its own result. The Release
+# workflow runs this one too, on the same refs; github.workflow is the caller's
+# name there, which keeps its copy out of this group.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -101,7 +103,9 @@ jobs:
         run: node --test .github/scripts/test_mcp_results.mjs
 
       - name: Test release preparation
-        run: python3 .github/scripts/test_prepare_release.py
+        run: |
+          python3 .github/scripts/test_prepare_release.py
+          python3 .github/scripts/test_bump_tap.py
 
       - name: Test MCP handshake and bridge status
         run: |
@@ -120,7 +124,7 @@ jobs:
 
       # Release is the configuration that treats warnings as errors and is the
       # one that ships. Without this the first Release build of a change would
-      # be the tagged release run, after its approval gate.
+      # be a release run, after its approval gate.
       - name: Build Safari Extension (Release)
         run: |
           cd MCPSafari
