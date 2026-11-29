@@ -820,5 +820,5 @@
     }
 
 
-    Object.assign(mcp, { deepQueryAll, deepQueryFirst, getAccessibleName, getPageText, getRole, pageShowsText, readPage, renderedElements, takeSnapshot, truncateText });
+    Object.assign(mcp, { allRoots, deepQueryAll, deepQueryFirst, getAccessibleName, getPageText, getRole, pageShowsText, readPage, renderedElements, takeSnapshot, truncateText });
 })();

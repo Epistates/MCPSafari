@@ -132,6 +132,29 @@ class FakeEvent {
     }
 }
 
+// As in the DOM, an observer hears of a change only through a node it
+// observes, and observing the document's subtree does not reach into a shadow
+// root: each root has to be observed in its own right.
+class FakeMutationObserver {
+    static all = new Set();
+    constructor(callback) {
+        this.callback = callback;
+        this.targets = new Set();
+        this.records = [];
+        FakeMutationObserver.all.add(this);
+    }
+    observe(target) { this.targets.add(target); }
+    disconnect() { this.targets.clear(); }
+    takeRecords() { return this.records.splice(0); }
+}
+
+/** The page changes something inside `root`, the body or a shadow root. */
+function mutateIn(root) {
+    for (const observer of FakeMutationObserver.all) {
+        if (observer.targets.has(root)) observer.records.push({ type: "childList", target: root });
+    }
+}
+
 function loadContent(body) {
     let listener;
     const document = {
@@ -172,6 +195,9 @@ function loadContent(body) {
         MouseEvent: FakeEvent,
         PointerEvent: FakeEvent,
         KeyboardEvent: FakeEvent,
+        DragEvent: FakeEvent,
+        DataTransfer: class {},
+        MutationObserver: FakeMutationObserver,
         WeakRef,
         setTimeout,
         clearTimeout,
@@ -346,4 +372,44 @@ test("read_page text on a page without shadow roots is the page's own innerText"
     const call = loadContent(body);
 
     assert.equal((await call("read_page", { format: "text" })).data, "Plain\n\nas laid out");
+});
+
+// ─── Drag ────────────────────────────────────────────────────────────
+
+// A drag that nothing reacted to fails, so that a page which ignored the
+// synthetic gesture is not reported as dragged. It watched the document only,
+// and a list that reorders itself inside its own shadow root was reported as
+// not reacting, with native input as the recovery: a second drag on an item
+// that had already moved.
+function listFixture({ dropChanges }) {
+    const a = el("li", { id: "a" }, [textNode("a")]);
+    const b = el("li", { id: "b" }, [textNode("b")]);
+    const host = attachShadow(el("my-list"), [a, b]);
+    const body = el("body", {}, [host]);
+    b.dispatchEvent = (event) => {
+        if (event.type === "drop") mutateIn(dropChanges === "shadow" ? host.shadowRoot : body);
+        return true;
+    };
+    return body;
+}
+
+test("a drag whose drop changes only a shadow root succeeds", async () => {
+    const call = loadContent(listFixture({ dropChanges: "shadow" }));
+
+    const response = await call("drag", { fromSelector: "#a", toSelector: "#b", force: true });
+
+    assert.equal(response.error, null);
+    assert.equal(response.data, "Dragged <li> to <li>");
+});
+
+test("a drag still hears a change in the document, and lets go of every root it watched", async () => {
+    const call = loadContent(listFixture({ dropChanges: "document" }));
+    const before = new Set(FakeMutationObserver.all);
+
+    const response = await call("drag", { fromSelector: "#a", toSelector: "#b", force: true });
+
+    assert.equal(response.error, null);
+    const dragObservers = [...FakeMutationObserver.all].filter((observer) => !before.has(observer));
+    assert.equal(dragObservers.length, 1);
+    assert.equal(dragObservers[0].targets.size, 0);
 });
