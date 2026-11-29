@@ -572,11 +572,20 @@ enum Doctor {
     /// that server was told to use. A server whose first port was taken binds a
     /// later one and writes its token there, so checking only the first port
     /// called a working install broken.
+    ///
+    /// The directory is listed once rather than asked about each port, so the cost
+    /// does not grow with the range.
     static func tokenFileCheck(in tokenDirectoryURL: URL, ports: ClosedRange<UInt16>) -> DiagnosticCheck {
         let fileManager = FileManager.default
-        let present = ports
+        let names = (try? fileManager.contentsOfDirectory(atPath: tokenDirectoryURL.path)) ?? []
+        let present = names
+            .compactMap { name -> UInt16? in
+                // A token is named by its bare port; the owner records beside it end in .pid.
+                guard let port = UInt16(name), String(port) == name, ports.contains(port) else { return nil }
+                return port
+            }
+            .sorted()
             .map { tokenDirectoryURL.appendingPathComponent(String($0)) }
-            .filter { fileManager.fileExists(atPath: $0.path) }
         let insecure = present.filter { url in
             let permissions = (try? fileManager.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)?.intValue
             return permissions != 0o600
