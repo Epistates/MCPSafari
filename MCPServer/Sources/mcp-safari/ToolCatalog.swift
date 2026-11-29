@@ -107,7 +107,9 @@ extension SafariMCPServer {
                             "description": .string("Tab handle whose window, and Safari profile, get the new tab (default: the pinned tab's window, else the window in front, in the selected profile)"),
                         ]),
                     ]),
-                ])
+                ]),
+                // A new tab replaces no page: everything open stays as it was.
+                annotations: .init(readOnlyHint: false, destructiveHint: false)
             ),
             Tool(
                 name: "close_tab",
@@ -129,7 +131,8 @@ extension SafariMCPServer {
                         "bringToFront": .object(["type": .string("boolean"), "description": .string("Show the tab in its window and focus that window within Safari (default: true). It doesn't bring Safari in front of another app.")]),
                     ]),
                     "required": .array([.string("tabId")]),
-                ])
+                ]),
+                annotations: .init(readOnlyHint: false, destructiveHint: false, idempotentHint: true)
             ),
 
             // ── Navigation ───────────────────────────────────────────
@@ -283,7 +286,8 @@ extension SafariMCPServer {
                         "uid": Self.uid, "selector": Self.sel, "includeSnapshot": Self.snap, "tabId": Self.tab,
                     ])),
                     "required": .array([.string("direction")]),
-                ])
+                ]),
+                annotations: .init(readOnlyHint: false, destructiveHint: false)
             ),
             Tool(
                 name: "press_key",
@@ -317,7 +321,8 @@ extension SafariMCPServer {
                         "force": Self.force,
                         "includeSnapshot": Self.snap, "tabId": Self.tab,
                     ])),
-                ])
+                ]),
+                annotations: .init(readOnlyHint: false, destructiveHint: false)
             ),
             Tool(
                 name: "drag",
@@ -391,7 +396,8 @@ extension SafariMCPServer {
                         "tabId": Self.tab,
                     ]),
                 ]),
-                annotations: .init(readOnlyHint: false)
+                // `filePath` may replace an existing PNG.
+                annotations: .init(readOnlyHint: false, destructiveHint: true)
             ),
             Tool(
                 name: "javascript_tool",
@@ -472,7 +478,8 @@ extension SafariMCPServer {
                         "tabId": Self.tab,
                     ]),
                     "required": .array([.string("width"), .string("height")]),
-                ])
+                ]),
+                annotations: .init(readOnlyHint: false, destructiveHint: false, idempotentHint: true)
             ),
             Tool(
                 name: "run_steps",

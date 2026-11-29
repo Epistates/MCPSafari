@@ -52,6 +52,21 @@ struct ToolCatalogTests {
         }
     }
 
+    /// A tool that leaves out `destructiveHint` is read by clients as destructive,
+    /// which can mean a prompt for every call. These lose nothing a person had:
+    /// they open, show, scroll, point at or resize, or empty MCPSafari's own
+    /// capture buffers. Every other tool that acts can submit, delete, overwrite a
+    /// file or navigate away, and keeps the default.
+    @Test func theToolsThatLoseNothingSaySo() {
+        let acting = SafariMCPServer.toolDefinitions.filter { $0.annotations.readOnlyHint != true }
+        let notDestructive = Set(acting.filter { $0.annotations.destructiveHint == false }.map(\.name))
+        #expect(notDestructive == [
+            "tabs_create", "select_tab", "scroll", "hover", "resize_window", "read_console", "read_network",
+        ])
+        let idempotent = Set(acting.filter { $0.annotations.idempotentHint == true }.map(\.name))
+        #expect(idempotent == ["select_tab", "resize_window"])
+    }
+
     // It removes what cannot be put back, so it runs under the focus lock and
     // says it is destructive.
     @Test func clearCookiesIsDestructiveAndNeedsADomain() {
