@@ -96,6 +96,56 @@ test("a tree inside the budget is not marked", async () => {
     assert.equal(data.children.length, 3);
 });
 
+/** `levels` nested divs under body, the deepest holding a button. */
+function chain(levels) {
+    const button = el("button");
+    button.childNodes = [{ nodeType: 3, textContent: "Deep button" }];
+    button.textContent = "Deep button";
+    let top = button;
+    for (let level = 0; level < levels; level += 1) {
+        const div = el("div");
+        div.childNodes = [top];
+        div.textContent = top.textContent;
+        top = div;
+    }
+    const body = el("body");
+    body.childNodes = [top];
+    return body;
+}
+
+const nodeAtDepth = (tree, depth) => {
+    let node = tree;
+    for (let level = 0; level < depth; level += 1) node = node.children[0];
+    return node;
+};
+
+// The snapshot stops 30 levels down, to spare the call stack. It used to stop
+// there silently: nothing was marked, and the node at the limit reported its
+// whole subtree's text as its own, so a button below it read as a plain div.
+test("a tree cut at the depth limit is marked where it was cut", async () => {
+    const { call } = loadContent(chain(40));
+
+    const { data } = await call("snapshot", {});
+    const cut = nodeAtDepth(data, 30);
+
+    assert.equal(data.truncated, true, "the root says the tree is incomplete");
+    assert.equal(cut.childrenTruncated, true, "and the node at the limit says it has more");
+    assert.equal(cut.children, undefined);
+    assert.equal(cut.text, undefined, "its descendants' text is not reported as its own");
+});
+
+test("a tree that ends at the depth limit is not marked", async () => {
+    const { call } = loadContent(chain(29));
+
+    const { data } = await call("snapshot", {});
+    const button = nodeAtDepth(data, 30);
+
+    assert.equal(button.tag, "button");
+    assert.equal(button.text, "Deep button");
+    assert.equal(data.truncated, undefined);
+    assert.equal(button.childrenTruncated, undefined);
+});
+
 test("read_page text is capped and reports the full size", async () => {
     const body = el("body");
     body.innerText = "x".repeat(500);

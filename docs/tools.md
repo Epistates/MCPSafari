@@ -143,6 +143,8 @@ A name is built from what the snapshot shows. Content that is hidden (`aria-hidd
 
 Beyond the per-string caps a snapshot has a budget of 2,000,000 characters in all, counted across every string it carries. A page at the default node limit does not come near it; it is there for a request for many nodes on a page whose nodes each carry long strings. A snapshot that reaches it stops there and marks the root `truncated: true`, and the node whose later children were dropped carries `childrenTruncated: true`, the same as when it stops at `maxNodes`.
 
+A snapshot also stops 30 levels below the page's `<body>`, and marks that cut the same way: the node at the limit carries `childrenTruncated: true` and reports only its own text, and the root `truncated: true`. Raising `maxNodes` does not reach further down; `find` does, and the UIDs it returns work like any other.
+
 ### Tab handles
 
 `tabId` is a handle such as `p0t5`, meaning tab 5 of profile 0. Read handles out of `tabs_context` rather than composing them.

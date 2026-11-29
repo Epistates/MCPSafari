@@ -165,7 +165,6 @@
 
     // The node for an element the caller has found visible.
     function buildTree(element, depth, budget) {
-        if (depth > MAX_TREE_DEPTH) return null;
         if (budgetSpent(budget)) {
             budget.cut = true;
             return null;
@@ -218,7 +217,9 @@
         // content such as <button><span>9</span>All</button> keeps "All". That
         // is only the element's own words: the children carry the rest, and for
         // a link, button or heading the whole label in reading order is `name`.
-        const rawText = children.length === 0
+        // A node whose children were cut is no leaf, and claiming their text
+        // made a deep button read as words on the div above it.
+        const rawText = children.length === 0 && !node.childrenTruncated
             ? renderedTextRoot(element).textContent
             : ownTextContent(element);
         // A textarea's text content is its default value, so a sensitive one
@@ -242,15 +243,24 @@
     }
 
     // Appends the nodes `element`'s children contribute to `nodes`, and says
-    // whether the budget dropped any. A child hidden only by `visibility` has no
+    // whether any were dropped. A child hidden only by `visibility` has no
     // node, but its own children may show, and those take its place.
+    //
+    // The tree stops MAX_TREE_DEPTH levels down, to spare the call stack, and a
+    // cut there is marked like one at the budget, on the node and on the root,
+    // so a tree with controls below the limit does not read as complete. `find`
+    // reaches further.
     function addChildNodes(nodes, element, depth, budget) {
         let dropped = false;
         for (const child of renderedChildren(element)) {
             const shown = visibilityOf(child);
             if (shown === "pruned") continue;
+            if (depth + 1 > MAX_TREE_DEPTH) {
+                budget.cut = true;
+                return true;
+            }
             if (shown === "invisible") {
-                if (depth + 1 <= MAX_TREE_DEPTH && addChildNodes(nodes, child, depth + 1, budget)) dropped = true;
+                if (addChildNodes(nodes, child, depth + 1, budget)) dropped = true;
                 continue;
             }
             const childNode = buildTree(child, depth + 1, budget);
