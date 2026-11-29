@@ -162,6 +162,7 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
     });
     let queryTabs = [tab];
     const snapshot = { uid: "f0e1", tag: "body", children: [] };
+    let traceId = "trace-1";
     const trace = { events: [{ type: "click", timestamp: 1 }] };
     // The content script's half of sending a file: staged against the target,
     // added to a chunk at a time, and handed over by the action. Kept so a test
@@ -205,7 +206,7 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
             case "find": return [{ uid: "f0e1", tag: "body" }];
             case "read_console": return [{ level: "log", message: "hello" }];
             case "read_network": return [{ url: "https://example.com/", status: 200 }];
-            case "start_trace": return "trace-1";
+            case "start_trace": return traceId;
             case "stop_trace": return trace;
             case "javascript_tool": return jsText;
             case "screenshot": return { image: png, viewport: { width: 1, height: 1 }, devicePixelRatio: 1, visible: true, hasFocus: true };
@@ -691,7 +692,30 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
         assert.equal(afterSteps.structuredContent.completedSteps, 2, action);
         assert.equal(afterSteps.structuredContent.failedStep, null, action);
     }
+    // A trace that cannot start fails the call for the reason it gave, before the
+    // action, so a site that isn't granted asks for the user here too. It used to
+    // say the arguments were wrong.
+    failAction = "start_trace";
+    for (const [name, args] of [
+        ["click", { selector: "body", trace: true, traceDuration: 0 }],
+        ["run_steps", { steps: [clickStep], trace: true, traceDuration: 0 }],
+    ]) {
+        start = requests.length;
+        const untraced = await tool(name, args, false);
+        assert.equal(untraced.structuredContent.code, "permission_required", name);
+        assert.equal(untraced.structuredContent.retryable, true, name);
+        assert.equal(untraced.structuredContent.recoveryAction, "ask_user", name);
+        assert.deepEqual(sentSince(start), ["start_trace:-"], name);
+    }
     failAction = undefined;
+    // A trace started without an id is the extension's fault, and cannot be stopped.
+    traceId = "";
+    start = requests.length;
+    const noTraceId = await tool("click", { selector: "body", trace: true, traceDuration: 0 }, false);
+    traceId = "trace-1";
+    assert.equal(noTraceId.structuredContent.code, "extension_error");
+    assert.equal(noTraceId.structuredContent.recoveryAction, "inspect_error");
+    assert.deepEqual(sentSince(start), ["start_trace:-"]);
     await connect("work", () => ({ success: false, error: "Profile unavailable" }));
     const partial = await tool("tabs_context");
     assert.equal(partial.structuredContent.tabs.length, 1);

@@ -1338,10 +1338,18 @@ actor SafariMCPServer {
         var params: [String: AnyCodable] = [:]
         if let eventTypes = options.eventTypes { params["eventTypes"] = AnyCodable(eventTypes) }
 
+        // Refused for the page's sake, not the arguments': a site that isn't
+        // granted or a tab that isn't loaded fails the call as the action would
+        // have, and nothing has acted yet.
         let response = try await send("start_trace", args, params: params)
-        guard response.success else { throw ToolInputError(responseText(response)) }
+        guard response.success else { throw response.toolFailure }
         guard let traceID = response.data?.stringValue, !traceID.isEmpty else {
-            throw ToolInputError("Trace did not return an id")
+            throw ToolFailure(
+                code: "extension_error",
+                message: "The Safari extension did not return an id for the trace it started.",
+                retryable: false,
+                recoveryAction: "inspect_error"
+            )
         }
 
         return TraceSession(

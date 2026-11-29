@@ -3,6 +3,11 @@ import MCP
 
 // MARK: - Result Formatting
 
+/// Thrown as it is by a step whose failure is already a tool failure, such as
+/// the extension's answer to a request that came before the action, so the call
+/// fails with that code and recovery rather than as bad input.
+extension ToolFailure: Error {}
+
 /// How a tool call turns into a `CallTool.Result`, on both the success and
 /// the failure path.
 ///
@@ -117,6 +122,9 @@ extension SafariMCPServer {
     }
 
     func toolFailure(for error: any Error) -> ToolFailure {
+        if let failure = error as? ToolFailure {
+            return failure
+        }
         if let bridgeError = error as? WebSocketBridge.BridgeError {
             return bridgeError.toolFailure
         }
