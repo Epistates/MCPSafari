@@ -380,8 +380,22 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
         if (options.trace) assert.deepEqual(result.structuredContent.trace, trace, name);
         if (options.waitForSelector) assert.deepEqual(result.structuredContent.wait, { matched: true }, name);
     }
-    // Without `action`, handle_dialog reads what was captured or armed.
+    // Without `action`, handle_dialog reads what was captured or armed, and goes
+    // to the extension as its own action: an extension older than reading
+    // without arming takes any handle_dialog that finds nothing as an order to arm.
     assert.equal(typeof (await tool("handle_dialog", {})).structuredContent.result, "string");
+    assert.equal(requests.at(-1).action, "read_dialog");
+    await tool("handle_dialog", { action: "accept" });
+    assert.equal(requests.at(-1).action, "handle_dialog");
+    // That older extension refuses the read, and the caller hears why.
+    failAction = "read_dialog";
+    failWith = { error: "Unknown action: read_dialog", errorCode: "extension_error", retryable: false, recoveryAction: "inspect_error" };
+    const outdated = await tool("handle_dialog", {}, false);
+    failAction = undefined;
+    failWith = refusal;
+    assert.equal(outdated.structuredContent.code, "extension_outdated");
+    assert.equal(outdated.structuredContent.recoveryAction, "ask_user");
+    assert.match(outdated.structuredContent.message, /Update the MCPSafari app/);
     await tool("resize_window", { width: 800, height: 600 });
     // Clears a profile, not a tab: a handle only picks the profile and no tab id is sent.
     for (const args of [{ domain: "IdP.Example.com" }, { domain: "idp.example.com", tabId: "p0t7" }]) {

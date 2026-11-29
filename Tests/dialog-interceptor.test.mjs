@@ -184,13 +184,34 @@ function page() {
         clearTimeout,
         window,
     });
-    const handleDialog = async (params) => {
-        const response = await new Promise((resolve) => listener({ action: "handle_dialog", params }, {}, resolve));
+    const ask = async (action, params) => {
+        const response = await new Promise((resolve) => listener({ action, params }, {}, resolve));
         assert.equal(response.error, null);
         return response.data;
     };
-    return { window, handleDialog };
+    return {
+        window,
+        handleDialog: (params) => ask("handle_dialog", params),
+        readDialog: (params = {}) => ask("read_dialog", params),
+    };
 }
+
+// The server sends a read as its own action, so an extension older than reading
+// without arming refuses it instead of arming. It reads whatever it is given.
+test("read_dialog reads and never arms", async () => {
+    const { window, handleDialog, readDialog } = page();
+
+    assert.equal(
+        await readDialog({ action: "accept" }),
+        "No dialog has been captured, and none is armed. Call handle_dialog with action to arm the next one."
+    );
+    assert.equal(window.confirm("normal"), "native");
+
+    await handleDialog({ action: "dismiss" });
+    assert.match(await readDialog(), /^No dialog yet\. Still armed to dismiss the next dialog for \d+ s\.$/);
+    window.confirm("Delete everything?");
+    assert.equal(await readDialog(), 'Dismissed confirm dialog: "Delete everything?" (dialog was already auto-handled)');
+});
 
 test("arming says what it armed and for how long", async () => {
     const { handleDialog } = page();

@@ -242,7 +242,7 @@ actor SafariMCPServer {
             case "drag":            return try await handleDrag(args)
             case "upload_file":     return try await handleFileAction("upload_file", args)
             case "drop_file":       return try await handleFileAction("drop_file", args)
-            case "handle_dialog":   return try await handleInteraction("handle_dialog", args)
+            case "handle_dialog":   return try await handleDialog(args)
             case "screenshot":      return try await handleScreenshot(args)
             case "javascript_tool": return try await handleJavaScript(args)
             case "read_console":    return try await handleReadConsole(args)
@@ -413,6 +413,20 @@ actor SafariMCPServer {
         return "The Safari extension is older than this server and opened the tab in the window in front, "
             + "not in a new window. Update the MCPSafari app to get newWindow; until then, ask the user "
             + "for a window of your own."
+    }
+
+    /// An extension older than `read_dialog` answers it "Unknown action", which
+    /// says nothing a caller could act on. Any other failure is the read's own.
+    static func dialogReadFailure(_ failure: ToolFailure) -> ToolFailure {
+        guard failure.message.hasPrefix("Unknown action") else { return failure }
+        return ToolFailure(
+            code: "extension_outdated",
+            message: "The Safari extension is older than this server and can't read a dialog without arming one. "
+                + "Update the MCPSafari app to read with handle_dialog and no action. Until then, a call with "
+                + "action returns a captured dialog and otherwise arms that action, so read with the action you armed.",
+            retryable: false,
+            recoveryAction: "ask_user"
+        )
     }
 
     /// Tabs on a site the extension hasn't confirmed access to are listed,
@@ -797,6 +811,23 @@ actor SafariMCPServer {
             else if let b = value.boolValue { params[key] = AnyCodable(b) }
         }
         return params
+    }
+
+    /// A call with `action` arms, as `handle_dialog`, which every extension arms
+    /// with. One without only reads, and goes as `read_dialog`: an extension
+    /// older than reading without arming takes a `handle_dialog` that finds
+    /// nothing captured as an order to arm, and dismiss when no action is given,
+    /// so a read sent that way would arm. That extension refuses `read_dialog`
+    /// instead (`dialogReadFailure`).
+    private func handleDialog(_ args: [String: Value]) async throws -> CallTool.Result {
+        if try Self.optionalString("action", in: args) != nil {
+            return try await handleInteraction("handle_dialog", args)
+        }
+        let response = try await send("read_dialog", args)
+        guard response.success else {
+            return Self.failureResult(Self.dialogReadFailure(response.toolFailure))
+        }
+        return await resultAfterAction(response, args)
     }
 
     private func handleTypeText(_ args: [String: Value]) async throws -> CallTool.Result {

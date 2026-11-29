@@ -428,7 +428,10 @@ the dialog and, for a prompt, the text it answered with. A call that finds a
 captured result returns it and arms nothing, with or without `action`, and says
 so when it was given one; call again with `action` to arm the next dialog.
 Without `action` and with nothing captured, it says what is armed and how long is
-left, or that nothing is. Already-open native dialogs require user
+left, or that nothing is. With a Safari extension older than this server, a call
+without `action` fails with `extension_outdated` and `ask_user` rather than arm a
+dialog, as that extension would: ask the user to update the MCPSafari app, and
+until then read with the action you armed. Already-open native dialogs require user
 interaction. Navigation clears an armed policy; a disconnect leaves it armed only
 until its existing deadline. Captured fields are limited to 4,096 UTF-16 code
 units with `truncated: true` when shortened.
