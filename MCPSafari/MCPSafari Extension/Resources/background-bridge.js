@@ -139,26 +139,57 @@ function sendReply(socket, port, response) {
 //
 // A trace runs in the page until the server that started it sends stop_trace.
 // A server that goes away mid-call, cut off or killed, never will, and the trace
-// would watch the page until it navigates. So each socket keeps the traces
-// started over it, and stops the ones left when it closes. The interceptor's own
-// time limit covers what this cannot see: a reply lost on its way here, or a
-// background page that was unloaded.
+// would watch the page until it navigates. So each connection keeps the traces
+// started over it, and stops the ones left once its server has gone. The
+// interceptor's own time limit covers what this cannot see: a reply lost on its
+// way here, or a background page that was unloaded.
+//
+// A socket closing is not yet the server gone. A socket can drop while the
+// server carries on, and then the extension redials it within seconds, the
+// server holds its calls meanwhile, and the stop for a trace started before the
+// drop comes over the new socket. Stopping the traces at the close lost that
+// trace: the call came back with an empty one, "not found". The traces belong
+// to the connection, which is one run of the server, since a new token is a new
+// run and drops it (`ensurePortsForKnownTokens`). They are stopped when the
+// connection is dropped, or when no socket has authenticated on it for
+// LEFT_TRACE_GRACE_MS after one closed.
 
-/** Keeps `traces`, the socket's own, in step with a request it has answered. */
-function noteTrace(traces, socket, request, response) {
+// The server waits 12 seconds for Safari to come back before a call fails
+// (`defaultConnectGraceTimeout`), and after a drop the redials come 1, 3, 7 and
+// 12 seconds later. A little past both.
+const LEFT_TRACE_GRACE_MS = 15_000;
+
+/** Keeps `conn.traces` in step with a request one of its sockets has answered. */
+function noteTrace(conn, socket, request, response) {
     if (!response || response.success !== true) return;
     if (request.action === "start_trace" && typeof response.data === "string") {
-        // A start answered after the socket closed has no server left to stop it.
-        if (socket.readyState === WebSocket.OPEN) traces.set(response.data, response.resolvedTabId);
+        // A start answered after the socket closed has no server left to stop
+        // it: the server failed the request when the socket went, so it never
+        // learned the trace's id.
+        if (socket.readyState === WebSocket.OPEN) conn.traces.set(response.data, response.resolvedTabId);
         else stopLeftTrace(response.resolvedTabId, response.data);
     } else if (request.action === "stop_trace") {
-        traces.delete(request.params?.id);
+        conn.traces.delete(request.params?.id);
     }
 }
 
-function stopLeftTraces(traces) {
-    for (const [id, tabId] of traces) stopLeftTrace(tabId, id);
-    traces.clear();
+// Started when a socket closes and cleared when one authenticates. A redial that
+// fails does not start it again, or a server that died and left its token file
+// behind would hold its traces until their own time limit.
+function waitForTraceOwner(conn) {
+    if (conn.traces.size === 0 || conn.leftTracesTimer !== null) return;
+    conn.leftTracesTimer = setTimeout(() => stopLeftTraces(conn), LEFT_TRACE_GRACE_MS);
+}
+
+function traceOwnerReturned(conn) {
+    clearTimeout(conn.leftTracesTimer);
+    conn.leftTracesTimer = null;
+}
+
+function stopLeftTraces(conn) {
+    traceOwnerReturned(conn);
+    for (const [id, tabId] of conn.traces) stopLeftTrace(tabId, id);
+    conn.traces.clear();
 }
 
 // Straight to the top frame, which is where `start_trace` goes, and with nothing
@@ -207,8 +238,6 @@ function connectToPort(port) {
     // Whether the server ever accepted this socket. A close before that means the
     // token this dial used may be out of date, which `scheduleReconnect` acts on.
     let authenticated = false;
-    // The traces started over this socket and not stopped yet (`noteTrace`).
-    const traces = new Map();
 
     // Closing here, not just ignoring the frame: a peer that sent something out of
     // turn is not one to keep talking to.
@@ -313,6 +342,8 @@ function connectToPort(port) {
             conn.state = "connected";
             conn.attempts = 0;
             conn.disconnectedAt = 0;
+            // The run that started the connection's traces, so they are its again.
+            traceOwnerReturned(conn);
             console.log(`[MCPSafari:${port}] Authenticated`);
             return;
         }
@@ -343,7 +374,7 @@ function connectToPort(port) {
 
         try {
             const response = await handleRequest(request, port);
-            noteTrace(traces, socket, request, response);
+            noteTrace(conn, socket, request, response);
             sendReply(socket, port, response);
         } catch (err) {
             console.error(`[MCPSafari:${port}] Error:`, err);
@@ -353,17 +384,17 @@ function connectToPort(port) {
 
     socket.onclose = () => {
         clearTimeout(handshakeTimer);
-        // Whichever socket this is: its traces were started by its own server.
-        stopLeftTraces(traces);
         // Only the socket the connection currently holds may change its state. An
         // older one closing late, after a redial replaced it, reached this and set
         // `ws` to null under the live socket: nothing then owned it, the next dial
         // made a third, and the server closed the live one as a duplicate profile.
-        // A connection that was dropped or replaced since has nothing to update.
+        // A connection that was dropped or replaced since has nothing to update,
+        // and one that was dropped stopped its traces then.
         if (connections.get(port) !== conn || conn.ws !== socket) return;
         conn.state = "disconnected";
         conn.ws = null;
         if (conn.disconnectedAt === 0) conn.disconnectedAt = Date.now();
+        waitForTraceOwner(conn);
         scheduleReconnect(port, { reloadTokens: !authenticated });
     };
 
@@ -464,6 +495,8 @@ function suppressStaleTokenPort(port) {
     const conn = connections.get(port);
     if (conn && conn.ws) conn.ws.close();
     connections.delete(port);
+    // Nothing left can stop the traces this connection's server started.
+    if (conn) stopLeftTraces(conn);
 }
 
 function disconnectPort(port) {
@@ -471,6 +504,9 @@ function disconnectPort(port) {
     if (conn) {
         if (conn.ws) conn.ws.close();
         connections.delete(port);
+        // A run of the server this page is done with, so nothing left can stop
+        // the traces it started.
+        stopLeftTraces(conn);
     }
     staleTokensByPort.delete(port);
 }
