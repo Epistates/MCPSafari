@@ -90,10 +90,12 @@ function loadBackground({ session = {}, tabs: extraTabs = [] } = {}) {
             context
         ),
         // What Safari reports when a page opens a tab, by a link with
-        // target="_blank" or by window.open.
-        pageOpensTab(tab) {
+        // target="_blank" or by window.open. The event is a task of its own, so
+        // whatever its listener started has run before the next call arrives.
+        async pageOpensTab(tab) {
             tabs.push({ windowId: 1, active: true, url: "", title: "", ...tab });
             for (const listener of listeners.created) listener({ windowId: 1, ...tab });
+            await new Promise((resolve) => setImmediate(resolve));
         },
         userClosesTab(id) {
             tabs.splice(tabs.findIndex((tab) => tab.id === id), 1);
@@ -155,11 +157,11 @@ test("any server may close a tab another server's agent opened", async () => {
 test("a tab opened from an agent's tab can be closed, and one opened from the user's tab cannot", async () => {
     const harness = loadBackground();
     const agentTab = await openTab(harness);
-    harness.pageOpensTab({ id: 300, openerTabId: agentTab });
+    await harness.pageOpensTab({ id: 300, openerTabId: agentTab });
     // A popup from that popup came from the agent's page as well.
-    harness.pageOpensTab({ id: 301, openerTabId: 300 });
-    harness.pageOpensTab({ id: 302, openerTabId: 1 });
-    harness.pageOpensTab({ id: 303 });
+    await harness.pageOpensTab({ id: 301, openerTabId: 300 });
+    await harness.pageOpensTab({ id: 302, openerTabId: 1 });
+    await harness.pageOpensTab({ id: 303 });
 
     assert.equal((await harness.request("tabs_close", { tabId: 300 })).success, true);
     assert.equal((await harness.request("tabs_close", { tabId: 301 })).success, true);
@@ -190,6 +192,23 @@ test("close_tab on a tab that has gone says so rather than calling it the user's
     assert.equal(response.errorCode, "tab_closed");
     assert.equal(response.recoveryAction, "call_tabs_context");
     assert.deepEqual(harness.removed, []);
+});
+
+// Safari wakes the page for the event itself, so a tab opened from an agent's
+// tab can be reported before the record of agents' tabs is back from storage.
+test("a tab opened from an agent's tab while the page wakes is still the agent's", async () => {
+    const harness = loadBackground({
+        session: { agentTabs: [7] },
+        tabs: [{ id: 7, windowId: 2, index: 0, active: true, url: "", title: "" }],
+    });
+
+    // Before the page has read anything back: the listener runs as Safari
+    // delivers the event.
+    await harness.pageOpensTab({ id: 300, openerTabId: 7 });
+
+    assert.deepEqual(harness.stored.agentTabs, [7, 300]);
+    assert.equal((await harness.request("tabs_close", { tabId: 300 })).success, true);
+    assert.deepEqual(harness.removed, [300]);
 });
 
 test("the tabs agents opened are restored when the page wakes, without the ones that closed meanwhile", async () => {
