@@ -7,7 +7,7 @@
     const mcp = window.__mcpSafari;
     if (!mcp || mcp.loaded.has("gesture")) return;
     mcp.loaded.add("gesture");
-    const { aimPoint, assertPageFocused, assertReachable, deepActiveElement, dragEvent, elementAtPoint, firesKeypress, keyboardEvent, keyCode, mouseEvent, pointerEvent, resolveElement, scrollToTarget, toolError } = mcp;
+    const { aimPoint, allRoots, assertPageFocused, assertReachable, deepActiveElement, dragEvent, elementAtPoint, firesKeypress, keyboardEvent, keyCode, mouseEvent, pointerEvent, resolveElement, scrollToTarget, toolError } = mcp;
 
     // --- Scroll ------------------------------------------------------
 
@@ -199,15 +199,20 @@
         const observer = new MutationObserver((records) => {
             if (records.length > 0) mutated = true;
         });
-        observer.observe(document.body || document.documentElement, {
-            childList: true,
-            subtree: true,
-            attributes: true,
-            characterData: true,
-        });
+        // Observing the document does not reach into shadow roots, so each open
+        // one is observed as well: a list that reorders itself inside its own
+        // root reacted to the drag all the same.
+        for (const root of allRoots()) {
+            observer.observe(root === document ? (document.body || document.documentElement) : root, {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                characterData: true,
+            });
+        }
 
-        // The observer watches the whole document, so it has to come back off
-        // again on every exit path, not just the expected one.
+        // The observer watches the whole page, so it has to come back off again
+        // on every exit path, not just the expected one.
         let pending = [];
         try {
             fromEl.dispatchEvent(pointerEvent("pointerdown", { ...pointerBase, clientX: fromX, clientY: fromY, button: 0, buttons: 1 }));

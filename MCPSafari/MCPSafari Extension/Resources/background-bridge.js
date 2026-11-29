@@ -135,6 +135,41 @@ function sendReply(socket, port, response) {
     }
 }
 
+// --- Traces a server leaves behind -----------------------------------
+//
+// A trace runs in the page until the server that started it sends stop_trace.
+// A server that goes away mid-call, cut off or killed, never will, and the trace
+// would watch the page until it navigates. So each socket keeps the traces
+// started over it, and stops the ones left when it closes. The interceptor's own
+// time limit covers what this cannot see: a reply lost on its way here, or a
+// background page that was unloaded.
+
+/** Keeps `traces`, the socket's own, in step with a request it has answered. */
+function noteTrace(traces, socket, request, response) {
+    if (!response || response.success !== true) return;
+    if (request.action === "start_trace" && typeof response.data === "string") {
+        // A start answered after the socket closed has no server left to stop it.
+        if (socket.readyState === WebSocket.OPEN) traces.set(response.data, response.resolvedTabId);
+        else stopLeftTrace(response.resolvedTabId, response.data);
+    } else if (request.action === "stop_trace") {
+        traces.delete(request.params?.id);
+    }
+}
+
+function stopLeftTraces(traces) {
+    for (const [id, tabId] of traces) stopLeftTrace(tabId, id);
+    traces.clear();
+}
+
+// Straight to the top frame, which is where `start_trace` goes, and with nothing
+// injected first: a page that has no content script holds no trace to stop.
+async function stopLeftTrace(tabId, id) {
+    if (!Number.isInteger(tabId)) return;
+    try {
+        await browser.tabs.sendMessage(tabId, { action: "stop_trace", params: { id }, frameId: 0 }, { frameId: 0 });
+    } catch (_) { /* the tab or its page is gone, and the trace with it */ }
+}
+
 // --- WebSocket Connection --------------------------------------------
 
 function connectToPort(port) {
@@ -172,6 +207,8 @@ function connectToPort(port) {
     // Whether the server ever accepted this socket. A close before that means the
     // token this dial used may be out of date, which `scheduleReconnect` acts on.
     let authenticated = false;
+    // The traces started over this socket and not stopped yet (`noteTrace`).
+    const traces = new Map();
 
     // Closing here, not just ignoring the frame: a peer that sent something out of
     // turn is not one to keep talking to.
@@ -306,6 +343,7 @@ function connectToPort(port) {
 
         try {
             const response = await handleRequest(request, port);
+            noteTrace(traces, socket, request, response);
             sendReply(socket, port, response);
         } catch (err) {
             console.error(`[MCPSafari:${port}] Error:`, err);
@@ -315,6 +353,8 @@ function connectToPort(port) {
 
     socket.onclose = () => {
         clearTimeout(handshakeTimer);
+        // Whichever socket this is: its traces were started by its own server.
+        stopLeftTraces(traces);
         // Only the socket the connection currently holds may change its state. An
         // older one closing late, after a redial replaced it, reached this and set
         // `ws` to null under the live socket: nothing then owned it, the next dial

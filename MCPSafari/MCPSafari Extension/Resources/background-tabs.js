@@ -320,6 +320,16 @@ async function windowForNewTab(params, serverPort) {
     }
 }
 
+// Two spellings of one address are the same page: Safari reports a tab opened
+// on `https://example.com` as being on `https://example.com/`.
+function sameAddress(a, b) {
+    try {
+        return new URL(a).href === new URL(b).href;
+    } catch {
+        return a === b;
+    }
+}
+
 async function handleTabsCreate(params, serverPort) {
     let created;
     if (params.newWindow === true) {
@@ -345,9 +355,14 @@ async function handleTabsCreate(params, serverPort) {
     // chose, the homepage of a tab opened with none, is described like any other
     // tab's. The title is the page's own either way.
     const reported = params.url ? redactUrlSecrets(params.url) : describeUrl(tab.url);
+    // The title and access are the page the load ended on, which after a
+    // redirect (a login wall, single sign-on, an upgrade to https) is not the
+    // one asked for, so where it ended is said too, as any landing page is.
+    const movedTo = params.url && tab.url && !sameAddress(tab.url, params.url) ? describeUrl(tab.url) : null;
     return {
         id: tab.id,
         ...(reported ? { url: reported } : {}),
+        ...(movedTo ? { navigatedTo: movedTo } : {}),
         ...(access.access === "granted" ? { title: tab.title || "" } : {}),
         ...access,
         // Said only when it happened, so a server can tell an extension that

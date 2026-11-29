@@ -53,6 +53,7 @@ function loadBackground({ tokens = { [PORT]: TOKEN } } = {}) {
     const sockets = [];
     const timers = [];
     const runtimeListeners = [];
+    const tabMessages = [];
     let alarmListener = null;
 
     const browser = {
@@ -75,6 +76,10 @@ function loadBackground({ tokens = { [PORT]: TOKEN } } = {}) {
         },
         tabs: {
             get: async () => { throw new Error("not found"); },
+            sendMessage: async (tabId, message, options) => {
+                tabMessages.push({ tabId, message, options });
+                return { data: null, error: null };
+            },
             onUpdated: { addListener() {}, removeListener() {} },
             onRemoved: { addListener() {} },
         },
@@ -103,6 +108,7 @@ function loadBackground({ tokens = { [PORT]: TOKEN } } = {}) {
         evaluate: (expression) => vm.runInContext(expression, context),
         sockets,
         timers,
+        tabMessages,
         setHandleRequest(handler) { context.handleRequest = handler; },
         setTokens(tokens) { state.tokens = tokens; },
         /// Runs the pending reconnect backoff timers, or the handshake limit when `handshake` is set.
@@ -394,4 +400,60 @@ test("an authenticated socket is left alone when the handshake limit passes", as
 
     assert.ok(!socket.closeRequested);
     assert.equal(harness.evaluate(`connections.get(${PORT}).state`), "connected");
+});
+
+// ─── Traces a server leaves behind ──────────────────────────────────
+
+/** A handler that starts and stops traces the way the router answers them. */
+function traceHandler({ startAnswered } = {}) {
+    return async ({ id, action, params }) => {
+        if (action === "start_trace") {
+            await startAnswered;
+            return { id, success: true, data: params.id, error: null, resolvedTabId: params.tabId };
+        }
+        return { id, success: true, data: "{}", error: null, resolvedTabId: params.tabId };
+    };
+}
+
+const stopsSent = (harness) => harness.tabMessages
+    .filter(({ message }) => message.action === "stop_trace")
+    .map(({ tabId, message, options }) => ({ tabId, id: message.params.id, frameId: options.frameId }));
+
+// Nothing but the server that started a trace stops it. One that goes away
+// mid-call, cut off or killed, never does, and the trace would watch the page
+// until it navigates.
+test("the traces a server started are stopped when its connection closes", async () => {
+    const harness = loadBackground();
+    await settle();
+    const socket = await harness.authenticate();
+    harness.setHandleRequest(traceHandler());
+
+    await harness.request(socket, { id: "r1", action: "start_trace", params: { id: "trace-a", tabId: 5 } });
+    await harness.request(socket, { id: "r2", action: "start_trace", params: { id: "trace-b", tabId: 6 } });
+    await harness.request(socket, { id: "r3", action: "stop_trace", params: { id: "trace-b", tabId: 6 } });
+    assert.deepEqual(stopsSent(harness), []);
+
+    socket.finishClose();
+    await settle();
+
+    // The one the server already stopped is left alone.
+    assert.deepEqual(stopsSent(harness), [{ tabId: 5, id: "trace-a", frameId: 0 }]);
+});
+
+test("a trace whose start is answered after the connection closed is stopped at once", async () => {
+    const harness = loadBackground();
+    await settle();
+    const socket = await harness.authenticate();
+    let answer;
+    harness.setHandleRequest(traceHandler({ startAnswered: new Promise((resolve) => { answer = resolve; }) }));
+
+    const starting = harness.request(socket, { id: "r1", action: "start_trace", params: { id: "trace-a", tabId: 5 } });
+    await settle();
+    socket.finishClose();
+    await settle();
+    answer();
+    await starting;
+    await settle();
+
+    assert.deepEqual(stopsSent(harness), [{ tabId: 5, id: "trace-a", frameId: 0 }]);
 });

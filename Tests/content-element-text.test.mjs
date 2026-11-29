@@ -20,6 +20,8 @@ function el(tag, options = {}, children = []) {
         tagName: tag.toUpperCase(),
         attributes: options.attributes || {},
         hidden: options.hidden === true,
+        // What the fake `getComputedStyle` reports for `visibility`.
+        computedVisibility: options.visibility || "visible",
         id: options.id || "",
         childNodes: children,
         getAttribute(name) {
@@ -118,7 +120,7 @@ function loadContent(body) {
             // Inline elements run on in the text; everything else is a block.
             getComputedStyle: (element) => ({
                 display: INLINE_TAGS.has(element.tagName) ? "inline" : "block",
-                visibility: "visible",
+                visibility: element.computedVisibility,
                 opacity: "1",
             }),
         },
@@ -212,6 +214,19 @@ test("find describes an element by its rendered text", async () => {
     const total = data.find((match) => match.id === "total");
 
     assert.equal(total.text, "Total: 42 incl. VAT");
+});
+
+test("find reads a visible child inside a visibility: hidden element, and not the hidden text", async () => {
+    const call = loadContent(el("body", {}, [
+        el("div", { id: "status" }, [
+            el("span", { visibility: "hidden" }, [text("Draft "), el("span", { visibility: "visible" }, [text("Saved")])]),
+        ]),
+    ]));
+
+    const { data } = await call("find", { text: "Saved" });
+    const status = data.find((match) => match.id === "status");
+
+    assert.equal(status.text, "Saved");
 });
 
 test("find rejects a call with no target argument", async () => {

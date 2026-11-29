@@ -13,7 +13,13 @@ import { contentScriptSource, extensionSource } from "./helpers/extension-source
 
 const BEGIN = "// BEGIN safe-truncate";
 const END = "// END safe-truncate";
-const COPIES = ["content-core.js", "console-interceptor.js", "dialog-interceptor.js", "trace-interceptor.js"];
+const COPIES = [
+    "content-core.js",
+    "console-interceptor.js",
+    "dialog-interceptor.js",
+    "network-interceptor.js",
+    "trace-interceptor.js",
+];
 
 function clipBlock(file) {
     const text = extensionSource(file);
@@ -288,6 +294,50 @@ test("dialog text is cut on a code point", () => {
     assert.equal(result.message, "x".repeat(4095));
     assert.equal(result.defaultValue, "x".repeat(4095));
     assert.equal(result.truncated, true);
+});
+
+test("network capture is cut on a code point", async () => {
+    let observer;
+    class PerformanceObserver {
+        constructor(callback) { observer = callback; }
+        observe() {}
+        takeRecords() { return []; }
+    }
+    class XMLHttpRequest {
+        open() { this.readyState = 1; }
+        send() {}
+        addEventListener(type, listener) { this.onEnd = listener; }
+    }
+    const window = {
+        addEventListener() {},
+        postMessage() {},
+        fetch: async () => ({ status: 200, statusText: "OK" }),
+    };
+    window.window = window;
+    vm.runInNewContext(extensionSource("network-interceptor.js"), {
+        PerformanceObserver, XMLHttpRequest, URL, window,
+        location: { origin: "https://example.test" },
+        performance: { timeOrigin: 0 },
+    });
+    const url = straddling(2048);
+
+    const xhr = new XMLHttpRequest();
+    xhr.open("GET", url);
+    xhr.send();
+    Object.assign(xhr, { readyState: 4, status: 200, statusText: "OK", responseType: "", responseText: "" });
+    xhr.onEnd();
+    await window.fetch(url);
+    observer({ getEntries: () => [{ name: url, initiatorType: "img", startTime: 0, duration: 0 }] });
+    const records = [
+        ...window.__mcpGetNetworkRequests({ type: "all" }),
+        ...window.__mcpGetNetworkRequests({ type: "resource" }),
+    ];
+
+    assert.deepEqual(records.map((record) => record.type), ["xhr", "fetch", "resource"]);
+    for (const record of records) {
+        assert.equal(record.url, "x".repeat(2047), record.type);
+        assert.equal(record.truncated, true, record.type);
+    }
 });
 
 test("trace attribute values are cut on a code point", () => {

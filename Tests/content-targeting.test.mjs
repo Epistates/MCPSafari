@@ -32,6 +32,7 @@ function el(tag, options = {}, children = []) {
         attributes: options.attributes || {},
         hidden: options.hidden === true,
         opacity: options.opacity ?? "1",
+        visibility: options.visibility,
         id: options.id || "",
         childNodes: children,
         parentElement: null,
@@ -73,6 +74,13 @@ function el(tag, options = {}, children = []) {
         get: () => node.childNodes.map((c) => c.textContent).join(""),
     });
     return node;
+}
+
+// `visibility` is inherited, as in CSS: a node has its parent's unless it sets
+// its own, and a child may set `visible` inside a hidden parent.
+function inheritedVisibility(node) {
+    for (let n = node; n; n = n.parentElement) if (n.visibility) return n.visibility;
+    return "visible";
 }
 
 function descendants(root) {
@@ -143,7 +151,7 @@ function loadContent(body, { hit = () => lastScrolled, maxArity = Infinity } = {
             postMessage() {},
             innerWidth: 1200,
             innerHeight: 800,
-            getComputedStyle: (node) => ({ display: "block", visibility: "visible", opacity: node.opacity }),
+            getComputedStyle: (node) => ({ display: "block", visibility: inheritedVisibility(node), opacity: node.opacity }),
         },
     });
     return (action, params) => new Promise((resolve) => listener({ action, params }, {}, resolve));
@@ -362,6 +370,76 @@ test("find skips hidden subtrees by text and by role", async () => {
 
     assert.deepEqual(Array.from(byText.data, (match) => match.id), ["shown"]);
     assert.deepEqual(Array.from(byRole.data, (match) => match.id), ["shown"]);
+});
+
+// `visibility: hidden` hides an element and its text, but unlike `display:
+// none` it does not take its children with it: one that sets `visibility:
+// visible` shows, can be hit by a pointer, and is in the page's innerText.
+function visibleInsideHidden() {
+    const button = el("button", { id: "shown", visibility: "visible" }, [text("Visible child button")]);
+    const wrapper = el("div", { id: "wrapper", visibility: "hidden" }, [
+        el("span", { id: "words" }, [text("Hidden words")]),
+        button,
+    ]);
+    return { button, wrapper, body: el("body", {}, [el("h1", {}, [text("Settings")]), wrapper]) };
+}
+
+function flatten(node, out = []) {
+    out.push(node);
+    for (const child of node.children || []) flatten(child, out);
+    return out;
+}
+
+test("a visible child of a visibility: hidden parent is in the snapshot, and the parent is not", async () => {
+    const { body } = visibleInsideHidden();
+    const call = loadContent(body);
+
+    const { data } = await call("snapshot", {});
+    const nodes = flatten(data);
+
+    const button = nodes.find((node) => node.tag === "button");
+    assert.ok(button, "the visible child is missing");
+    assert.equal(button.text, "Visible child button");
+    // Hoisted into the hidden element's place, which contributes nothing itself.
+    assert.ok(data.children.includes(button));
+    assert.equal(nodes.some((node) => node.tag === "div" || node.tag === "span"), false);
+    assert.doesNotMatch(JSON.stringify(data), /Hidden words/);
+});
+
+test("a visible child of a visibility: hidden parent is found and clicked by its text", async () => {
+    const { body, button, wrapper } = visibleInsideHidden();
+    const call = loadContent(body);
+
+    const found = await call("find", { text: "Visible child button" });
+    assert.deepEqual(Array.from(found.data, (match) => match.id), ["shown"]);
+    assert.equal((await call("find", { text: "Hidden words" })).data.length, 0);
+
+    assert.equal((await call("click", { text: "Visible child button" })).error, null);
+    assert.ok(clicked(button) && !clicked(wrapper));
+    assert.equal((await call("click", { text: "Hidden words" })).errorCode, "target_not_found");
+});
+
+test("visibility: collapse hides an element as visibility: hidden does", async () => {
+    const call = loadContent(el("body", {}, [
+        el("div", { visibility: "collapse" }, [text("Folded row")]),
+        el("p", {}, [text("Shown")]),
+    ]));
+
+    assert.equal((await call("find", { text: "Folded row" })).data.length, 0);
+    assert.doesNotMatch(JSON.stringify((await call("snapshot", {})).data), /Folded row/);
+});
+
+test("a name from content leaves out what visibility hides and keeps a visible child", async () => {
+    const call = loadContent(el("body", {}, [
+        el("button", { id: "b" }, [
+            el("span", { visibility: "hidden" }, [text("Secret "), el("b", { visibility: "visible" }, [text("Save")])]),
+            text(" now"),
+        ]),
+    ]));
+
+    const [match] = (await call("find", { selector: "#b" })).data;
+
+    assert.equal(match.name, "Save now");
 });
 
 test("text split across blocks is not joined into a phrase", async () => {

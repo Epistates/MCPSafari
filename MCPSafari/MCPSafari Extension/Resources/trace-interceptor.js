@@ -11,6 +11,13 @@
 
     const MAX_EVENTS = 1000;
     const URL_POLL_MS = 100;
+    // A trace runs until the server that started it stops it, and a server can
+    // go away mid-call without doing so. Its observer would then cost every DOM
+    // change in the tab until the page navigates, so a trace also ends by itself
+    // after this long. That is longer than any call can take: the action, a
+    // post-action wait of up to 5 minutes and a trace duration of up to 30
+    // seconds.
+    const MAX_TRACE_MS = 10 * 60 * 1000;
     const traces = new Map();
     let traceCounter = 0;
     let urlTimer = null;
@@ -207,6 +214,21 @@
         }
     }
 
+    /** Whether any running trace would keep an event of this type. */
+    function wantsEvent(type) {
+        for (const trace of traces.values()) {
+            if (!trace.truncated && (!trace.eventTypes || trace.eventTypes.has(type))) return true;
+        }
+        return false;
+    }
+
+    function endExpiredTraces() {
+        const at = now();
+        for (const [id, trace] of traces) {
+            if (at - trace.startTime >= MAX_TRACE_MS) traces.delete(id);
+        }
+    }
+
     window.__mcpRecordTraceEvent = recordTraceEvent;
 
     function recordUrlChange(type, from, to, detail = {}) {
@@ -220,9 +242,9 @@
     function ensureUrlMonitor() {
         if (urlTimer !== null) return;
         urlTimer = setInterval(() => {
+            endExpiredTraces();
             if (traces.size === 0) {
-                clearInterval(urlTimer);
-                urlTimer = null;
+                cleanupIfIdle();
                 return;
             }
             const currentUrl = location.href;
@@ -233,6 +255,9 @@
     function ensureDomObserver() {
         if (domObserver || !document.documentElement) return;
         domObserver = new MutationObserver((mutations) => {
+            // Describing a mutation is most of what this costs the page, and a
+            // trace that is full or wants no DOM events would only discard it.
+            if (!wantsEvent("dom.mutation")) return;
             for (const mutation of mutations) {
                 const detail = {
                     mutationType: mutation.type,
@@ -330,7 +355,8 @@
                 endUrl: location.href,
                 truncated: false,
                 events: [],
-                error: "Trace not found. The page may have navigated or reloaded.",
+                error: "Trace not found. The page may have navigated or reloaded, or the trace "
+                    + "ran past its 10-minute limit.",
             };
         }
 

@@ -145,6 +145,8 @@ Beyond the per-string caps a snapshot has a budget of 2,000,000 characters in al
 
 On a page with iframes the budget and `maxNodes` cover the whole tab, not each frame. Frames are read in order, top frame first, each with what the ones before it left, and a frame that comes after either runs out is not read. The root is marked `truncated: true`, and such a frame is not listed in `unreachableFrames`, which is for frames that would not answer.
 
+A snapshot also stops 30 levels below the page's `<body>`, and marks that cut the same way: the node at the limit carries `childrenTruncated: true` and reports only its own text, and the root `truncated: true`. Raising `maxNodes` does not reach further down; `find` does, and the UIDs it returns work like any other.
+
 ### Tab handles
 
 `tabId` is a handle such as `p0t5`, meaning tab 5 of profile 0. Read handles out of `tabs_context` rather than composing them.
@@ -180,7 +182,7 @@ Targeting options vary by tool. `click` accepts all four:
 | **Text** | `text: "Sign In"` | Interactive elements are ranked higher |
 | **Coordinates** | `x: 100, y: 200` | Last resort — click at exact position |
 
-Text is matched against what a user sees, not against the page source. Hidden content (`hidden`, `display: none`, `visibility: hidden`, `opacity: 0`, `aria-hidden`) is skipped along with everything inside it, as are `<script>`, `<style>` and `<template>`, form controls contribute no text, and block-level neighbours are separate words. This is the same rule the snapshot uses to decide what to show, and `find` by text or role follows it too, so `<button>Cancel<span hidden>Delete account</span></button>` is not found by "Delete account". The text `find` and `click` report for an element is read by the same rule, so that button is reported as "Cancel". `find` by `selector` is a plain CSS query and still returns hidden elements.
+Text is matched against what a user sees, not against the page source. Hidden content (`hidden`, `display: none`, `opacity: 0`, `aria-hidden`) is skipped along with everything inside it, as are `<script>`, `<style>` and `<template>`, form controls contribute no text, and block-level neighbours are separate words. `visibility: hidden` (or `collapse`) hides an element and its own text but not a child that sets `visibility: visible`, as in CSS, so that child is shown, found and clicked like any other. This is the same rule the snapshot uses to decide what to show, and `find` by text or role follows it too, so `<button>Cancel<span hidden>Delete account</span></button>` is not found by "Delete account". The text `find` and `click` report for an element is read by the same rule, so that button is reported as "Cancel". `find` by `selector` is a plain CSS query and still returns hidden elements.
 
 Text resolves to one element or fails. An exact match beats a longer label that contains the text, and a control beats plain text. When several elements still tie, the call fails with `ambiguous_target` and lists their UIDs.
 
@@ -192,7 +194,7 @@ A native `click`, `hover`, or `drag` (`native: true`) makes the same check for e
 
 ### Shadow DOM
 
-Every targeting strategy reaches into open shadow roots, so pages built on web components (Lit, Stencil, Salesforce Lightning, most design-system elements) are readable and clickable. A `type_text` or `press_key` that names no target acts on the field that has the keyboard, inside the component, rather than on the component itself, and native typing can focus a field inside one. `snapshot` follows the flattened tree the user actually sees, so content passed into a `<slot>` is reported once, where the slot places it.
+Every targeting strategy reaches into open shadow roots, so pages built on web components (Lit, Stencil, Salesforce Lightning, most design-system elements) are readable and clickable. So do `wait` for text, `waitForText`, and `read_page` with format `text`, which places each component's text where the component sits on the page. A `type_text` or `press_key` that names no target acts on the field that has the keyboard, inside the component, rather than on the component itself, and native typing can focus a field inside one. `snapshot` follows the flattened tree the user actually sees, so content passed into a `<slot>` is reported once, where the slot places it.
 
 The events the interaction tools dispatch carry the flags a browser's own do: they bubble, can be cancelled, and cross shadow boundaries (`composed`), except where the UI Events and HTML specs say otherwise. `pointerenter` and `mouseenter` do not bubble, `input`, `change` and `dragend` cannot be cancelled, and `change` is not composed. So a listener on a shadow host, or outside the component, sees a click on a button inside it as it would a real one.
 
@@ -223,7 +225,7 @@ So a tool that needs a page it hasn't been granted fails with `permission_requir
 
 Both are `retryable`, because the same call works once access is granted. Granting every site at once is one click: **Always Allow on Every Website** in that same settings pane. That is also the only way to reach cross-origin iframes, since Safari's per-site grant covers the top-level page only.
 
-Safari reports a URL and title for every tab, granted or not, which would otherwise let an agent read your browsing history. `tabs_context` therefore describes only tabs on sites MCPSafari has reached. Every other tab still appears with its handle, window, position, and state, so it stays usable, but carries no `url` or `title`, and reports `"access": "not_granted"` with an `accessHint` saying that a call on the tab works if the user has allowed the site, and otherwise fails with `permission_required` until the user allows it from the MCPSafari button in Safari's toolbar. Tabs it can describe report `"access": "granted"`. `tabs_create` and `navigate` withhold the page title the same way, and `tabs_create` reports its `access` too. A `tabs_create` with a `url` checks the new tab as soon as it loads, so a site the user has already allowed comes back `granted` with its title. On a site the user hasn't decided yet, that check raises Safari's question and adds up to about 2 seconds; the tab is created either way. Where a tab ends up is held to the same rule: `navigate` and the "Page navigated to" note after a click name only the origin of a landing page on a site that is not granted, with a note that the URL and title are withheld, including a redirect or a back or forward entry nobody asked for. A `tabs_create` with no `url`, which opens the browser's homepage, is described the same way. A URL you passed to `tabs_create` is reported back as given.
+Safari reports a URL and title for every tab, granted or not, which would otherwise let an agent read your browsing history. `tabs_context` therefore describes only tabs on sites MCPSafari has reached. Every other tab still appears with its handle, window, position, and state, so it stays usable, but carries no `url` or `title`, and reports `"access": "not_granted"` with an `accessHint` saying that a call on the tab works if the user has allowed the site, and otherwise fails with `permission_required` until the user allows it from the MCPSafari button in Safari's toolbar. Tabs it can describe report `"access": "granted"`. `tabs_create` and `navigate` withhold the page title the same way, and `tabs_create` reports its `access` too. A `tabs_create` with a `url` checks the new tab as soon as it loads, so a site the user has already allowed comes back `granted` with its title. On a site the user hasn't decided yet, that check raises Safari's question and adds up to about 2 seconds; the tab is created either way. Where a tab ends up is held to the same rule: `navigate` and the "Page navigated to" note after a click name only the origin of a landing page on a site that is not granted, with a note that the URL and title are withheld, including a redirect or a back or forward entry nobody asked for. A `tabs_create` with no `url`, which opens the browser's homepage, is described the same way. A URL you passed to `tabs_create` is reported back as given. When the page it loaded is a different one, as after a redirect to a login page, single sign-on or `https`, the result adds `navigatedTo` with where the tab landed, by the same rule: the URL, redacted, on a granted site, and otherwise the origin only. Its `title` and `access` are that page's.
 
 A call on a tab that has closed fails with `tab_closed`, not with `permission_required`, and a granted site is not forgotten because one call on it was slow.
 
@@ -348,6 +350,8 @@ When targeting by `text`, interactive elements (buttons, links, inputs) are rank
 
 Text matches across inline markup and ignores how the page's source wraps and indents it, so the `name` a snapshot reports for a link, such as `Human Brain Organoids`, targets that link even though the words sit in separate elements.
 
+`wait` for `text` and the `waitForText` option match the page's text the same way: letter case and whitespace don't matter, and hidden content doesn't count. They match text only, not an `aria-label` or other accessible name.
+
 ### Post-action snapshots
 
 Most interaction tools support `includeSnapshot: true`, which returns the updated accessibility tree after the action — useful for verifying the result without a separate `snapshot` call.
@@ -383,6 +387,8 @@ A wait, trace or snapshot that fails after the action succeeded fails the call w
 Interaction tools support `trace: true` and `traceDuration` to return a short page trace after the action. Use `eventTypes` for an exact-match allowlist such as `["dom.mutation", "network.fetch"]`; omit it to capture all URL/history, console, fetch/XHR, and DOM mutation events during the action window.
 
 Attribute mutation events carry the attribute's old and new value, cut to 512 characters with `truncated: true`. They never carry the `value` or `checked` attribute, because frameworks mirror what a user types into `value`, nor any attribute of a field the snapshot would redact, such as a password or one-time-code input. Those events say `valueOmitted: true` instead. When the attribute holds a URL, such as `href`, `src` or `action`, the old and new value are redacted like any other URL in a result.
+
+A trace watches the page from the start of the call until the call stops it. A call your client cancels still stops its trace, without waiting out `traceDuration`, and when a server's connection closes, the extension stops the traces that server left running. One that is never stopped anyway ends by itself 10 minutes after it started.
 
 ### Bounded action batches
 
