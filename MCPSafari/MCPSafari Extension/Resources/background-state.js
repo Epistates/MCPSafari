@@ -39,6 +39,19 @@ const manualPorts = new Set();
  * @type {Map<number, {tabId: number, run: string|null}>}
  */
 const pinnedTabs = new Map();
+/**
+ * The tabs an agent opened, which are the only ones `close_tab` closes.
+ *
+ * Every other tab is the user's, or may be, and closing one throws away
+ * whatever they typed there and haven't saved. Nothing else records who opened
+ * a tab, so this is the record: each tab `tabs_create` made, whichever server
+ * asked, and each tab a page in one of those opened. It is not kept per
+ * server: the user is the one it protects, and a tab any agent opened holds
+ * nothing of theirs.
+ *
+ * @type {Set<number>}
+ */
+const agentTabs = new Set();
 // Safari runs a separate instance of this extension per profile, each with its own
 // background page reading the same tokens. Without an identity in the handshake every
 // instance looks like the same client, and the server evicts whichever one connected

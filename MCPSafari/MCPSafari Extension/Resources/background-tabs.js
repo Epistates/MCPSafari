@@ -341,6 +341,9 @@ async function handleTabsCreate(params, serverPort) {
         if (windowId !== undefined) opts.windowId = windowId;
         created = await browser.tabs.create(opts);
     }
+    // Recorded before the load, so a tab whose load fails, or a call that
+    // fails after this, still leaves the agent able to close what it opened.
+    recordAgentTab(created.id);
     // A URL is waited for the way `navigate`'s goto waits for one. Safari creates
     // the tab before it gives the tab its URL and refuses access to a tab with
     // none, so a call made straight after this answered was told MCPSafari is not
@@ -371,8 +374,29 @@ async function handleTabsCreate(params, serverPort) {
     };
 }
 
+// A tab no agent opened is left open (see `agentTabs`), and the user is the one
+// to ask, since only they know whether anything in it matters.
+function tabNotOwnedError() {
+    const error = new Error(
+        "This tab wasn't opened by an agent, so it was left open: it may be one of the user's, "
+        + "holding something they haven't saved. close_tab closes only tabs opened with tabs_create, "
+        + "and tabs opened from those. Ask the user to close this one if it should go."
+    );
+    error.code = "tab_not_owned";
+    error.retryable = false;
+    error.recoveryAction = "ask_user";
+    return error;
+}
+
 async function handleTabsClose(params, serverPort) {
+    if (!agentTabs.has(params.tabId)) {
+        // An agent's tab the user has closed is no longer in the record either,
+        // and calling it theirs would be wrong as well as no help.
+        if (await tabIsGone(params.tabId)) throw tabClosedError(params.tabId, false);
+        throw tabNotOwnedError();
+    }
     await browser.tabs.remove(params.tabId);
+    forgetAgentTab(params.tabId);
     // Clear this server's pin if it was the tab closed. Another server's pin on
     // the same tab is left to say so itself the next time it is used.
     if (pinnedTabs.get(serverPort)?.tabId === params.tabId) {
@@ -487,8 +511,12 @@ const SCREENSHOT_TOP_FRAME_ONLY =
     "Screenshot crops the top-level viewport, and this element is inside an iframe, " +
     "so its position does not map onto the captured image. Capture without uid or selector.";
 
+// Every uid the call names counts, a drag's `toUid` as well. Native input asks
+// the top frame alone, so a drag that named an iframe only by its far end went
+// there and failed as `stale_uid`, a uid the top frame never minted. Ends in two
+// frames get the refusal a synthetic drag between them does.
 function requireTopFrameTarget(params, reason = NATIVE_INPUT_TOP_FRAME_ONLY) {
-    const frame = frameOfUid(params.uid) ?? frameOfUid(params.fromUid);
+    const frame = frameOfTarget(params);
     if (frame) {
         const error = new Error(reason);
         error.code = "invalid_input";
@@ -578,6 +606,20 @@ async function handleNativePointer(params) {
 // numbers again on restore.
 function persistPinnedTabs() {
     writeStorage("session", { pinnedTabs: Object.fromEntries(pinnedTabs) });
+}
+
+function recordAgentTab(tabId) {
+    if (!Number.isInteger(tabId) || agentTabs.has(tabId)) return;
+    agentTabs.add(tabId);
+    persistAgentTabs();
+}
+
+function forgetAgentTab(tabId) {
+    if (agentTabs.delete(tabId)) persistAgentTabs();
+}
+
+function persistAgentTabs() {
+    writeStorage("session", { agentTabs: [...agentTabs] });
 }
 
 // True only while a read that outran its deadline is still in flight. Writing
@@ -671,6 +713,28 @@ async function restoreSessionState() {
                 }
             }
             if (dropped) persistPinnedTabs();
+        }
+    } catch (_) { /* ignore */ }
+
+    // Restore the tabs agents opened, session-only like the pins: a tab's id
+    // lasts one browser session, and after a restart a kept one could name one
+    // of the user's tabs. One that closed while this page was suspended is
+    // dropped. A listing that doesn't answer in time drops nothing, as a pin's
+    // lookup doesn't.
+    try {
+        if (browser.storage && browser.storage.session) {
+            const data = await browser.storage.session.get("agentTabs");
+            const stored = Array.isArray(data.agentTabs) ? data.agentTabs : [];
+            let open = null;
+            if (stored.length > 0) {
+                try {
+                    const tabs = await withDeadline(browser.tabs.query({}), PERMISSION_PROBE_TIMEOUT_MS);
+                    open = new Set(tabs.map((tab) => tab.id));
+                } catch (_) { /* kept as stored */ }
+            }
+            const kept = stored.filter((tabId) => Number.isInteger(tabId) && (open === null || open.has(tabId)));
+            for (const tabId of kept) agentTabs.add(tabId);
+            if (kept.length < stored.length) persistAgentTabs();
         }
     } catch (_) { /* ignore */ }
 

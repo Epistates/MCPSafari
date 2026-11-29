@@ -18,7 +18,7 @@ This reference describes `main`, which may include tools and options not yet in 
 |-|-|
 | `tabs_context` | List open tabs across every connected Safari profile, with handles, state, and for sites MCPSafari has reached, URLs and titles (see [Website access](#website-access)) |
 | `tabs_create` | Open a new tab, optionally with a URL, in the window of `tabId`, else of the tab pinned with `select_tab`, else in the window in front. With a URL it answers once the page has loaded, as `navigate` does. With `newWindow: true` the tab opens in a new window of its own, offset from the window in front |
-| `close_tab` | Close a tab by handle |
+| `close_tab` | Close a tab an agent opened, with `tabs_create` or from a page in such a tab; any other tab is left open and refused with `tab_not_owned` (see [Tab handles](#tab-handles)) |
 | `select_tab` | Pin a tab, and its Safari profile, as the default context for future calls. With `bringToFront`, the default, it also shows the tab in its window and focuses that window within Safari; it doesn't bring Safari in front of another app |
 
 ### Navigation
@@ -133,7 +133,7 @@ The `cookies` API reaches only sites the extension has host access to, and askin
 
 Each node has a `uid`, `tag`, and `role`, and may carry `name`, `text`, `value`, `href`, states, and `children`.
 
-`text` is the element's own text: the whole text of a leaf, and for an element with element children only its direct text nodes, since the children report their own. `<p>Hello <b>world</b></p>` is `text: "Hello"` with a child `b` holding `"world"`. Text is not rebuilt from the children because that would repeat every word at each level of the tree.
+`text` is the element's own text: the text nodes directly inside it, which for a leaf is all of its text, since the children report their own. `<p>Hello <b>world</b></p>` is `text: "Hello"` with a child `b` holding `"world"`. A child that doesn't show takes its text with it, so `<button>Cancel<span hidden>Delete account</span></button>` is `text: "Cancel"`. Text is not rebuilt from the children because that would repeat every word at each level of the tree.
 
 `name` is what the page calls the element. It comes from `aria-label`, `aria-labelledby`, a `<label>`, `alt`, `title` or `placeholder`. A source that is only whitespace is skipped for the next, whitespace in a name is collapsed to single spaces, a control with several labels takes all of them in order, and `aria-labelledby` looks its ids up in the control's own shadow root before the document. Roles named by their content (link, button, heading, tab, menu item, option, tree item, switch, checkbox, radio, tooltip) take the element's whole text in reading order, whitespace collapsed, ahead of `title`, which is a tooltip and only names such an element when its content is empty. So `<a>Human <b>Brain</b> Organoids</a>` has `name: "Human Brain Organoids"` while its `text` is `"Human  Organoids"` and its `b` child keeps its own uid to click.
 
@@ -156,6 +156,8 @@ Safari runs a separate, complete instance of the extension in every profile, and
 A call that names no tab acts on the selected tab, and its follow-ups stay on that same tab: the extension reports which tab it resolved, and the post-action wait, the `includeSnapshot` snapshot and the end of a trace are sent to it, so switching tabs while a call runs does not split it across two pages. A `run_steps` batch that names no tab does the same, taking the first step's tab for every later step and for its final snapshot and trace. (An older extension reports no tab, and then each request picks the selected tab itself.)
 
 The tab `select_tab` pins belongs to the MCP client that pinned it. When two clients run two servers at once, each has its own pin, and one client's `select_tab` does not change where the other's calls with no `tabId` land. A pin also ends with the server that made it: a server started later on the same port begins with none, rather than inheriting the last one's tab.
+
+`close_tab` closes only a tab an agent opened: one that `tabs_create` made, in a new window or not and for any server, or a tab that a page in one of those opened, such as a sign-in popup or a link with `target="_blank"`. Any other tab may be the user's and hold something they typed and haven't saved, so it is left open and the call fails with `tab_not_owned` and `ask_user`, which is not retryable: ask the user to close it. `select_tab` and `navigate` don't make a tab an agent's. MCPSafari keeps this record until Safari quits or MCPSafari is updated or switched off, so tabs opened before this version, or before Safari last restarted, count as the user's. A `close_tab` on a tab that has already closed fails with `tab_closed`.
 
 Naming a profile that is not connected fails with `profile_not_connected` rather than falling back to another one, because answering from a different browser window is worse than refusing.
 
@@ -212,7 +214,7 @@ If Safari cannot list the page's frames at all, the snapshot still reads the top
 
 `find` says the same thing when it could not search every frame. Its structured result always carries the list as `matches`. A search that left frames out adds `unreachableFrames` beside it, in the entries above, so a short list is not mistaken for a complete one.
 
-Three limits are worth knowing. Native input (`native: true`) reaches the top frame only, because a subframe measures elements in its own viewport and cannot read a cross-origin parent's offset; it fails with `invalid_input` rather than clicking the wrong point. `screenshot` refuses a `uid` or `selector` inside an iframe for the same reason. `read_console` and `read_network` report the top frame only.
+Three limits are worth knowing. Native input (`native: true`) reaches the top frame only, because a subframe measures elements in its own viewport and cannot read a cross-origin parent's offset; it fails with `invalid_input` rather than clicking the wrong point, and a native `drag` does so whichever of its ends is in an iframe. `screenshot` refuses a `uid` or `selector` inside an iframe for the same reason. `read_console` and `read_network` report the top frame only.
 
 ### Website access
 
@@ -245,7 +247,7 @@ A site counts as reached once a call has run on a page there. MCPSafari does not
 
 Granted status is remembered across Safari restarts once a tool call has succeeded on that site, for up to 500 sites. A site revoked in Safari Settings keeps showing its URL and title in `tabs_context` until the next call to it is refused, which also forgets it.
 
-Every tool that reads or acts on a page is gated this way, including `navigate` with `back` or `forward` (which runs a script in the page) and `resize_window`. A few operations are browser chrome and need no access to any page, so they work on an ungranted tab: `tabs_context`, `tabs_create`, `close_tab`, `select_tab`, and `navigate` with `goto` or `reload`. (`tabs_create` with a `url` still asks about the new tab's site, as above, and succeeds whatever the answer.) That is deliberate. Going to a new URL is how a caller gets off a page it cannot use, and selecting a tab only records which tab later calls mean.
+Every tool that reads or acts on a page is gated this way, including `navigate` with `back` or `forward` (which runs a script in the page) and `resize_window`. A few operations are browser chrome and need no access to any page, so they work on an ungranted tab: `tabs_context`, `tabs_create`, `close_tab` on a tab an agent opened, `select_tab`, and `navigate` with `goto` or `reload`. (`tabs_create` with a `url` still asks about the new tab's site, as above, and succeeds whatever the answer.) That is deliberate. Going to a new URL is how a caller gets off a page it cannot use, and selecting a tab only records which tab later calls mean.
 
 `select_tab` on a tab whose site is not granted succeeds. It pins the tab and brings it forward, and its result reports `"access": "not_granted"` with the same `accessHint` instead of a URL and title. The first call that reads the page then works if the user has allowed the site, and otherwise fails with `permission_required`, naming the site to grant when Safari lets MCPSafari see it.
 
@@ -280,7 +282,7 @@ Every tool failure carries a stable `code`, a human-readable `message`, a `retry
 |-|-|
 | `fix_input` | The arguments were wrong. Correct them and call again. |
 | `retry` | Transient. The same call may work. |
-| `ask_user` | Needs a person: grant website access, allow Safari to come to the front, or bring a hidden window into view. |
+| `ask_user` | Needs a person: grant website access, allow Safari to come to the front, bring a hidden window into view, or close a tab no agent opened. |
 | `call_status` | Check `status` for the bridge, the connected profiles, and token health. |
 | `call_tabs_context` | The tab is gone. List the open tabs and choose another. |
 | `call_select_tab` | Safari has not loaded the tab, or isn't showing it. `select_tab` on it brings it to the front and loads it; then call again. |

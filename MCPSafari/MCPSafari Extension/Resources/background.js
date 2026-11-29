@@ -91,7 +91,17 @@ browser.tabs.onRemoved.addListener((tabId) => {
     tabAccessProbes.delete(tabId);
     clearAwaitingAccess(tabId);
     pageVisibilityReports.delete(tabId);
+    forgetAgentTab(tabId);
 });
+
+// A tab a page in an agent's tab opens, by a `target="_blank"` link or
+// `window.open`, such as a sign-in popup, came from the agent's work and holds
+// nothing of the user's, so the agent may close it as well (see `agentTabs`).
+if (browser.tabs.onCreated) {
+    browser.tabs.onCreated.addListener((tab) => {
+        if (tab && agentTabs.has(tab.openerTabId)) recordAgentTab(tab.id);
+    });
+}
 
 // Safari grants access per origin, so a pass stops meaning anything the moment
 // the tab goes somewhere else. Keyed by tab alone, a `navigate` followed
