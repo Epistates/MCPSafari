@@ -3,6 +3,11 @@ import MCP
 
 // MARK: - Result Formatting
 
+/// Thrown as it is by a step whose failure is already a tool failure, such as
+/// the extension's answer to a request that came before the action, so the call
+/// fails with that code and recovery rather than as bad input.
+extension ToolFailure: Error {}
+
 /// How a tool call turns into a `CallTool.Result`, on both the success and
 /// the failure path.
 ///
@@ -117,6 +122,9 @@ extension SafariMCPServer {
     }
 
     func toolFailure(for error: any Error) -> ToolFailure {
+        if let failure = error as? ToolFailure {
+            return failure
+        }
         if let bridgeError = error as? WebSocketBridge.BridgeError {
             return bridgeError.toolFailure
         }
@@ -161,6 +169,34 @@ extension SafariMCPServer {
             content: content ?? [Self.textContent(failure.message)],
             structuredContent: .object(structuredContent),
             isError: true
+        )
+    }
+
+    /// A failure of the wait, the end of the trace or the snapshot that follow an
+    /// action that succeeded. The action happened, so the call is not retryable,
+    /// and `retry`, which says the same call may work, becomes `inspect_error`.
+    /// Any other recovery still names what the failure itself needs.
+    static func failureAfterAction(_ failure: ToolFailure) -> ToolFailure {
+        ToolFailure(
+            code: failure.code,
+            message: failure.message,
+            retryable: false,
+            recoveryAction: failure.recoveryAction == "retry" ? "inspect_error" : failure.recoveryAction
+        )
+    }
+
+    /// How a batch fails once `completedSteps` steps have run. Their actions
+    /// happened, and running the batch again would repeat them, so it is not
+    /// retryable and sends the caller to the step results, where the step that
+    /// failed keeps its own code and recovery. A batch that ran nothing fails as
+    /// its first step did.
+    static func batchFailure(_ failure: ToolFailure, completedSteps: Int) -> ToolFailure {
+        guard completedSteps > 0 else { return failure }
+        return ToolFailure(
+            code: failure.code,
+            message: failure.message,
+            retryable: false,
+            recoveryAction: "inspect_batch_result"
         )
     }
 

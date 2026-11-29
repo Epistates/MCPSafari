@@ -1,4 +1,5 @@
 import Foundation
+import Logging
 import MCP
 import Testing
 
@@ -96,4 +97,17 @@ struct StructuredOutputTests {
         #expect(SafariMCPServer.structuredPayload(AnyCodable(#""hello""#), decoding: .json) == .string("hello"))
     }
 
+    /// A call the client cancelled has no result at all. The SDK sends no
+    /// response only when the handler throws `CancellationError`, and a failure
+    /// result in its place answered a request the client had given up on, as an
+    /// `internal_error`. The server is never started: a `wait` for seconds needs
+    /// no bridge.
+    @Test func aCancelledCallThrowsRatherThanAnswering() async throws {
+        let server = try SafariMCPServer(logger: Logger(label: "tests") { _ in SwiftLogNoOpLogHandler() })
+        let call = Task {
+            try await server.handleToolCall(CallTool.Parameters(name: "wait", arguments: ["seconds": .int(60)]))
+        }
+        call.cancel()
+        await #expect(throws: CancellationError.self) { try await call.value }
+    }
 }

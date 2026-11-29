@@ -120,6 +120,10 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
         clientInfo: { name: "result-contract-test", version: "1.0" },
     });
     assert.equal(initialize.serverInfo.name, "mcp-safari");
+    // The server sends no MCP log messages, so it does not offer them: a client
+    // that took the capability at its word would send logging/setLevel and be
+    // told the method does not exist.
+    assert.deepEqual(Object.keys(initialize.capabilities), ["tools"]);
     send({ method: "notifications/initialized" });
     // The server answers `initialize` without waiting for its bridge to bind, so the
     // listener may still be coming up on the first look.
@@ -140,7 +144,12 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
 
     let pageText = "Example Domain";
     let jsText = "42";
+    // `failAction` is refused with `failWith`, by default a site that isn't granted.
     let failAction;
+    const refusal = { error: "Fixture refusal", errorCode: "permission_required", retryable: true, recoveryAction: "ask_user" };
+    let failWith = refusal;
+    // `malformedAction` is answered with a reply the server cannot read.
+    let malformedAction;
     // The shape the extension sends: tabs_query entries carry the browser's tab
     // fields plus `access`, and url and title only for a granted site. An
     // ungranted tab also carries `accessHint`.
@@ -155,6 +164,7 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
     });
     let queryTabs = [tab];
     const snapshot = { uid: "f0e1", tag: "body", children: [] };
+    let traceId = "trace-1";
     const trace = { events: [{ type: "click", timestamp: 1 }] };
     // The content script's half of sending a file: staged against the target,
     // added to a chunk at a time, and handed over by the action. Kept so a test
@@ -198,7 +208,7 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
             case "find": return [{ uid: "f0e1", tag: "body" }];
             case "read_console": return [{ level: "log", message: "hello" }];
             case "read_network": return [{ url: "https://example.com/", status: 200 }];
-            case "start_trace": return "trace-1";
+            case "start_trace": return traceId;
             case "stop_trace": return trace;
             case "javascript_tool": return jsText;
             case "screenshot": return { image: png, viewport: { width: 1, height: 1 }, devicePixelRatio: 1, visible: true, hasFocus: true };
@@ -272,7 +282,8 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
         // Reported on success and failure alike, null where no tab is involved.
         const resolvedTabId = untargeted.has(action) ? null : (params.tabId ?? selectedTab);
         if (action === moveSelectionAfter) selectedTab = 9;
-        if (action === failAction) return { success: false, error: "Fixture refusal", errorCode: "permission_required", retryable: true, recoveryAction: "ask_user", resolvedTabId };
+        if (action === failAction) return { success: false, ...failWith, resolvedTabId };
+        if (action === malformedAction) return { success: "not-a-bool" };
         const data = responseData(action, params);
         return {
             success: true,
@@ -626,19 +637,110 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
 
     // A step after a successful action can fail on its own. The failure keeps what
     // the action returned, so the caller who is told the wait timed out can still
-    // read what the click did.
+    // read what the click did. It is never retryable, whatever the wait said: the
+    // click happened, and the same call would click again.
     failAction = "wait";
     const waitFailed = await tool("click", { selector: "body", waitForSelector: "#never" }, false);
     assert.equal(waitFailed.structuredContent.code, "permission_required");
     assert.equal(waitFailed.structuredContent.result, "Completed click");
+    assert.equal(waitFailed.structuredContent.retryable, false);
+    assert.equal(waitFailed.structuredContent.recoveryAction, "ask_user");
+    failWith = { error: "Timeout waiting for text \"Thanks\"", errorCode: "wait_timeout", retryable: true, recoveryAction: "retry" };
+    const waitTimedOut = await tool("click", { selector: "body", waitForText: "Thanks" }, false);
+    failWith = refusal;
+    assert.equal(waitTimedOut.structuredContent.code, "wait_timeout");
+    assert.equal(waitTimedOut.structuredContent.result, "Completed click");
+    assert.equal(waitTimedOut.structuredContent.retryable, false);
+    assert.equal(waitTimedOut.structuredContent.recoveryAction, "inspect_error");
     failAction = "snapshot";
     const snapshotFailed = await tool("click", { selector: "body", includeSnapshot: true, waitForSelector: "body" }, false);
     assert.equal(snapshotFailed.structuredContent.result, "Completed click");
     assert.deepEqual(snapshotFailed.structuredContent.wait, { matched: true });
+    assert.equal(snapshotFailed.structuredContent.retryable, false);
+    failAction = "stop_trace";
+    const traceFailed = await tool("click", { selector: "body", trace: true, traceDuration: 0 }, false);
+    assert.equal(traceFailed.structuredContent.result, "Completed click");
+    assert.equal(traceFailed.structuredContent.retryable, false);
     failAction = "click";
     const failed = await tool("click", { selector: "body" }, false);
     assert.equal(failed.structuredContent.code, "permission_required");
+    assert.equal(failed.structuredContent.retryable, true);
     assert.equal(failed.structuredContent.recoveryAction, "ask_user");
+
+    // A batch whose first step fails has done nothing, and fails as that step did.
+    const clickStep = { tool: "click", arguments: { selector: "body" } };
+    const firstStepFailed = await tool("run_steps", { steps: [clickStep, clickStep] }, false);
+    assert.equal(firstStepFailed.structuredContent.completedSteps, 0);
+    assert.equal(firstStepFailed.structuredContent.retryable, true);
+    assert.equal(firstStepFailed.structuredContent.recoveryAction, "ask_user");
+    // Once a step has run, so has its action, and running the batch again would
+    // repeat it: the batch says to read its results instead. The step that failed
+    // keeps its own code and recovery in its entry, for a new batch from there.
+    failAction = "wait";
+    const laterStepFailed = await tool("run_steps", { steps: [clickStep, { tool: "wait", arguments: { text: "Thanks" } }] }, false);
+    assert.equal(laterStepFailed.structuredContent.code, "permission_required");
+    assert.equal(laterStepFailed.structuredContent.retryable, false);
+    assert.equal(laterStepFailed.structuredContent.recoveryAction, "inspect_batch_result");
+    assert.equal(laterStepFailed.structuredContent.completedSteps, 1);
+    assert.equal(laterStepFailed.structuredContent.failedStep, 1);
+    const ownFailure = laterStepFailed.structuredContent.results[1].result.structuredContent;
+    assert.deepEqual([ownFailure.code, ownFailure.retryable, ownFailure.recoveryAction], ["permission_required", true, "ask_user"]);
+    // The same goes for the trace and snapshot taken after every step has run.
+    for (const [action, options] of [["stop_trace", { trace: true, traceDuration: 0 }], ["snapshot", { includeSnapshot: true }]]) {
+        failAction = action;
+        const afterSteps = await tool("run_steps", { steps: [clickStep, clickStep], ...options }, false);
+        assert.equal(afterSteps.structuredContent.code, "permission_required", action);
+        assert.equal(afterSteps.structuredContent.retryable, false, action);
+        assert.equal(afterSteps.structuredContent.recoveryAction, "inspect_batch_result", action);
+        assert.equal(afterSteps.structuredContent.completedSteps, 2, action);
+        assert.equal(afterSteps.structuredContent.failedStep, null, action);
+    }
+    // A trace that cannot start fails the call for the reason it gave, before the
+    // action, so a site that isn't granted asks for the user here too. It used to
+    // say the arguments were wrong.
+    failAction = "start_trace";
+    for (const [name, args] of [
+        ["click", { selector: "body", trace: true, traceDuration: 0 }],
+        ["run_steps", { steps: [clickStep], trace: true, traceDuration: 0 }],
+    ]) {
+        start = requests.length;
+        const untraced = await tool(name, args, false);
+        assert.equal(untraced.structuredContent.code, "permission_required", name);
+        assert.equal(untraced.structuredContent.retryable, true, name);
+        assert.equal(untraced.structuredContent.recoveryAction, "ask_user", name);
+        assert.deepEqual(sentSince(start), ["start_trace:-"], name);
+    }
+    failAction = undefined;
+    // A trace started without an id is the extension's fault, and cannot be stopped.
+    traceId = "";
+    start = requests.length;
+    const noTraceId = await tool("click", { selector: "body", trace: true, traceDuration: 0 }, false);
+    traceId = "trace-1";
+    assert.equal(noTraceId.structuredContent.code, "extension_error");
+    assert.equal(noTraceId.structuredContent.recoveryAction, "inspect_error");
+    assert.deepEqual(sentSince(start), ["start_trace:-"]);
+    // A trace is stopped once, however the call ends. A stop whose reply cannot
+    // be read is noted beside the call's own failure rather than put in its
+    // place, and it is not sent a second time.
+    malformedAction = "stop_trace";
+    for (const [action, options] of [["click", {}], ["wait", { waitForText: "Done" }]]) {
+        failAction = action;
+        start = requests.length;
+        const stopUnread = await tool("click", { selector: "body", trace: true, traceDuration: 0, ...options }, false);
+        assert.equal(stopUnread.structuredContent.code, "permission_required", action);
+        assert.match(stopUnread.content.at(-1).text, /^--- Page Trace ---\nFailed to stop trace/, action);
+        assert.equal(sentSince(start).filter((sent) => sent.startsWith("stop_trace")).length, 1, action);
+    }
+    failAction = undefined;
+    // After a click that worked, it fails the call, as a stop that answered with
+    // a failure does, and is not retryable either.
+    start = requests.length;
+    const clickedStopUnread = await tool("click", { selector: "body", trace: true, traceDuration: 0 }, false);
+    malformedAction = undefined;
+    assert.equal(clickedStopUnread.structuredContent.code, "malformed_response");
+    assert.equal(clickedStopUnread.structuredContent.result, "Completed click");
+    assert.equal(clickedStopUnread.structuredContent.retryable, false);
+    assert.deepEqual(sentSince(start), ["start_trace:-", "click:7", "stop_trace:7"]);
     await connect("work", () => ({ success: false, error: "Profile unavailable" }));
     const partial = await tool("tabs_context");
     assert.equal(partial.structuredContent.tabs.length, 1);
