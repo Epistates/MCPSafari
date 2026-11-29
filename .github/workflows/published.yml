@@ -138,11 +138,21 @@ jobs:
             echo "A pull request for $TAG is already open: $existing"
             exit 0
           fi
-          git switch -c "$branch"
-          git -c user.name="github-actions[bot]" \
-            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -am "mcp-safari $version"
-          git push origin "$branch"
+          # A rerun after the branch was pushed but before its pull request
+          # opened reuses the branch when it holds the same update.
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            git fetch --no-tags origin "$branch"
+            if ! git diff --quiet "origin/$branch" -- Casks/mcp-safari.rb Formula/mcp-safari-server.rb; then
+              echo "::error::The tap already has a branch $branch with a different update. Delete it and run this again."
+              exit 1
+            fi
+          else
+            git switch -c "$branch"
+            git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -am "mcp-safari $version"
+            git push origin "$branch"
+          fi
           gh pr create --repo Epistates/homebrew-tap --base main --head "$branch" \
             --title "mcp-safari $version" \
             --body "Updates the cask and formula to $TAG. Checksums come from the release's \`SHA256SUMS\`, and each file was checked against it and its build attestation: $RELEASE_URL"

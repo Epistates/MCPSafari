@@ -581,5 +581,5 @@ jobs:
             echo
             echo "$url"
             echo
-            echo "Test the files from this run (\`gh run download $GITHUB_RUN_ID -n final-release\`), then publish the draft. Publishing creates the tag at \`$GITHUB_SHA\`."
+            echo "Test the files from this run (\`gh run download $GITHUB_RUN_ID -n final-release\`), then publish the draft with \`gh release edit $RELEASE_VERSION --draft=false --repo $GITHUB_REPOSITORY\`. Publishing creates the tag at \`$GITHUB_SHA\`; GitHub's release editor can reset the target to a branch, so don't edit the draft there."
           } >> "$GITHUB_STEP_SUMMARY"
