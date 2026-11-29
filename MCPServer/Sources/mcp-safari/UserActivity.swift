@@ -81,12 +81,18 @@ enum UserActivity {
     }
 
     /// Refuses when the latest input is recent and isn't a server's own.
+    ///
+    /// The record is stamped by the wall clock, so a clock set back, by hand or
+    /// by a time sync, leaves it in the future. Read as is, it would pass every
+    /// input as the servers' own until the clock caught up with it, so it counts
+    /// as no record instead. The next native call that goes ahead stamps it
+    /// again on the new clock.
     static func ensureIdle(
         secondsSinceAnyInput: Double = secondsSinceAnyInput(),
         secondsSinceOwnInput: Double? = secondsSinceOwnInput()
     ) throws {
         guard secondsSinceAnyInput < quietSeconds else { return }
-        if let own = secondsSinceOwnInput, secondsSinceAnyInput + ownInputSlack >= own { return }
+        if let own = secondsSinceOwnInput, own >= 0, secondsSinceAnyInput + ownInputSlack >= own { return }
         throw SafariMCPServer.NativeInputError(failure: ToolFailure(
             code: "native_input_user_active",
             message: "Someone used the keyboard or mouse in the last \(Int(quietSeconds)) seconds, so nothing was sent. Native input takes over both and brings Safari to the front, and their keys would mix with these. Retry once they've stopped, or omit native to use synthetic input, which works alongside them.",

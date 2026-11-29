@@ -66,11 +66,12 @@ extension SafariMCPServer {
     )
 
     /// The tools that can move Safari's keyboard to another page: a new tab or
-    /// window takes it, `select_tab` brings its tab and window forward, and a
+    /// window takes it, `select_tab` brings its tab and window forward, closing
+    /// the tab showing in a window makes Safari show a neighbouring one, and a
     /// screenshot of a background tab shows that tab for the capture. Native
     /// typing goes wherever the keyboard is, so these wait while any server
     /// types; see `NativeInputLock`.
-    nonisolated static let focusMovingTools: Set<String> = ["tabs_create", "select_tab", "screenshot"]
+    nonisolated static let focusMovingTools: Set<String> = ["tabs_create", "select_tab", "close_tab", "screenshot"]
 
     nonisolated static let toolDefinitions: [Tool] = buildToolDefinitions()
 

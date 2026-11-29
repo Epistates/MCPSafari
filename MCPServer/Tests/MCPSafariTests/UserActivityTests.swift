@@ -44,6 +44,15 @@ struct UserActivityTests {
         #expect(refusal(any: 0.3, own: 0.8)?.code == "native_input_user_active")
     }
 
+    /// The record is stamped by the wall clock. Set back an hour, it reads as a
+    /// server posting an hour from now, which made every input look like the
+    /// server's own and let native input start while someone was typing.
+    @Test func aRecordFromTheFutureIsNoRecord() {
+        #expect(refusal(any: 0.2, own: -3600)?.code == "native_input_user_active")
+        #expect(refusal(any: 0.2, own: -0.01)?.code == "native_input_user_active")
+        #expect(refusal(any: 60, own: -3600) == nil)
+    }
+
     @Test func aKeyboardAndPointerLeftAloneLongEnoughAllowNativeInput() {
         #expect(refusal(any: UserActivity.quietSeconds, own: nil) == nil)
         #expect(refusal(any: 60, own: 2) == nil)
