@@ -120,6 +120,10 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
         clientInfo: { name: "result-contract-test", version: "1.0" },
     });
     assert.equal(initialize.serverInfo.name, "mcp-safari");
+    // The server sends no MCP log messages, so it does not offer them: a client
+    // that took the capability at its word would send logging/setLevel and be
+    // told the method does not exist.
+    assert.deepEqual(Object.keys(initialize.capabilities), ["tools"]);
     send({ method: "notifications/initialized" });
     // The server answers `initialize` without waiting for its bridge to bind, so the
     // listener may still be coming up on the first look.

@@ -53,8 +53,9 @@ actor SafariMCPServer {
                 tabs_context rather than composing them. If a call reports bridge_disconnected right after \
                 startup or a reconnect, call status or retry in a few seconds before assuming Safari is closed.
                 """,
+            // No `logging`: the server logs to stderr, sends no MCP log messages
+            // and has no `logging/setLevel` for a client to call.
             capabilities: Server.Capabilities(
-                logging: .init(),
                 tools: .init(listChanged: false)
             )
         )
