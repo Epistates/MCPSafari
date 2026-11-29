@@ -7,7 +7,7 @@
     const mcp = window.__mcpSafari;
     if (!mcp || mcp.loaded.has("target")) return;
     mcp.loaded.add("target");
-    const { clipText, deepQueryAll, deepQueryFirst, getAccessibleName, getElementByUid, getRole, getUid, renderedElements, toolError, truncateText } = mcp;
+    const { clipText, deepQueryAll, deepQueryFirst, getAccessibleName, getElementByUid, getRole, getUid, isSensitiveInput, renderedElements, toolError, truncateText } = mcp;
 
     // --- Element Finding ---------------------------------------------
 
@@ -64,14 +64,20 @@
         return results;
     }
 
+    // The text an element is described by, up to `max`. A textarea's text
+    // content is its default value, which for a sensitive one is what the
+    // snapshot's value redaction withholds, so such a field gives none here.
+    function elementText(element, max) {
+        if (!element.textContent || isSensitiveInput(element)) return "";
+        return clipText(element.textContent.trim(), max);
+    }
+
     function describeElement(element) {
         const uid = getUid(element);
         const tag = element.tagName ? element.tagName.toLowerCase() : "";
         const role = getRole(element);
         const name = getAccessibleName(element);
-        const text = element.textContent
-            ? clipText(element.textContent.trim(), 100)
-            : "";
+        const text = elementText(element, 100);
 
         const desc = { uid, tag };
         if (role) desc.role = role;
@@ -261,5 +267,5 @@
     // A caller-supplied point is not scrolled to: elementFromPoint already
     // proved it visible, and scrolling would move the element out from under it.
 
-    Object.assign(mcp, { aimPoint, assertReachable, elementAtPoint, findElements, resolveElement, scrollToTarget });
+    Object.assign(mcp, { aimPoint, assertReachable, elementAtPoint, elementText, findElements, resolveElement, scrollToTarget });
 })();

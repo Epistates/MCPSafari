@@ -7,7 +7,7 @@
     const mcp = window.__mcpSafari;
     if (!mcp || mcp.loaded.has("input")) return;
     mcp.loaded.add("input");
-    const { assertPageFocused, assertReachable, clipText, deepQueryFirst, elementAtPoint, eventInit, firesKeypress, keyboardEvent, mouseEvent, pointerEvent, resolveElement, scrollToTarget, toolError } = mcp;
+    const { assertPageFocused, assertReachable, deepQueryFirst, elementAtPoint, elementText, eventInit, firesKeypress, keyboardEvent, mouseEvent, pointerEvent, resolveElement, scrollToTarget, toolError } = mcp;
 
     // --- Click -------------------------------------------------------
 
@@ -41,7 +41,8 @@
         if (!params.force) assertReachable(el, point);
         simulateClick(el, params.doubleClick, point);
         const desc = el.tagName.toLowerCase();
-        return `Clicked <${desc}>${el.textContent ? ': "' + clipText(el.textContent.trim(), 50) + '"' : ""}`;
+        const text = elementText(el, 50);
+        return `Clicked <${desc}>${text ? ': "' + text + '"' : ""}`;
     }
 
     function simulateClick(element, doubleClick, point) {

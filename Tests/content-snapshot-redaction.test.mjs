@@ -187,6 +187,33 @@ test("a textarea marked sensitive is redacted and does not leak through its defa
     assert.equal(node.text, undefined);
 });
 
+// find and click describe the element they reached from the page, so they are
+// the other place a sensitive textarea's default text could come back.
+test("find and click withhold a sensitive textarea's text as the snapshot does", async () => {
+    const secret = () => field("textarea", { value: "recovery words", attributes: { name: "recovery_secret" } }, [
+        textNode("recovery words"),
+    ]);
+
+    for (const params of [{ selector: "textarea" }, { role: "textbox" }]) {
+        const { data } = await loadContent(el("body", {}, [secret()]))("find", params);
+        assert.equal(data.length, 1);
+        assert.equal(data[0].text, undefined, JSON.stringify(params));
+    }
+    const { data: clicked, error } = await loadContent(el("body", {}, [secret()]))("click", { selector: "textarea" });
+    assert.equal(error, null);
+    assert.equal(clicked, "Clicked <textarea>");
+});
+
+test("find and click still report an ordinary textarea's text", async () => {
+    const plain = () => field("textarea", { value: "Dear team", attributes: { name: "message" } }, [textNode("Dear team")]);
+
+    const { data } = await loadContent(el("body", {}, [plain()]))("find", { selector: "textarea" });
+    const { data: clicked } = await loadContent(el("body", {}, [plain()]))("click", { selector: "textarea" });
+
+    assert.equal(data[0].text, "Dear team");
+    assert.equal(clicked, 'Clicked <textarea>: "Dear team"');
+});
+
 // The text is already in the call's arguments. A second copy in the result is
 // one more place a secret can be kept, and goes back to the model even when
 // something between it and the server put the secret into the arguments.

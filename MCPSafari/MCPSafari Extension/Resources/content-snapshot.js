@@ -688,5 +688,5 @@
     }
 
 
-    Object.assign(mcp, { deepQueryAll, deepQueryFirst, getAccessibleName, getPageText, getRole, readPage, renderedElements, takeSnapshot, truncateText });
+    Object.assign(mcp, { deepQueryAll, deepQueryFirst, getAccessibleName, getPageText, getRole, isSensitiveInput, readPage, renderedElements, takeSnapshot, truncateText });
 })();
