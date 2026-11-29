@@ -127,36 +127,24 @@ A minimal macOS app (`AppDelegate.swift`, `ViewController.swift`) that registers
 ## Releasing
 
 CI drives a simulated extension, so it can't exercise Safari's own permission
-prompts, profiles or native input. Check those in Safari itself before tagging.
+prompts, profiles or native input. Check those in Safari itself, on the draft's files, before publishing.
 
-Tagged releases require matching versions in the CLI, extension manifest, Xcode
-project, and a nonempty versioned changelog entry. Before any secret is used, the
-release workflow checks that the tagged commit is an ancestor of `main` and runs
-the Swift, extension, contract and release-preparation tests and the dependency
-audit. It then builds both products unsigned, and only after that imports the
-signing certificate. It publishes the changelog entry, checks the complete
-artifact set, verifies signatures, notarizes the app and standalone CLI binaries,
-re-verifies the app extracted from each shipped archive (signature, stapled
-ticket, Gatekeeper, team, hardened runtime, architecture and entitlements), and
-creates relative-path checksums. Manual workflow dispatch builds artifacts for
-inspection and does not publish a release.
-Actual Developer ID signing and Apple service acceptance must still be verified
-in the release environment; local script tests cannot establish either.
+A release is built once and published as built:
 
-To validate distribution before a tag, dispatch the Release workflow
-with `validate_distribution: true` and the version recorded in the source and
-changelog. This requires valid Developer ID credentials, notarizes the app and all
-CLI binaries (including the universal binary), and uploads `validated-distribution`
-artifacts. The publication step only runs on a tag push. The default manual run
-remains a build-only dry run: it never imports the signing certificate, never asks
-for the `release` environment, and produces an ad-hoc signed CLI and an unsigned app.
+1. Dispatch the Release workflow from `main` with the version (`v1.2.3`) and `draft` checked. It checks that the version is unused and that the CLI, extension manifest, Xcode project and a dated changelog entry all carry it, then runs the Swift, extension, contract and release-preparation tests and the dependency audit. Only then does it build both architectures unsigned, import the signing certificate, sign, notarize and staple the app, notarize the CLI binaries (including the universal one), re-verify the app extracted from each shipped archive (signature, stapled ticket, Gatekeeper, team, hardened runtime, architecture and entitlements), attest build provenance, and create a **draft** release with the files, their checksums and the changelog entry as its notes.
+2. Test the draft's files: `gh run download <run id> -n final-release` downloads exactly what the draft holds.
+3. Publish the draft. Publishing creates the tag, at the commit the files were built from. Until then nothing is public and no version number is used up: if the run fails or the files fail testing, delete the draft and dispatch again.
+4. Publishing starts the Published release workflow. It checks every published file against `SHA256SUMS`, its build attestation and Apple's notarization, then opens the Homebrew tap pull request with the new version and checksums.
+
+Without `draft`, the Release workflow builds and packages unsigned and creates nothing. Pull requests that touch the release workflow or its scripts run it that way, so a packaging step that only a release exercises fails in review.
 
 ### Repository settings
 
 The release workflow assumes three settings that live in GitHub, not in the repository. Without them the checks above are advisory, because anyone who can push a branch can edit a workflow.
 
-- **A `release` environment** (Settings, Environments) that holds the signing secrets: `APPLE_CERTIFICATE_BASE64`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_DEVELOPER_ID`, `APPLE_TEAM_ID`, `APPLE_ID` and `APPLE_ID_PASSWORD`. Remove any repository-level copies, since those stay readable to every run. Turn on required reviewers, and under deployment branches and tags allow only the tag pattern `v*`. The workflow requests this environment only when a run must be signed (a tag push, or a dispatch with `validate_distribution`); a plain dry run asks for nothing. Each signing job (one per architecture, plus the release job) is approved separately. To run `validate_distribution` before tagging, also allow `main` and dispatch from there.
-- **A tag ruleset** (Settings, Rules) for `v*` that restricts creation, update and deletion to the maintainers. A tag is what triggers signing and publishing, and a moved tag would change what an approved release contains.
+- **A `release` environment** (Settings, Environments) that holds the signing secrets: `APPLE_CERTIFICATE_BASE64`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_DEVELOPER_ID`, `APPLE_TEAM_ID`, `APPLE_ID` and `APPLE_ID_PASSWORD`. Remove any repository-level copies, since those stay readable to every run. Turn on required reviewers, and under deployment branches and tags allow only `main`. The workflow requests this environment only for a `draft` run; an unsigned run asks for nothing. The signing jobs (one per architecture, plus the draft job) wait for approval.
+- **A `homebrew-tap` environment** that holds `HOMEBREW_TAP_TOKEN`, a fine-grained token with contents and pull-request write on `Epistates/homebrew-tap` only. Allow only the tag pattern `v*`, and add no reviewers, so the tap pull request opens as soon as a release is published.
+- **A tag ruleset** (Settings, Rules) for `v*` that restricts creation, update and deletion to the maintainers. Publishing a draft creates its tag, so the maintainer who publishes is the one the ruleset checks, and a moved tag would change what a published release points at.
 - **Immutable releases** (Settings, General, Releases), so a published release's assets and tag cannot be altered or replaced after the fact.
 
-The tag-on-`main` check reads `origin/main` without credentials, which works while the repository is public.
+The checks that read `origin` (an unused version, a release commit on `main`) do so without credentials, which works while the repository is public.

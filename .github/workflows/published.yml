@@ -1,0 +1,148 @@
+name: Published release
+
+# Runs once a draft from the Release workflow is published, which is also when
+# its tag is created. It checks what was published, then opens the Homebrew tap
+# pull request. To run it again for a release, dispatch it from that release's
+# tag (Use workflow from: Tags).
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: published-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event.release.tag_name || github.ref_name }}
+
+jobs:
+  verify:
+    name: Verify published files
+    runs-on: macos-latest
+    timeout-minutes: 15
+    if: github.event_name == 'release' || github.ref_type == 'tag'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Publishing created the tag at the draft's target. Only a commit that
+      # has been through review on main may be released.
+      - name: Require the release commit to be on main
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+          commit="$(git rev-list -n 1 "refs/tags/$TAG")"
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "::error::$TAG points at $commit, which is not on main."
+            exit 1
+          fi
+          echo "COMMIT=$commit" >> "$GITHUB_ENV"
+
+      - name: Download the published files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir published
+
+      # The checksums, the attestations (built by the Release workflow from
+      # this same commit) and Apple's notarization must all agree on every
+      # file a user can download.
+      - name: Check checksums, provenance and notarization
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd published
+          shasum -a 256 -c SHA256SUMS
+          [ "$(wc -l < SHA256SUMS)" -eq 5 ] || { echo "::error::SHA256SUMS should list five files"; exit 1; }
+          while read -r _ name; do
+            gh attestation verify "$name" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-digest "$COMMIT" > /dev/null
+            echo "✓ $name attested"
+          done < SHA256SUMS
+          for binary in MCPSafari-Server-*-apple-darwin; do
+            codesign --verify --strict -R=notarized --check-notarization "$binary"
+          done
+          for archive in MCPSafari-Extension-*.tar.gz; do
+            work="$(mktemp -d)"
+            tar -xzf "$archive" -C "$work"
+            codesign --verify --deep --strict -R=notarized --check-notarization "$work/MCPSafari.app"
+            xcrun stapler validate "$work/MCPSafari.app"
+          done
+          echo "✓ $TAG: checksums, provenance and notarization agree"
+
+      - name: Keep the checksums for the tap
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sha256sums
+          path: published/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+  tap:
+    name: Open the Homebrew tap pull request
+    runs-on: ubuntu-latest
+    needs: verify
+    timeout-minutes: 10
+    # Holds a token that can write to Epistates/homebrew-tap and nothing else.
+    # The environment lets only release tags use it.
+    environment: homebrew-tap
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+
+      - name: Download the verified checksums
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sha256sums
+          path: verified
+
+      - name: Checkout the tap
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Epistates/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+
+      - name: Update the cask and formula
+        run: python3 .github/scripts/bump_tap.py tap "$TAG" verified/SHA256SUMS
+
+      - name: Open the pull request
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          RELEASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ env.TAG }}
+        run: |
+          set -euo pipefail
+          cd tap
+          version="${TAG#v}"
+          branch="mcp-safari-$version"
+          if git diff --quiet; then
+            echo "The tap is already at $TAG."
+            exit 0
+          fi
+          existing="$(gh pr list --repo Epistates/homebrew-tap --head "$branch" --state open --json url --jq '.[].url')"
+          if [ -n "$existing" ]; then
+            echo "A pull request for $TAG is already open: $existing"
+            exit 0
+          fi
+          git switch -c "$branch"
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -am "mcp-safari $version"
+          git push origin "$branch"
+          gh pr create --repo Epistates/homebrew-tap --base main --head "$branch" \
+            --title "mcp-safari $version" \
+            --body "Updates the cask and formula to $TAG. Checksums come from the release's \`SHA256SUMS\`, and each file was checked against it and its build attestation: $RELEASE_URL"

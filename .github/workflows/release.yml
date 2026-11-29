@@ -1,37 +1,49 @@
 name: Release
 
+# A release is built once and published as built. A run dispatched from main
+# with `draft` signs and notarizes both products and attaches them to a draft
+# release, whose tag does not exist yet. The draft's files are what gets tested
+# in Safari, and publishing the draft is what creates the tag, at the commit the
+# files were built from. A run that fails, or a draft that fails its testing,
+# costs no version number: delete the draft and dispatch again.
+#
+# Without `draft` a run builds and packages unsigned and publishes nothing, and
+# pull requests that touch the release path run it that way, so a packaging
+# step that only a release exercises fails in review rather than in a release.
 on:
-  push:
-    tags:
-      - 'v*.*.*'
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to validate (e.g., v0.3.2); manual runs never publish'
+        description: 'Version to build (e.g., v0.4.3)'
         required: true
         type: string
-      validate_distribution:
-        description: 'Require signing and validate universal CLI notarization without publishing'
+      draft:
+        description: 'Sign, notarize and create a draft release (main only)'
         type: boolean
         default: false
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - '.github/scripts/**'
+      - '.github/actions/**'
 
 permissions:
   contents: read
 
-# Two releases of the same ref must not interleave, and a release in flight must
-# never be cancelled halfway through notarizing or publishing.
+# Two release runs of the same ref must not interleave, and one in flight must
+# never be cancelled halfway through notarizing or creating its draft.
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  REQUIRE_SIGNING: ${{ github.ref_type == 'tag' || inputs.validate_distribution }}
-  RELEASE_VERSION: ${{ inputs.version || github.ref_name }}
+  REQUIRE_SIGNING: ${{ inputs.draft == true }}
+  RELEASE_VERSION: ${{ inputs.version }}
 
 jobs:
   # Everything that can be checked without a secret is checked by `ci` and
   # `verify`, and the jobs that hold secrets wait for both. Without this a
-  # pushed tag would sign, notarize and publish a commit that no test had seen.
+  # draft could be signed and notarized from a commit that no test had seen.
   ci:
     name: CI
     uses: ./.github/workflows/ci.yml
@@ -45,21 +57,25 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The commit this run was triggered for, so a tag moved while the
+          # The commit this run was triggered for, so a branch moved while the
           # run is in flight cannot make the jobs build different sources.
           ref: ${{ github.sha }}
-          fetch-depth: 0
           persist-credentials: false
 
-      # A tag can be pushed on any branch by anyone who can push tags. Only a
-      # commit that has already been through review on main may be released.
-      - name: Require the tagged commit to be on main
-        if: github.ref_type == 'tag'
+      # Only a commit that has been through review on main may become a
+      # release, and a version is never reused: an immutable release keeps its
+      # tag name even after deletion. Checked here, before any job asks for
+      # approval or touches a secret.
+      - name: Require main and an unused version for a draft
+        if: env.REQUIRE_SIGNING == 'true'
         run: |
           set -euo pipefail
-          git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "::error::$GITHUB_SHA is not an ancestor of origin/main. Releases are cut from commits that have been merged to main."
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::A draft release is built from main only, not $GITHUB_REF."
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$RELEASE_VERSION" >/dev/null; then
+            echo "::error::The tag $RELEASE_VERSION already exists. Choose the next version."
             exit 1
           fi
 
@@ -81,11 +97,11 @@ jobs:
     needs: [ci, verify]
     timeout-minutes: 60
     # The Apple credentials live in the release environment, whose protection
-    # rules (required reviewers, tags only) are what stand between them and a
-    # workflow run from an arbitrary branch. A plain dry run signs nothing, so
+    # rules (required reviewers, main only) are what stand between them and a
+    # workflow run from an arbitrary branch. An unsigned run signs nothing, so
     # it asks for no environment and is not held for approval. This repeats the
     # REQUIRE_SIGNING expression because the env context is not available here.
-    environment: ${{ (github.ref_type == 'tag' || inputs.validate_distribution) && 'release' || '' }}
+    environment: ${{ inputs.draft == true && 'release' || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -133,11 +149,11 @@ jobs:
 
       # ── Code Signing ────────────────────────────────────────────
 
-      # A tag is a real release and must fail closed. Homebrew 5.0.0 rejects casks
-      # that do not pass Gatekeeper, so an ad-hoc fallback here does not degrade
-      # gracefully: it publishes a green release whose cask is broken for every
-      # user. The lenient path exists for workflow_dispatch dry runs only, and
-      # those never import the certificate at all.
+      # A draft is what gets published, so it must fail closed. Homebrew rejects
+      # casks that do not pass Gatekeeper, so an ad-hoc fallback here does not
+      # degrade gracefully: it drafts a release whose cask is broken for every
+      # user. The lenient path exists for unsigned runs only, and those never
+      # import the certificate at all.
       #
       # The job owns the signing keychain: it creates it here and removes it as
       # soon as signing is done. The import action only imports into it, so its
@@ -175,7 +191,7 @@ jobs:
           if security find-identity -v -p codesigning | grep -q "Developer ID Application"; then
             echo "✓ Developer ID certificate found"
           else
-            echo "::error::No Developer ID certificate available. A tagged release or strict distribution check must be signed and notarized, so this is a hard failure rather than an ad-hoc fallback. Check APPLE_CERTIFICATE_BASE64 and APPLE_CERTIFICATE_PASSWORD, which expire."
+            echo "::error::No Developer ID certificate available. A draft release must be signed and notarized, so this is a hard failure rather than an ad-hoc fallback. Check APPLE_CERTIFICATE_BASE64 and APPLE_CERTIFICATE_PASSWORD, which expire."
             exit 1
           fi
 
@@ -227,7 +243,7 @@ jobs:
         if: always() && env.REQUIRE_SIGNING == 'true'
         run: security delete-keychain signing_temp.keychain-db || true
 
-      - name: Ad-hoc sign CLI binary (dry run)
+      - name: Ad-hoc sign CLI binary (unsigned run)
         if: env.REQUIRE_SIGNING != 'true'
         run: |
           codesign -s - --force "MCPServer/.build/release/MCPSafari"
@@ -374,24 +390,16 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # ── Create Universal Binary + Release ─────────────────────────
 
-  release:
-    name: Validate distribution
+  # ── Universal binary and checksums ────────────────────────────
+
+  # Runs signed or not, so a pull request exercises the same packaging a
+  # release does. It holds no secret and asks for no environment.
+  package:
+    name: Package
     runs-on: xcode-27
     needs: build
-    timeout-minutes: 45
-    # Only ever runs when signing is required, so it always holds the Apple ID
-    # credentials and always asks for the environment that guards them.
-    environment: release
-    permissions:
-      contents: write
-      # Both are needed to mint a provenance attestation: the OIDC token
-      # identifies this workflow to Sigstore, and the write scope records the
-      # signed statement against the repository.
-      id-token: write
-      attestations: write
-    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.validate_distribution)
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
@@ -400,27 +408,25 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Download all artifacts
+      - name: Download both architectures
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: release-artifacts
 
+      # Who signed the binaries is checked by the draft job, which can read the
+      # team ID; this job only needs their signatures to be intact.
       - name: Validate artifacts and create universal CLI binary
-        env:
-          EXPECTED_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
           fail() { echo "::error::$*"; exit 1; }
 
-          # A valid signature is not enough: an ad-hoc one is valid too. Every
-          # binary that ships must carry our team and the hardened runtime.
-          check_cli() {
-            local binary="$1" details team
-            codesign --verify --strict "$binary"
-            details="$(codesign -dv --verbose=4 "$binary" 2>&1)"
-            team="$(sed -n 's/^TeamIdentifier=//p' <<<"$details" | head -n 1)"
-            [ "$team" = "$EXPECTED_TEAM_ID" ] || fail "$(basename "$binary") is signed by team '${team:-none}', expected '$EXPECTED_TEAM_ID'"
-            grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' <<<"$details" || fail "$(basename "$binary") was signed without the hardened runtime"
+          # Compares the architectures lipo reports with the expected set,
+          # rather than asking lipo to verify them: -verify_arch's arguments
+          # changed in Xcode 27.
+          check_archs() {
+            local binary="$1" expected="$2" actual
+            actual="$(lipo -archs "$binary" | tr ' ' '\n' | sort | xargs)"
+            [ "$actual" = "$expected" ] || fail "$(basename "$binary") has architectures '$actual', expected '$expected'"
           }
 
           mkdir -p final-release
@@ -431,21 +437,78 @@ jobs:
             test -s "$dir/$binary"
             test -s "$dir/$archive"
             (cd "$dir" && shasum -a 256 -c "$binary.sha256" "$archive.sha256")
-            check_cli "$dir/$binary"
-            lipo "$dir/$binary" -verify_arch "$arch"
+            codesign --verify --strict "$dir/$binary"
+            check_archs "$dir/$binary" "$arch"
             cp "$dir/$binary" "$dir/$archive" final-release/
           done
           lipo -create release-artifacts/arm64/MCPSafari-Server-arm64-apple-darwin \
             release-artifacts/x86_64/MCPSafari-Server-x86_64-apple-darwin \
             -output final-release/MCPSafari-Server-universal-apple-darwin
           chmod +x final-release/MCPSafari-Server-*
-          # One architecture per call: the Xcode 27 lipo rejects several after
-          # -verify_arch ("requires exactly one input file"), though its usage
-          # line still lists them.
-          for arch in arm64 x86_64; do
-            lipo final-release/MCPSafari-Server-universal-apple-darwin -verify_arch "$arch"
+          check_archs final-release/MCPSafari-Server-universal-apple-darwin "arm64 x86_64"
+          codesign --verify --strict final-release/MCPSafari-Server-universal-apple-darwin
+
+      # Notarizing a bare binary records a ticket with Apple and leaves the
+      # file as it is, so these checksums still hold for the notarized files.
+      - name: Write checksums
+        run: python3 .github/scripts/prepare_release.py artifacts final-release
+
+      - name: Upload packaged release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: final-release
+          path: final-release/*
+          if-no-files-found: error
+          # A draft's files are tested in Safari before it is published; this
+          # is the copy that testing downloads.
+          retention-days: ${{ inputs.draft == true && 30 || 1 }}
+
+  # ── Draft release ─────────────────────────────────────────────
+
+  draft:
+    name: Create draft release
+    runs-on: xcode-27
+    needs: package
+    if: inputs.draft == true
+    timeout-minutes: 45
+    environment: release
+    permissions:
+      contents: write
+      # Both are needed to mint a provenance attestation: the OIDC token
+      # identifies this workflow to Sigstore, and the write scope records the
+      # signed statement against the repository.
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Download packaged release
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: final-release
+          path: final-release
+
+      # A valid signature is not enough: an ad-hoc one is valid too. Every
+      # binary that ships must carry our team and the hardened runtime.
+      - name: Check the packaged files
+        env:
+          EXPECTED_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          (cd final-release && shasum -a 256 -c SHA256SUMS)
+          for binary in final-release/MCPSafari-Server-*-apple-darwin; do
+            codesign --verify --strict "$binary"
+            details="$(codesign -dv --verbose=4 "$binary" 2>&1)"
+            team="$(sed -n 's/^TeamIdentifier=//p' <<<"$details" | head -n 1)"
+            [ "$team" = "$EXPECTED_TEAM_ID" ] || fail "$(basename "$binary") is signed by team '${team:-none}', expected '$EXPECTED_TEAM_ID'"
+            grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' <<<"$details" || fail "$(basename "$binary") was signed without the hardened runtime"
           done
-          check_cli final-release/MCPSafari-Server-universal-apple-darwin
 
       - name: Notarize distributed CLI binaries
         env:
@@ -455,49 +518,68 @@ jobs:
         run: |
           set -euo pipefail
           mkdir cli-notarize
-          cp final-release/MCPSafari-Server-* cli-notarize/
+          cp final-release/MCPSafari-Server-*-apple-darwin cli-notarize/
           ditto -c -k --keepParent cli-notarize cli-notarize.zip
+
+          # As for the app: the reported status decides, not notarytool's exit.
+          submit_exit=0
           xcrun notarytool submit cli-notarize.zip \
             --apple-id "$APPLE_ID" --password "$APPLE_ID_PASSWORD" \
-            --team-id "$APPLE_TEAM_ID" --wait --timeout 30m --output-format json > notary-result.json
-          python3 -c 'import json; r=json.load(open("notary-result.json")); print(r); assert r.get("status") == "Accepted", "CLI notarization was not accepted"'
+            --team-id "$APPLE_TEAM_ID" --wait --timeout 30m --output-format json > notary-result.json || submit_exit=$?
+          cat notary-result.json
 
-      # Before the checksums are written, so the subjects are the five shipped
-      # artifacts and not the .sha256 files describing them. Only on a tag: a
-      # dry run must not record provenance for something nobody can download.
+          result="$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r.get("status", ""), r.get("id", ""))' notary-result.json || true)"
+          status="${result%% *}"
+          submission_id="${result#* }"
+          echo "CLI notarization submission: ${submission_id:-none} (${status:-unknown})" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" != "Accepted" ]; then
+            echo "::error::CLI notarization was not accepted (status: ${status:-unknown}, notarytool exit: $submit_exit)"
+            if [ -n "$submission_id" ]; then
+              xcrun notarytool log "$submission_id" \
+                --apple-id "$APPLE_ID" --password "$APPLE_ID_PASSWORD" \
+                --team-id "$APPLE_TEAM_ID" || true
+            fi
+            exit 1
+          fi
+
+      # The subjects are the five shipped files, not the checksum files
+      # describing them. A draft that is deleted leaves an attestation for files
+      # nobody can download, which says nothing untrue about them.
       - name: Attest build provenance
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: final-release/*
+          subject-path: |
+            final-release/MCPSafari-Server-*-apple-darwin
+            final-release/MCPSafari-Extension-*.tar.gz
 
-      - name: Prepare checksums and release notes
+      - name: Prepare release notes
+        run: python3 .github/scripts/prepare_release.py notes "$RELEASE_VERSION" release-notes.md
+
+      # A draft has no tag. Publishing it creates the tag at --target, the
+      # commit these files were built from, so the person who publishes is the
+      # one the tag ruleset checks. Drafts are listed by release, not by tag,
+      # since the tag lookup doesn't find them.
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          python3 .github/scripts/prepare_release.py artifacts final-release
-          python3 .github/scripts/prepare_release.py notes "$RELEASE_VERSION" release-notes.md
-
-      - name: Upload validated dry-run artifacts
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: validated-distribution
-          path: |
-            final-release/*
-            release-notes.md
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Create Release
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        # Pinned by commit: this one holds a token that can write releases.
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
-        with:
-          tag_name: ${{ github.ref_name }}
-          name: 'MCPSafari ${{ github.ref_name }}'
-          body_path: release-notes.md
-          files: |
-            final-release/*
-          generate_release_notes: false
-          fail_on_unmatched_files: true
-          draft: false
-          prerelease: false
+          set -euo pipefail
+          existing="$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+            --jq ".[] | select(.tag_name == \"$RELEASE_VERSION\") | .html_url")"
+          if [ -n "$existing" ]; then
+            echo "::error::A release or draft for $RELEASE_VERSION already exists: $existing. Delete the draft to build it again."
+            exit 1
+          fi
+          url="$(gh release create "$RELEASE_VERSION" --draft --target "$GITHUB_SHA" \
+            --title "MCPSafari $RELEASE_VERSION" --notes-file release-notes.md final-release/*)"
+          if git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$RELEASE_VERSION" >/dev/null; then
+            echo "::error::Creating the draft created the tag $RELEASE_VERSION. Publishing is meant to create it."
+            exit 1
+          fi
+          {
+            echo "### Draft $RELEASE_VERSION"
+            echo
+            echo "$url"
+            echo
+            echo "Test the files from this run (\`gh run download $GITHUB_RUN_ID -n final-release\`), then publish the draft. Publishing creates the tag at \`$GITHUB_SHA\`."
+          } >> "$GITHUB_STEP_SUMMARY"
