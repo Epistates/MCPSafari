@@ -47,25 +47,30 @@ function unreachableFrame(frame) {
 /** @type {UnreachableFrame} */
 const FRAME_ENUMERATION_FAILED = { frameId: null, origin: null, reason: "frame_enumeration_failed" };
 
+// The most matches one `find` returns, the cap content-target.js applies in
+// each frame. The cap is documented per call, so a page is held to it as a
+// whole; joining every frame's list let a page with four frames return 200.
+const MAX_FIND_RESULTS = 50;
+
 // A frame whose document refuses the content script (a sandboxed or already
 // unloaded one) must not fail the whole call, so a miss is set aside, but not
-// forgotten: the caller is told which frames were not searched.
-async function collectFromFrames(tabId, message) {
+// forgotten: the caller is told which frames were not searched. The frames are
+// searched top first, and those after the cap is reached are not asked at all.
+async function findAcrossFrames(tabId, message) {
     const { frames, enumerated } = await listFrames(tabId);
-    const collected = [];
+    const matches = [];
     const unreachable = enumerated ? [] : [{ ...FRAME_ENUMERATION_FAILED }];
     for (const frame of frames) {
+        if (matches.length >= MAX_FIND_RESULTS) break;
         try {
-            collected.push({
-                frameId: frame.frameId,
-                data: await sendToContentScript(tabId, message, frame.frameId),
-            });
+            const found = await sendToContentScript(tabId, message, frame.frameId);
+            matches.push(...(found || []).slice(0, MAX_FIND_RESULTS - matches.length));
         } catch (err) {
             if (frame.frameId === 0) throw err;
             unreachable.push(unreachableFrame(frame));
         }
     }
-    return { collected, unreachable };
+    return { matches, unreachable };
 }
 
 // The only failures that mean "the target is not in this frame". Anything else
@@ -220,8 +225,7 @@ async function dispatchToContent(action, params, message) {
     }
 
     if (action === "find") {
-        const { collected, unreachable } = await collectFromFrames(params.tabId, payload);
-        const matches = collected.flatMap((entry) => entry.data || []);
+        const { matches, unreachable } = await findAcrossFrames(params.tabId, payload);
         // A list that is silently short looks complete, so a search that left
         // frames out says which, as a snapshot does. A complete one stays a
         // plain list.

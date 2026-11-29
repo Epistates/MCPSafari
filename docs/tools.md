@@ -198,7 +198,7 @@ Closed shadow roots are unreadable by any API. Rather than reporting such an ele
 
 ### Iframes
 
-Iframe content is readable and clickable. `snapshot` returns the whole tab as one tree, hanging each frame's document on the `<iframe>` that hosts it, and `find` searches every frame.
+Iframe content is readable and clickable. `snapshot` returns the whole tab as one tree, hanging each frame's document on the `<iframe>` that hosts it, and `find` searches every frame, top frame first, with its 50 matches counted across the whole page.
 
 No tool takes a frame argument. A UID names the frame that minted it (`f3e12` is element 12 in frame 3), so targeting by UID routes automatically; targeting by selector or text searches frames in order, top frame first. That includes `drag` by `fromSelector` and `toSelector`, and `form_input`, which fills the first frame holding any of its fields. A drag between elements in two different frames is refused with `invalid_input`, because one gesture can't cross from one document into another. Frames are matched to their host `<iframe>` by resolved `src`, and a frame whose host cannot be identified is attached to the parent tree and counted in `unmatchedFrames` rather than dropped.
 

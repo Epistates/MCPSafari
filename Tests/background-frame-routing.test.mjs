@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
 
-import { backgroundScriptSource } from "./helpers/extension-sources.mjs";
+import { backgroundScriptSource, extensionSource } from "./helpers/extension-sources.mjs";
 
 const source = backgroundScriptSource();
 
@@ -371,6 +371,28 @@ test("a chunk goes without the ping that an action which must not repeat waits f
 
     await call(`routeAction("upload_file", { tabId: 1, selector: "#file", transfer: ${transfer} })`);
     assert.deepEqual(pings, [0]);
+});
+
+const FRAMES = [TOP, EMBED, { ...EMBED, frameId: 4 }, { ...EMBED, frameId: 5 }];
+const matchesFrom = (frameId, count) => Array.from({ length: count }, (_, at) => ({ uid: `f${frameId}e${at}` }));
+
+// The cap is documented per call, and each frame applies it only to itself.
+test("find holds a page with many frames to one cap, and stops asking once it is reached", async () => {
+    const { call, sent } = loadBackground({ frames: FRAMES, respond: (frameId) => ok(matchesFrom(frameId, 30)) });
+
+    const results = await call('dispatchToContent("find", { tabId: 1, selector: "a" })');
+
+    assert.equal(results.length, 50);
+    assert.deepEqual([...results].map((r) => r.uid).slice(28, 32), ["f0e28", "f0e29", "f3e0", "f3e1"]);
+    assert.deepEqual(sent.map((s) => s.frameId), [0, 3]);
+});
+
+test("the background's find cap is the content script's", async () => {
+    const { call } = loadBackground({ respond: () => ok([]) });
+    const content = extensionSource("content-target.js").match(/const MAX_FIND_RESULTS = (\d+);/);
+
+    assert.ok(content, "content-target.js no longer declares MAX_FIND_RESULTS");
+    assert.equal(call("MAX_FIND_RESULTS"), Number(content[1]));
 });
 
 test("a subframe that refuses the content script does not fail the whole read, and is named", async () => {
