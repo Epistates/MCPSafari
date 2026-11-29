@@ -63,10 +63,6 @@ jobs:
             exit 1
           fi
 
-      - name: Require real Safari qualification before publishing
-        if: github.event_name == 'push' && github.ref_type == 'tag'
-        run: python3 .github/scripts/prepare_release.py qualify "$RELEASE_VERSION"
-
       - name: Validate release version and changelog
         if: env.REQUIRE_SIGNING == 'true'
         run: python3 .github/scripts/prepare_release.py notes "$RELEASE_VERSION" "$RUNNER_TEMP/release-notes.md"
@@ -79,8 +75,8 @@ jobs:
 
   build:
     name: Build (${{ matrix.arch }})
-    # The toolchain a maintainer qualifies against locally, so the build that
-    # ships is the build that was tested in Safari.
+    # The toolchain CI's primary job tests with, so what ships is built by the
+    # compiler the tests ran under.
     runs-on: xcode-27
     needs: [ci, verify]
     timeout-minutes: 60

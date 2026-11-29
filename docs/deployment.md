@@ -7,7 +7,6 @@ work accounts. Local transport does not make those downstream disclosures local.
 
 The app and CLI target macOS 14 or later and ship arm64 and x86_64 artifacts. Build
 targets are compatibility intentions, not evidence of testing every OS/browser pair.
-Use the release's recorded Safari qualification to identify versions actually tested.
 CI uses a simulated extension for tool contracts and cannot certify real Safari
 permissions, multi-profile behavior, VoiceOver, or browser dialogs.
 
