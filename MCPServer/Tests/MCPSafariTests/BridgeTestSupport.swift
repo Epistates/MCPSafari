@@ -75,6 +75,7 @@ func withStartedBridge(
     handshakeDeadline: Duration = .seconds(30),
     answeringCheckSeconds: TimeInterval = 3,
     instance: InstanceIdentity = InstanceIdentity(),
+    logger: Logger = Logger(label: "BridgeTests"),
     _ body: (WebSocketBridge, UInt16) async throws -> Void
 ) async throws {
     let tokenRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -82,7 +83,7 @@ func withStartedBridge(
     defer { try? FileManager.default.removeItem(at: tokenRoot) }
     let bridge = try WebSocketBridge(
         port: port,
-        logger: Logger(label: "BridgeTests"),
+        logger: logger,
         tokenRoot: tokenRoot,
         handshakeDeadline: handshakeDeadline,
         answeringCheckSeconds: answeringCheckSeconds,

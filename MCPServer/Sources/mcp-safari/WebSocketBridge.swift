@@ -81,8 +81,10 @@ actor WebSocketBridge {
     /// `BridgeOwnerRecord`.
     private var ownerLock: Int32?
     /// A process that opens sockets in a loop would otherwise write a warning per
-    /// socket to the one channel the MCP client shows its user.
+    /// socket to the one channel the MCP client shows its user. Refused pages are
+    /// counted apart, so each report says how many of its own kind it stands for.
     private var refusalLog = LogThrottle(interval: .seconds(30))
+    private var originRefusalLog = LogThrottle(interval: .seconds(30))
     private let logger: Logger
     private let tokenRoot: URL
     private let requestedPort: UInt16
@@ -343,12 +345,12 @@ actor WebSocketBridge {
         // browser behind it sends none. Anything else is a page, and the token is
         // still what authenticates, so this only keeps pages from crowding out the
         // real extension.
-        let logger = logger
-        wsOptions.setClientRequestHandler(networkQueue) { _, headers in
+        wsOptions.setClientRequestHandler(networkQueue) { [weak self] _, headers in
             let origins = headers.filter { $0.name.lowercased() == "origin" }.map(\.value)
             if let refused = origins.first(where: { !BridgeHandshake.isAllowedOrigin($0) }) {
                 // The header is the peer's own text, so it is escaped before it is logged.
-                logger.warning("Refusing a WebSocket upgrade from origin \(String(reflecting: String(refused.prefix(120))))")
+                let origin = String(reflecting: String(refused.prefix(120)))
+                Task { await self?.noteRefusedOrigin(origin) }
                 return NWProtocolWebSocket.Response(status: .reject, subprotocol: nil)
             }
             return NWProtocolWebSocket.Response(status: .accept, subprotocol: nil)
@@ -356,6 +358,15 @@ actor WebSocketBridge {
 
         params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
         return params
+    }
+
+    /// Once per interval, like the refusal of a connection over the handshake cap.
+    /// Any page the user visits can dial this port in a loop, with nothing asked of
+    /// the user, and each refusal is a line the MCP client shows them.
+    private func noteRefusedOrigin(_ origin: String) {
+        guard let held = originRefusalLog.admit() else { return }
+        let earlier = held > 0 ? " (\(held) more refused since this was last reported)" : ""
+        logger.warning("Refusing a WebSocket upgrade from origin \(origin)\(earlier)")
     }
 
     /// Default grace window for tool calls waiting on a connecting or reconnecting
@@ -1132,12 +1143,11 @@ actor WebSocketBridge {
             guard let self else { return }
 
             if let error {
-                self.logger.error("WebSocket receive error: \(error)")
                 // The read loop ends here and is not re-armed below, so without
                 // dropping the registry entry the profile keeps reporting as
                 // connected and every later send to it waits out the full
                 // timeout against a socket nobody is reading.
-                Task { await self.forget(conn) }
+                Task { await self.receiveFailed(on: conn, error: error) }
                 return
             }
 
@@ -1168,6 +1178,19 @@ actor WebSocketBridge {
                 }
             }
         }
+    }
+
+    /// Only a profile's failed read is an error worth showing. The read is armed
+    /// before the upgrade completes, so every upgrade refused for its origin ends
+    /// here too, once per attempt, and a connection that never authenticated has
+    /// nothing waiting on it.
+    private func receiveFailed(on conn: BridgeConnection, error: NWError) {
+        if profileIDsByConnection[conn.id] != nil {
+            logger.error("WebSocket receive error: \(error)")
+        } else {
+            logger.debug("WebSocket receive error before authentication: \(error)")
+        }
+        forget(conn)
     }
 
     private func isKnownConnection(_ conn: BridgeConnection) -> Bool {
