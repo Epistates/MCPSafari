@@ -9,12 +9,27 @@
     window.__mcpNetworkInterceptorLoaded = true;
 
     const MAX_REQUESTS = 500;
+    const MAX_FIELD_CHARS = 2048;
     const requests = [];
     const resources = [];
+
+    // A cut that ends between the halves of a surrogate pair leaves text that
+    // is not valid Unicode. This file runs in the page's world and cannot read
+    // content-core.js, which carries the same text; Tests/safe-truncation.test.mjs
+    // fails if the copies drift, so change them together.
+    //
+    // BEGIN safe-truncate
+    function clipText(text, max) {
+        if (text.length <= max) return text;
+        const end = (text.charCodeAt(max - 1) & 0xFC00) === 0xD800 ? max - 1 : max;
+        return text.slice(0, end);
+    }
+    // END safe-truncate
+
     function boundRecord(record) {
         for (const key of Object.keys(record)) {
-            if (typeof record[key] === "string" && record[key].length > 2048) {
-                record[key] = record[key].slice(0, 2048);
+            if (typeof record[key] === "string" && record[key].length > MAX_FIELD_CHARS) {
+                record[key] = clipText(record[key], MAX_FIELD_CHARS);
                 record.truncated = true;
             }
         }
@@ -94,8 +109,8 @@
             const target = String(url);
             this.__mcpMeta = {
                 method: String(method).toUpperCase(),
-                url: target.slice(0, 2048),
-                truncated: target.length > 2048,
+                url: clipText(target, MAX_FIELD_CHARS),
+                truncated: target.length > MAX_FIELD_CHARS,
                 type: "xhr",
                 startTime: null,
             };
