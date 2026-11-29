@@ -511,8 +511,12 @@ const SCREENSHOT_TOP_FRAME_ONLY =
     "Screenshot crops the top-level viewport, and this element is inside an iframe, " +
     "so its position does not map onto the captured image. Capture without uid or selector.";
 
+// Every uid the call names counts, a drag's `toUid` as well. Native input asks
+// the top frame alone, so a drag that named an iframe only by its far end went
+// there and failed as `stale_uid`, a uid the top frame never minted. Ends in two
+// frames get the refusal a synthetic drag between them does.
 function requireTopFrameTarget(params, reason = NATIVE_INPUT_TOP_FRAME_ONLY) {
-    const frame = frameOfUid(params.uid) ?? frameOfUid(params.fromUid);
+    const frame = frameOfTarget(params);
     if (frame) {
         const error = new Error(reason);
         error.code = "invalid_input";

@@ -509,6 +509,27 @@ test("native input refuses a subframe target instead of clicking the wrong point
     await call('handleNativePointer({ tabId: 1, uid: "f0e7" })');
 });
 
+test("a native drag into an iframe is refused up front, whichever end names it", async () => {
+    const { call, sent } = loadBackground({ respond: () => ok(null) });
+    const refusal = (pattern) => (err) => err.code === "invalid_input" && err.recoveryAction === "fix_input" && pattern.test(err.message);
+
+    // Sent on to the top frame, the far end was a uid that frame never minted,
+    // and the drag failed there as stale_uid.
+    await assert.rejects(
+        () => call('handleNativePointer({ tabId: 1, fromSelector: "#card", toUid: "f3e2" })'),
+        refusal(/top frame only/i)
+    );
+    // Ends in two frames get what a synthetic drag between them gets.
+    await assert.rejects(
+        () => call('handleNativePointer({ tabId: 1, fromUid: "f0e7", toUid: "f3e2" })'),
+        refusal(/different frames/)
+    );
+    assert.deepEqual(sent, [], "nothing may reach the page before the refusal");
+
+    // Both ends in the top frame still go through.
+    await call('handleNativePointer({ tabId: 1, fromUid: "f0e7", toUid: "f0e8" })');
+});
+
 test("a targeted screenshot refuses a subframe target instead of cropping the wrong region", async () => {
     // captureVisibleTab returns the top-level viewport, and a subframe measures
     // its element against its own. Cropping on that would silently produce a
