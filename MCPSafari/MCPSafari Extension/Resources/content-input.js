@@ -251,7 +251,13 @@
             if (params.submitKey === "Enter" && !handled) submitImplicitly(el);
         }
 
-        return `Typed "${text}" into <${el.tagName.toLowerCase()}>${params.submitKey ? ` then pressed ${params.submitKey}` : ""}`;
+        // A count, as native typing reports, and not the text. The caller sent
+        // the text, so echoing it adds nothing but a second copy of what may be
+        // a password, in a result that is kept and shown to the model.
+        // Counted by code point, which is the server's count of characters for
+        // most text; a character built from several, such as a flag, counts more.
+        const typed = Array.from(text).length;
+        return `Typed ${typed} character(s) into <${el.tagName.toLowerCase()}>${params.submitKey ? ` then pressed ${params.submitKey}` : ""}`;
     }
 
     // Enter in a text field submits its form, by the HTML implicit submission

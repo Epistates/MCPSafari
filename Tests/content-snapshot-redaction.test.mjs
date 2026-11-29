@@ -46,6 +46,13 @@ function el(tag, { id = "", attributes = {}, props = {} } = {}, children = []) {
             return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null;
         },
         getBoundingClientRect: () => ({ x: 0, y: 0, left: 0, top: 0, width: 10, height: 10 }),
+        // Enough for `type_text` and `click` to reach a field: nothing covers it.
+        scrollIntoView() {},
+        focus() {},
+        dispatchEvent: () => true,
+        closest: () => null,
+        contains: (other) => other === node,
+        getRootNode: () => ({ elementFromPoint: () => node, querySelector: () => null }),
         ...props,
     };
     Object.defineProperty(node, "children", {
@@ -92,9 +99,22 @@ function loadContent(body) {
     };
     document.querySelector = (selector) => document.querySelectorAll(selector)[0] || null;
 
+    class FakeEvent {
+        constructor(type, options = {}) {
+            this.type = type;
+            Object.assign(this, options);
+        }
+    }
+
     vm.runInNewContext(source, {
         browser: { runtime: { onMessage: { addListener: (fn) => { listener = fn; } } } },
         document,
+        Event: FakeEvent,
+        KeyboardEvent: FakeEvent,
+        MouseEvent: FakeEvent,
+        PointerEvent: FakeEvent,
+        HTMLInputElement: class {},
+        HTMLTextAreaElement: class {},
         MutationObserver: FakeMutationObserver,
         Node: { ELEMENT_NODE, TEXT_NODE },
         NodeFilter: { SHOW_ELEMENT: 1, FILTER_ACCEPT: 1, FILTER_SKIP: 3 },
@@ -165,6 +185,22 @@ test("a textarea marked sensitive is redacted and does not leak through its defa
 
     assert.equal(node.value, REDACTED);
     assert.equal(node.text, undefined);
+});
+
+// The text is already in the call's arguments. A second copy in the result is
+// one more place a secret can be kept, and goes back to the model even when
+// something between it and the server put the secret into the arguments.
+test("type_text reports how much it typed, not what", async () => {
+    const pw = field("input", { type: "password", value: "" });
+    const call = loadContent(el("body", {}, [pw]));
+
+    const { data, error } = await call("type_text", { selector: "input", text: "hunter2🔑", submitKey: "Enter" });
+
+    assert.equal(error, null);
+    assert.equal(pw.value, "hunter2🔑");
+    assert.ok(!data.includes("hunter2"), data);
+    // What native typing reports, counting the key as one character.
+    assert.equal(data, "Typed 8 character(s) into <input> then pressed Enter");
 });
 
 test("an ordinary textarea keeps its value", async () => {
