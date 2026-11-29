@@ -156,7 +156,20 @@ async function describeActiveTabAccess() {
     }
 }
 
+// Whether a message comes from one of the extension's own pages, which is the
+// popup. A content script can send these messages too, from any tab and frame,
+// and when a page's CSP refuses `javascript_tool` the agent's code runs in that
+// isolated world. It has no business reading every session's folder and client
+// or closing another session's connection. Its sender's `url` is the page's, so
+// the URL tells them apart, and does not depend on whether Safari gives the
+// popup's sender a `tab`.
+function fromExtensionPage(sender) {
+    return Boolean(sender) && typeof sender.url === "string"
+        && sender.url.startsWith(browser.runtime.getURL(""));
+}
+
 browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (!message || typeof message !== "object" || !fromExtensionPage(sender)) return false;
     if (message.type === "refreshConnections") {
         loadAuthTokens().finally(() => {
             reconnectKnownPorts();

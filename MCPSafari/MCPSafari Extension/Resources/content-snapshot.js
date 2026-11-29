@@ -145,11 +145,24 @@
         const root = document.body || document.documentElement;
         for (const shadowRoot of allRoots()) watchForPasswordFields(shadowRoot);
         const requested = Number(params.maxNodes);
-        const budget = { remaining: requested > 0 ? requested : MAX_SNAPSHOT_NODES, chars: 0, cut: false };
+        // A page's frames share one budget, spent in order, so the background
+        // asks each frame after the first with what the ones before it left:
+        // `maxNodes` for the nodes, `charsLeft` for the characters. The rest of
+        // the character ceiling counts as spent already.
+        const charsLeft = Number(params.charsLeft);
+        const allowed = charsLeft > 0 ? Math.min(charsLeft, MAX_SNAPSHOT_CHARS) : MAX_SNAPSHOT_CHARS;
+        const budget = {
+            remaining: requested > 0 ? requested : MAX_SNAPSHOT_NODES,
+            chars: MAX_SNAPSHOT_CHARS - allowed,
+            cut: false,
+        };
         const tree = buildTree(root, 0, budget);
         // Marked on the root as well, so a caller reading the top of a large
         // tree can tell a cut snapshot from a complete one without scanning it.
         if (tree && budget.cut) tree.truncated = true;
+        // For the background to hand on to the next frame. It takes this off
+        // before the snapshot leaves the extension.
+        if (tree) tree.budgetLeft = { nodes: budget.remaining, chars: MAX_SNAPSHOT_CHARS - budget.chars };
         return tree;
     }
 
@@ -687,6 +700,38 @@
         return matched.sort((a, b) => a.order - b.order);
     }
 
+    // The text a user sees inside one element, read by the rules above, with
+    // its whitespace collapsed, up to `max` characters. `find` and `click`
+    // describe an element by it, so a button found by "Cancel" is not reported
+    // as "CancelDelete account" from a hidden child, and a script's source is
+    // not reported as page text. The element's own children are read whatever
+    // it is, so a textarea gives its default text and a hidden element found
+    // by selector gives what it holds. It stops once it has `max` characters,
+    // and reads only the start of each text node, so describing a container
+    // does not read the whole page under it.
+    function renderedText(element, max) {
+        let length = 0;
+        const read = (node, depth) => {
+            let text = "";
+            for (const child of renderedChildNodes(node)) {
+                if (length > max) break;
+                if (child.nodeType === Node.TEXT_NODE) {
+                    const part = clipText(child.textContent, max * 4).replace(/\s+/g, " ");
+                    text += part;
+                    length += part.length;
+                } else if (child.nodeType === Node.ELEMENT_NODE) {
+                    if (depth >= MAX_RENDERED_DEPTH || !isVisible(child)) continue;
+                    const tag = child.tagName.toLowerCase();
+                    if (NEVER_RENDERED_TAGS.has(tag) || NAME_SKIPPED_TAGS.has(tag)) continue;
+                    const run = read(child, depth + 1);
+                    text += run && startsNewRun(child) ? ` ${run} ` : run;
+                }
+            }
+            return text;
+        };
+        return clipText(read(element, 0).replace(/\s+/g, " ").trim(), max);
+    }
 
-    Object.assign(mcp, { deepQueryAll, deepQueryFirst, getAccessibleName, getPageText, getRole, readPage, renderedElements, takeSnapshot, truncateText });
+
+    Object.assign(mcp, { deepQueryAll, deepQueryFirst, getAccessibleName, getPageText, getRole, isSensitiveInput, readPage, renderedElements, renderedText, takeSnapshot, truncateText });
 })();

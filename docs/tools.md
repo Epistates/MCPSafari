@@ -143,6 +143,8 @@ A name is built from what the snapshot shows. Content that is hidden (`aria-hidd
 
 Beyond the per-string caps a snapshot has a budget of 2,000,000 characters in all, counted across every string it carries. A page at the default node limit does not come near it; it is there for a request for many nodes on a page whose nodes each carry long strings. A snapshot that reaches it stops there and marks the root `truncated: true`, and the node whose later children were dropped carries `childrenTruncated: true`, the same as when it stops at `maxNodes`.
 
+On a page with iframes the budget and `maxNodes` cover the whole tab, not each frame. Frames are read in order, top frame first, each with what the ones before it left, and a frame that comes after either runs out is not read. The root is marked `truncated: true`, and such a frame is not listed in `unreachableFrames`, which is for frames that would not answer.
+
 ### Tab handles
 
 `tabId` is a handle such as `p0t5`, meaning tab 5 of profile 0. Read handles out of `tabs_context` rather than composing them.
@@ -178,7 +180,7 @@ Targeting options vary by tool. `click` accepts all four:
 | **Text** | `text: "Sign In"` | Interactive elements are ranked higher |
 | **Coordinates** | `x: 100, y: 200` | Last resort — click at exact position |
 
-Text is matched against what a user sees, not against the page source. Hidden content (`hidden`, `display: none`, `visibility: hidden`, `opacity: 0`, `aria-hidden`) is skipped along with everything inside it, as are `<script>`, `<style>` and `<template>`, form controls contribute no text, and block-level neighbours are separate words. This is the same rule the snapshot uses to decide what to show, and `find` by text or role follows it too, so `<button>Cancel<span hidden>Delete account</span></button>` is not found by "Delete account". `find` by `selector` is a plain CSS query and still returns hidden elements.
+Text is matched against what a user sees, not against the page source. Hidden content (`hidden`, `display: none`, `visibility: hidden`, `opacity: 0`, `aria-hidden`) is skipped along with everything inside it, as are `<script>`, `<style>` and `<template>`, form controls contribute no text, and block-level neighbours are separate words. This is the same rule the snapshot uses to decide what to show, and `find` by text or role follows it too, so `<button>Cancel<span hidden>Delete account</span></button>` is not found by "Delete account". The text `find` and `click` report for an element is read by the same rule, so that button is reported as "Cancel". `find` by `selector` is a plain CSS query and still returns hidden elements.
 
 Text resolves to one element or fails. An exact match beats a longer label that contains the text, and a control beats plain text. When several elements still tie, the call fails with `ambiguous_target` and lists their UIDs.
 
@@ -190,7 +192,7 @@ A native `click`, `hover`, or `drag` (`native: true`) makes the same check for e
 
 ### Shadow DOM
 
-Every targeting strategy reaches into open shadow roots, so pages built on web components (Lit, Stencil, Salesforce Lightning, most design-system elements) are readable and clickable. `snapshot` follows the flattened tree the user actually sees, so content passed into a `<slot>` is reported once, where the slot places it.
+Every targeting strategy reaches into open shadow roots, so pages built on web components (Lit, Stencil, Salesforce Lightning, most design-system elements) are readable and clickable. A `type_text` or `press_key` that names no target acts on the field that has the keyboard, inside the component, rather than on the component itself, and native typing can focus a field inside one. `snapshot` follows the flattened tree the user actually sees, so content passed into a `<slot>` is reported once, where the slot places it.
 
 The events the interaction tools dispatch carry the flags a browser's own do: they bubble, can be cancelled, and cross shadow boundaries (`composed`), except where the UI Events and HTML specs say otherwise. `pointerenter` and `mouseenter` do not bubble, `input`, `change` and `dragend` cannot be cancelled, and `change` is not composed. So a listener on a shadow host, or outside the component, sees a click on a button inside it as it would a real one.
 
@@ -198,9 +200,9 @@ Closed shadow roots are unreadable by any API. Rather than reporting such an ele
 
 ### Iframes
 
-Iframe content is readable and clickable. `snapshot` returns the whole tab as one tree, hanging each frame's document on the `<iframe>` that hosts it, and `find` searches every frame.
+Iframe content is readable and clickable. `snapshot` returns the whole tab as one tree, hanging each frame's document on the `<iframe>` that hosts it, and `find` searches every frame, top frame first, with its 50 matches counted across the whole page.
 
-No tool takes a frame argument. A UID names the frame that minted it (`f3e12` is element 12 in frame 3), so targeting by UID routes automatically; targeting by selector or text searches frames in order, top frame first. Frames are matched to their host `<iframe>` by resolved `src`, and a frame whose host cannot be identified is attached to the parent tree and counted in `unmatchedFrames` rather than dropped.
+No tool takes a frame argument. A UID names the frame that minted it (`f3e12` is element 12 in frame 3), so targeting by UID routes automatically; targeting by selector or text searches frames in order, top frame first. That includes `drag` by `fromSelector` and `toSelector`, and `form_input`, which fills the first frame holding any of its fields. A drag between elements in two different frames is refused with `invalid_input`, because one gesture can't cross from one document into another. Frames are matched to their host `<iframe>` by resolved `src`, and a frame whose host cannot be identified is attached to the parent tree and counted in `unmatchedFrames` rather than dropped.
 
 A frame that will not answer at all is named in `unreachableFrames` on the root of the snapshot, one entry per frame with its `frameId` and `origin` (`null` for `about:` and sandboxed frames, which have no origin to grant). The key is absent when every frame answered. The usual cause is website access: **Always Allow on This Website** covers the top-level page only, so a page with third-party frames reads as top-frame-only until the broad grant is given. Treat a non-empty list as a partial page, since the tree is otherwise indistinguishable from a complete one.
 
@@ -407,11 +409,15 @@ Once any step has run, a failure of the batch, including its final trace or snap
 ### Dialog automation
 
 Call `handle_dialog` before triggering an alert, confirm, or prompt. It arms one
-dialog for up to 30 seconds; the next dialog consumes the policy and restores native
-APIs. Call it again to read the captured result (this does not rearm). Already-open
-native dialogs require user interaction. Navigation clears an armed policy; a
-disconnect leaves it armed only until its existing deadline. Captured fields are
-limited to 4,096 UTF-16 code units with `truncated: true` when shortened.
+dialog for up to 30 seconds and says so; the next dialog consumes the policy and
+restores native APIs. Call it again to read the captured result, which names the
+action that answered the dialog and, for a prompt, the text it answered with.
+Reading does not rearm. A call made while a dialog is armed and has not come yet
+changes nothing, whatever its own `action`: the first call's action and deadline
+stand, and the reply says how long is left. Already-open native dialogs require
+user interaction. Navigation clears an armed policy; a disconnect leaves it armed
+only until its existing deadline. Captured fields are limited to 4,096 UTF-16 code
+units with `truncated: true` when shortened.
 
 ### Capture and filter limits
 

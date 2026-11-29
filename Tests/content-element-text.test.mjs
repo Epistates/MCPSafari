@@ -19,13 +19,21 @@ function el(tag, options = {}, children = []) {
         nodeType: ELEMENT_NODE,
         tagName: tag.toUpperCase(),
         attributes: options.attributes || {},
-        hidden: false,
+        hidden: options.hidden === true,
         id: options.id || "",
         childNodes: children,
         getAttribute(name) {
             return name in this.attributes ? this.attributes[name] : null;
         },
-        getBoundingClientRect: () => ({ x: 0, y: 0, width: 10, height: 10 }),
+        getBoundingClientRect: () => ({ x: 0, y: 0, left: 0, top: 0, width: 10, height: 10 }),
+        // Enough for a click to reach the element: nothing covers it.
+        getClientRects: () => [{}],
+        scrollIntoView() {},
+        focus() {},
+        dispatchEvent: () => true,
+        closest: () => null,
+        contains: (other) => other === node,
+        getRootNode: () => ({ elementFromPoint: () => node, querySelector: () => null }),
     };
     Object.defineProperty(node, "children", {
         get: () => node.childNodes.filter((c) => c.nodeType === ELEMENT_NODE),
@@ -34,6 +42,15 @@ function el(tag, options = {}, children = []) {
         get: () => node.childNodes.map((c) => c.textContent).join(""),
     });
     return node;
+}
+
+const INLINE_TAGS = new Set(["SPAN", "B", "A"]);
+
+class FakeEvent {
+    constructor(type, options = {}) {
+        this.type = type;
+        Object.assign(this, options);
+    }
 }
 
 function loadContent(body) {
@@ -87,6 +104,8 @@ function loadContent(body) {
         document,
         Node: { ELEMENT_NODE, TEXT_NODE },
         NodeFilter: { SHOW_ELEMENT: 1, FILTER_ACCEPT: 1, FILTER_SKIP: 3 },
+        MouseEvent: FakeEvent,
+        PointerEvent: FakeEvent,
         WeakRef,
         setTimeout,
         clearTimeout,
@@ -94,7 +113,14 @@ function loadContent(body) {
             addEventListener: () => {},
             removeEventListener: () => {},
             postMessage: () => {},
-            getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+            innerWidth: 1200,
+            innerHeight: 800,
+            // Inline elements run on in the text; everything else is a block.
+            getComputedStyle: (element) => ({
+                display: INLINE_TAGS.has(element.tagName) ? "inline" : "block",
+                visibility: "visible",
+                opacity: "1",
+            }),
         },
     });
 
@@ -153,6 +179,39 @@ test("find still matches visible text", async () => {
 
     assert.equal(data.length, 1);
     assert.equal(data[0].id, "restore");
+});
+
+// A click is resolved by the text a user sees, so the result has to describe
+// the element the same way. Its raw text content named a button the agent had
+// not clicked.
+test("click reports the text a user sees, not hidden text", async () => {
+    const call = loadContent(el("body", {}, [
+        el("button", {}, [text("Cancel"), el("span", { hidden: true }, [text("Delete account")])]),
+    ]));
+
+    const { data, error } = await call("click", { text: "Cancel" });
+
+    assert.equal(error, null);
+    assert.equal(data, 'Clicked <button>: "Cancel"');
+});
+
+test("find describes an element by its rendered text", async () => {
+    const call = loadContent(el("body", {}, [
+        el("div", { id: "total" }, [
+            text("Total:"),
+            el("script", {}, [text("var price = 42;")]),
+            el("style", {}, [text(".price { color: red }")]),
+            el("span", {}, [text(" 4")]),
+            el("b", {}, [text("2")]),
+            el("p", {}, [text("incl. VAT")]),
+            el("span", { hidden: true }, [text("coupon SAVE10")]),
+        ]),
+    ]));
+
+    const { data } = await call("find", { text: "incl. VAT" });
+    const total = data.find((match) => match.id === "total");
+
+    assert.equal(total.text, "Total: 42 incl. VAT");
 });
 
 test("find rejects a call with no target argument", async () => {

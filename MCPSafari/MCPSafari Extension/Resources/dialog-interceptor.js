@@ -54,6 +54,9 @@
                 droppedDialogs++;
             }
             capturedDialogs.push({
+                // The call that reads this carries an action of its own, which
+                // says nothing about how the page was answered.
+                action: current.action,
                 type, message: bounded(message),
                 defaultValue: defaultValue === null ? null : bounded(defaultValue),
                 result: typeof result === "string" ? bounded(result) : result,
@@ -72,6 +75,16 @@
             droppedDialogs = 0;
             return { handled: true, ...dialog, alreadyHandled: true, droppedDialogs: dropped };
         }
+        // A read that comes before the dialog is not a new policy. Arming again
+        // with the read's own action turned an armed dismiss into an accept
+        // whenever the read said accept, so the page got `true` for a confirm
+        // the agent meant to refuse. Nor does it restart the 30 seconds.
+        if (policy && Date.now() < policy.expiresAt) {
+            return {
+                handled: false, armed: true, alreadyArmed: true, action: policy.action,
+                expiresInMs: policy.expiresAt - Date.now(), dialogsRemaining: 1,
+            };
+        }
         restore();
         originals = Object.fromEntries(["alert", "confirm", "prompt"].map((type) => [type, window[type]]));
         policy = {
@@ -81,7 +94,7 @@
         };
         for (const type of ["alert", "confirm", "prompt"]) window[type] = wrappers[type];
         timer = setTimeout(restore, 30_000);
-        return { handled: false, armed: true, expiresInMs: 30_000, dialogsRemaining: 1 };
+        return { handled: false, armed: true, action: policy.action, expiresInMs: 30_000, dialogsRemaining: 1 };
     };
     window.__mcpGetPendingDialogs = () => capturedDialogs.map((dialog) => ({ ...dialog }));
     window.addEventListener("pagehide", restore);

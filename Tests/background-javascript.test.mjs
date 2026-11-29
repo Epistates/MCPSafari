@@ -120,6 +120,15 @@ test("non-Error rejection surfaces its string form", async () => {
     await assert.rejects(run("return Promise.reject('boom-string')"), /boom-string/);
 });
 
+// The code is wrapped before it is compiled, and a line comment at its end ran
+// on over the closing brackets of the wrapper.
+test("code that ends in a line comment still runs", async () => {
+    const run = backgroundHarness();
+    assert.equal(await run("location.origin // where the page is"), '"https://page.example"');
+    assert.equal(await run("const a = 1;\nreturn a + 1 // done"), "2");
+    assert.equal(await run("1 + 1\n// a comment on its own line"), "2");
+});
+
 test("parse errors still surface", async () => {
     const run = backgroundHarness();
     await assert.rejects(run("const a = 1; this is not valid js; return a"), /Unexpected identifier/);

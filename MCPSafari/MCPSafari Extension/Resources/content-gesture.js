@@ -7,7 +7,7 @@
     const mcp = window.__mcpSafari;
     if (!mcp || mcp.loaded.has("gesture")) return;
     mcp.loaded.add("gesture");
-    const { aimPoint, assertPageFocused, assertReachable, dragEvent, elementAtPoint, firesKeypress, keyboardEvent, keyCode, mouseEvent, pointerEvent, resolveElement, scrollToTarget, toolError } = mcp;
+    const { aimPoint, assertPageFocused, assertReachable, deepActiveElement, dragEvent, elementAtPoint, firesKeypress, keyboardEvent, keyCode, mouseEvent, pointerEvent, resolveElement, scrollToTarget, toolError } = mcp;
 
     // --- Scroll ------------------------------------------------------
 
@@ -89,7 +89,7 @@
             metaKey: modifiers.includes("meta") || modifiers.includes("command") || modifiers.includes("cmd"),
         };
 
-        const target = document.activeElement || document.body;
+        const target = deepActiveElement() || document.body;
         target.dispatchEvent(keyboardEvent("keydown", eventOpts));
         if (firesKeypress(key, eventOpts)) {
             target.dispatchEvent(keyboardEvent("keypress", eventOpts));

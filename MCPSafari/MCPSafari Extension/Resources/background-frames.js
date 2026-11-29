@@ -47,25 +47,30 @@ function unreachableFrame(frame) {
 /** @type {UnreachableFrame} */
 const FRAME_ENUMERATION_FAILED = { frameId: null, origin: null, reason: "frame_enumeration_failed" };
 
+// The most matches one `find` returns, the cap content-target.js applies in
+// each frame. The cap is documented per call, so a page is held to it as a
+// whole; joining every frame's list let a page with four frames return 200.
+const MAX_FIND_RESULTS = 50;
+
 // A frame whose document refuses the content script (a sandboxed or already
 // unloaded one) must not fail the whole call, so a miss is set aside, but not
-// forgotten: the caller is told which frames were not searched.
-async function collectFromFrames(tabId, message) {
+// forgotten: the caller is told which frames were not searched. The frames are
+// searched top first, and those after the cap is reached are not asked at all.
+async function findAcrossFrames(tabId, message) {
     const { frames, enumerated } = await listFrames(tabId);
-    const collected = [];
+    const matches = [];
     const unreachable = enumerated ? [] : [{ ...FRAME_ENUMERATION_FAILED }];
     for (const frame of frames) {
+        if (matches.length >= MAX_FIND_RESULTS) break;
         try {
-            collected.push({
-                frameId: frame.frameId,
-                data: await sendToContentScript(tabId, message, frame.frameId),
-            });
+            const found = await sendToContentScript(tabId, message, frame.frameId);
+            matches.push(...(found || []).slice(0, MAX_FIND_RESULTS - matches.length));
         } catch (err) {
             if (frame.frameId === 0) throw err;
             unreachable.push(unreachableFrame(frame));
         }
     }
-    return { collected, unreachable };
+    return { matches, unreachable };
 }
 
 // The only failures that mean "the target is not in this frame". Anything else
@@ -124,18 +129,38 @@ async function waitInAnyFrame(tabId, message, frames) {
 // Reads the whole tab as one tree by asking each frame for its own and hanging
 // each result on the <iframe> that hosts it, so an agent sees the page the way
 // a person does instead of a top frame with holes in it.
+//
+// The node limit and the character budget are the snapshot's, not each
+// frame's: asked with the same ones, every frame spent them in full, so
+// `maxNodes` held for none but a single-frame page, and a page with enough
+// frames ran past the bridge's reply limit and failed outright instead of
+// being cut. Each frame reports what it left (`budgetLeft`), the next is asked
+// with that, and the frames after it runs out are not asked.
 async function snapshotAcrossFrames(tabId, params) {
     const { frames, enumerated } = await listFrames(tabId);
     const trees = new Map();
     const unreachable = enumerated ? [] : [{ ...FRAME_ENUMERATION_FAILED }];
+    let left = null;
+    let cut = false;
     for (const frame of frames) {
+        if (left && (left.nodes <= 0 || left.chars <= 0)) {
+            cut = true;
+            break;
+        }
+        const frameParams = left ? { ...params, maxNodes: left.nodes, charsLeft: left.chars } : params;
         try {
             const tree = await sendToContentScript(
                 tabId,
-                { action: "snapshot", params },
+                { action: "snapshot", params: frameParams },
                 frame.frameId
             );
-            if (tree) trees.set(frame.frameId, tree);
+            if (tree) {
+                if (tree.budgetLeft) left = tree.budgetLeft;
+                delete tree.budgetLeft;
+                // A frame cut short leaves the whole page short.
+                if (tree.truncated) cut = true;
+                trees.set(frame.frameId, tree);
+            }
         } catch (err) {
             if (frame.frameId === 0) throw err;
             // A subframe that will not answer leaves a hole, and a tree with a
@@ -158,6 +183,10 @@ async function snapshotAcrossFrames(tabId, params) {
     const root = trees.get(0);
     if (root) {
         spliceFrames(root, 0, childFrames, trees);
+        // Frames the budget left unread are not unreachable: they would have
+        // answered, and are missing only because the snapshot was full. The
+        // root says the tree was cut instead.
+        if (cut) root.truncated = true;
         if (unreachable.length > 0) root.unreachableFrames = unreachable;
     }
     return root;
@@ -209,7 +238,7 @@ async function dispatchToContent(action, params, message) {
     // Files being sent are held by the content script of the frame `stage_files`
     // found the target in, so everything after it about them goes to that frame.
     if (params.transfer) return sendToContentScript(params.tabId, payload, params.transfer.frameId);
-    const targetFrame = frameOfUid(params.uid) ?? frameOfUid(params.fromUid);
+    const targetFrame = frameOfTarget(params);
     if (targetFrame !== null) {
         return sendToContentScript(params.tabId, payload, targetFrame);
     }
@@ -220,19 +249,49 @@ async function dispatchToContent(action, params, message) {
     }
 
     if (action === "find") {
-        const { collected, unreachable } = await collectFromFrames(params.tabId, payload);
-        const matches = collected.flatMap((entry) => entry.data || []);
+        const { matches, unreachable } = await findAcrossFrames(params.tabId, payload);
         // A list that is silently short looks complete, so a search that left
         // frames out says which, as a snapshot does. A complete one stays a
         // plain list.
         return unreachable.length > 0 ? { matches, unreachableFrames: unreachable } : matches;
     }
 
-    if (FRAME_SEARCHING_ACTIONS.has(action) && (params.selector || params.text)) {
+    if (FRAME_SEARCHING_ACTIONS.has(action) && targetsBySearch(action, params)) {
         return sendToFirstMatchingFrame(params.tabId, payload);
     }
 
     return sendToContentScript(params.tabId, payload, 0);
+}
+
+// The frame a call's uids name, or null when it names none. A drag names two
+// elements, by either end, and one gesture cannot cross from one document into
+// another, so ends in two frames are refused here: sent to either frame, the
+// other end's uid is one that frame never minted.
+function frameOfTarget(params) {
+    const from = frameOfUid(params.fromUid);
+    const to = frameOfUid(params.toUid);
+    if (from !== null && to !== null && from !== to) {
+        const error = new Error(
+            `The two ends of the drag are in different frames (${params.fromUid} and ${params.toUid}). `
+            + "A drag can only move within one page or iframe."
+        );
+        error.code = "invalid_input";
+        error.recoveryAction = "fix_input";
+        throw error;
+    }
+    return frameOfUid(params.uid) ?? from ?? to;
+}
+
+// Whether a call names its element by something only a search can place: a
+// selector or text, which say nothing about the frame. `drag` and `form_input`
+// spell their selectors their own way, and checking only `selector` and `text`
+// sent both to the top frame alone. `form_input` fills the first frame holding
+// any of its fields, which is right, because a form lives in one document; a
+// frame where none matched has been left untouched, so moving on from it is safe.
+function targetsBySearch(action, params) {
+    if (action === "drag") return Boolean(params.fromSelector || params.toSelector);
+    if (action === "form_input") return Object.keys(params.fields || {}).length > 0;
+    return Boolean(params.selector || params.text);
 }
 
 // Acting on an element the caller named by selector or text: the element can

@@ -61,6 +61,7 @@ function loadBackground({ tokens = { [PORT]: TOKEN } } = {}) {
             onAlarm: { addListener: (listener) => { alarmListener = listener; } },
         },
         runtime: {
+            getURL: (path) => `safari-web-extension://4A1F0C2E/${path}`,
             getManifest: () => ({ version: "9.9.9" }),
             onMessage: { addListener: (listener) => runtimeListeners.push(listener) },
             sendNativeMessage: async () => Object.keys(state.tokens).length === 0
@@ -124,8 +125,9 @@ function loadBackground({ tokens = { [PORT]: TOKEN } } = {}) {
             }
             await settle();
         },
+        /// A message from the popup, the one page that sends these.
         message(message) {
-            runtimeListeners[0](message, {}, () => {});
+            runtimeListeners[0](message, { url: "safari-web-extension://4A1F0C2E/popup.html" }, () => {});
             return settle();
         },
         async authenticate(socket = sockets.at(-1)) {
