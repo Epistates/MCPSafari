@@ -34,7 +34,7 @@ struct NativePageFocusTests {
 
     /// Safari puts a profile's name before the page title in that profile's
     /// windows, so an agent working in a second profile was refused in its own
-    /// window (found at the 0.4.1 sitting).
+    /// window.
     @Test func aWindowOfAnotherProfileIsKnownWithItsProfileNameInTheTitle() {
         let profiled = Server.NativeWindowSummary(
             frame: Self.targetWindow.frame, title: "mcpsafari_test \u{2014} Nominations", url: Self.address
@@ -54,7 +54,7 @@ struct NativePageFocusTests {
 
     /// Safari measures a window's top from the top of its own display, so on a
     /// second display that isn't level with the main one the extension's
-    /// position and Accessibility's differ (974 points on the sitting's Mac).
+    /// position and Accessibility's differ (by 974 points in this layout).
     @Test func theAgentsWindowIsKnownOnADisplayThatIsNotLevelWithTheMainOne() {
         let elsewhere = Server.NativeWindowSummary(
             frame: CGRect(x: 40, y: -914, width: 1200, height: 900), title: "Nominations", url: Self.address
@@ -82,8 +82,8 @@ struct NativePageFocusTests {
 
     // MARK: Where a pointer point is on screen
 
-    /// The agent's window on the sitting's second display, which sits 974 points
-    /// above the main one: Safari's screenY put the click 974 points low.
+    /// The agent's window on a second display that sits 974 points above the
+    /// main one: Safari's screenY put the click 974 points low.
     private static let lgWindow = Server.NativeWindowSummary(
         frame: CGRect(x: -2497, y: -872, width: 1200, height: 900),
         title: "Nominations",
