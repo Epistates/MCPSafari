@@ -164,6 +164,34 @@ extension SafariMCPServer {
         )
     }
 
+    /// A failure of the wait, the end of the trace or the snapshot that follow an
+    /// action that succeeded. The action happened, so the call is not retryable,
+    /// and `retry`, which says the same call may work, becomes `inspect_error`.
+    /// Any other recovery still names what the failure itself needs.
+    static func failureAfterAction(_ failure: ToolFailure) -> ToolFailure {
+        ToolFailure(
+            code: failure.code,
+            message: failure.message,
+            retryable: false,
+            recoveryAction: failure.recoveryAction == "retry" ? "inspect_error" : failure.recoveryAction
+        )
+    }
+
+    /// How a batch fails once `completedSteps` steps have run. Their actions
+    /// happened, and running the batch again would repeat them, so it is not
+    /// retryable and sends the caller to the step results, where the step that
+    /// failed keeps its own code and recovery. A batch that ran nothing fails as
+    /// its first step did.
+    static func batchFailure(_ failure: ToolFailure, completedSteps: Int) -> ToolFailure {
+        guard completedSteps > 0 else { return failure }
+        return ToolFailure(
+            code: failure.code,
+            message: failure.message,
+            retryable: false,
+            recoveryAction: "inspect_batch_result"
+        )
+    }
+
     static func runStepsDetails(
         results: [Value],
         completedSteps: Int,

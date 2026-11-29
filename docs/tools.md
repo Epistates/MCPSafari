@@ -374,6 +374,8 @@ Every call is checked against the `inputSchema` the tool advertises before anyth
 
 `navigate` and interaction tools support `waitForSelector`, `waitForText`, and `waitTimeout` to wait after a successful action before returning. When combined with `includeSnapshot: true`, the snapshot is captured after the wait. These options, and the trace options below, are checked before the action is sent, so a malformed one is refused without anything having happened and the corrected call is safe to send again. `waitTimeout` defaults to 10 seconds and is capped at 300.
 
+A wait, trace or snapshot that fails after the action succeeded fails the call with its own `code` and `message`, beside the `result` the action returned. It is not `retryable`, because the action happened and the same call would do it again, and a `recoveryAction` of `retry` becomes `inspect_error`. Read the page, or take a `snapshot`, rather than repeating the call.
+
 ### Page traces
 
 Interaction tools support `trace: true` and `traceDuration` to return a short page trace after the action. Use `eventTypes` for an exact-match allowlist such as `["dom.mutation", "network.fetch"]`; omit it to capture all URL/history, console, fetch/XHR, and DOM mutation events during the action window.
@@ -399,6 +401,8 @@ Use `run_steps` for a fixed sequence of existing interactions and waits with a s
 Every step's arguments are validated before the first step runs, with the same checks the step's own tool makes: URL scheme, navigation action, wait length and wait options, native key combination and text length, and file arguments. A bad argument in step 3 refuses the whole batch, naming the step and tool, with nothing sent. What cannot be known up front still surfaces at run time, such as a missing element or an unreadable file.
 
 The batch stops at the first structured failure and reports `completedSteps`, `failedStep`, and ordered step results. Completed browser actions are not rolled back. Batch-level trace and snapshot options produce one trace and one final snapshot rather than one artifact per step.
+
+Once any step has run, a failure of the batch, including its final trace or snapshot, keeps the `code` and `message` but is not `retryable`, and its `recoveryAction` is `inspect_batch_result`: running the batch again would repeat the steps that ran. The failed step's own `code`, `retryable` and `recoveryAction` are in its `results` entry, so a new batch can start from `failedStep`. A batch whose first step fails has run nothing else, and fails as that step did.
 
 ### Dialog automation
 

@@ -144,7 +144,10 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
 
     let pageText = "Example Domain";
     let jsText = "42";
+    // `failAction` is refused with `failWith`, by default a site that isn't granted.
     let failAction;
+    const refusal = { error: "Fixture refusal", errorCode: "permission_required", retryable: true, recoveryAction: "ask_user" };
+    let failWith = refusal;
     // The shape the extension sends: tabs_query entries carry the browser's tab
     // fields plus `access`, and url and title only for a granted site. An
     // ungranted tab also carries `accessHint`.
@@ -276,7 +279,7 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
         // Reported on success and failure alike, null where no tab is involved.
         const resolvedTabId = untargeted.has(action) ? null : (params.tabId ?? selectedTab);
         if (action === moveSelectionAfter) selectedTab = 9;
-        if (action === failAction) return { success: false, error: "Fixture refusal", errorCode: "permission_required", retryable: true, recoveryAction: "ask_user", resolvedTabId };
+        if (action === failAction) return { success: false, ...failWith, resolvedTabId };
         const data = responseData(action, params);
         return {
             success: true,
@@ -630,19 +633,65 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
 
     // A step after a successful action can fail on its own. The failure keeps what
     // the action returned, so the caller who is told the wait timed out can still
-    // read what the click did.
+    // read what the click did. It is never retryable, whatever the wait said: the
+    // click happened, and the same call would click again.
     failAction = "wait";
     const waitFailed = await tool("click", { selector: "body", waitForSelector: "#never" }, false);
     assert.equal(waitFailed.structuredContent.code, "permission_required");
     assert.equal(waitFailed.structuredContent.result, "Completed click");
+    assert.equal(waitFailed.structuredContent.retryable, false);
+    assert.equal(waitFailed.structuredContent.recoveryAction, "ask_user");
+    failWith = { error: "Timeout waiting for text \"Thanks\"", errorCode: "wait_timeout", retryable: true, recoveryAction: "retry" };
+    const waitTimedOut = await tool("click", { selector: "body", waitForText: "Thanks" }, false);
+    failWith = refusal;
+    assert.equal(waitTimedOut.structuredContent.code, "wait_timeout");
+    assert.equal(waitTimedOut.structuredContent.result, "Completed click");
+    assert.equal(waitTimedOut.structuredContent.retryable, false);
+    assert.equal(waitTimedOut.structuredContent.recoveryAction, "inspect_error");
     failAction = "snapshot";
     const snapshotFailed = await tool("click", { selector: "body", includeSnapshot: true, waitForSelector: "body" }, false);
     assert.equal(snapshotFailed.structuredContent.result, "Completed click");
     assert.deepEqual(snapshotFailed.structuredContent.wait, { matched: true });
+    assert.equal(snapshotFailed.structuredContent.retryable, false);
+    failAction = "stop_trace";
+    const traceFailed = await tool("click", { selector: "body", trace: true, traceDuration: 0 }, false);
+    assert.equal(traceFailed.structuredContent.result, "Completed click");
+    assert.equal(traceFailed.structuredContent.retryable, false);
     failAction = "click";
     const failed = await tool("click", { selector: "body" }, false);
     assert.equal(failed.structuredContent.code, "permission_required");
+    assert.equal(failed.structuredContent.retryable, true);
     assert.equal(failed.structuredContent.recoveryAction, "ask_user");
+
+    // A batch whose first step fails has done nothing, and fails as that step did.
+    const clickStep = { tool: "click", arguments: { selector: "body" } };
+    const firstStepFailed = await tool("run_steps", { steps: [clickStep, clickStep] }, false);
+    assert.equal(firstStepFailed.structuredContent.completedSteps, 0);
+    assert.equal(firstStepFailed.structuredContent.retryable, true);
+    assert.equal(firstStepFailed.structuredContent.recoveryAction, "ask_user");
+    // Once a step has run, so has its action, and running the batch again would
+    // repeat it: the batch says to read its results instead. The step that failed
+    // keeps its own code and recovery in its entry, for a new batch from there.
+    failAction = "wait";
+    const laterStepFailed = await tool("run_steps", { steps: [clickStep, { tool: "wait", arguments: { text: "Thanks" } }] }, false);
+    assert.equal(laterStepFailed.structuredContent.code, "permission_required");
+    assert.equal(laterStepFailed.structuredContent.retryable, false);
+    assert.equal(laterStepFailed.structuredContent.recoveryAction, "inspect_batch_result");
+    assert.equal(laterStepFailed.structuredContent.completedSteps, 1);
+    assert.equal(laterStepFailed.structuredContent.failedStep, 1);
+    const ownFailure = laterStepFailed.structuredContent.results[1].result.structuredContent;
+    assert.deepEqual([ownFailure.code, ownFailure.retryable, ownFailure.recoveryAction], ["permission_required", true, "ask_user"]);
+    // The same goes for the trace and snapshot taken after every step has run.
+    for (const [action, options] of [["stop_trace", { trace: true, traceDuration: 0 }], ["snapshot", { includeSnapshot: true }]]) {
+        failAction = action;
+        const afterSteps = await tool("run_steps", { steps: [clickStep, clickStep], ...options }, false);
+        assert.equal(afterSteps.structuredContent.code, "permission_required", action);
+        assert.equal(afterSteps.structuredContent.retryable, false, action);
+        assert.equal(afterSteps.structuredContent.recoveryAction, "inspect_batch_result", action);
+        assert.equal(afterSteps.structuredContent.completedSteps, 2, action);
+        assert.equal(afterSteps.structuredContent.failedStep, null, action);
+    }
+    failAction = undefined;
     await connect("work", () => ({ success: false, error: "Profile unavailable" }));
     const partial = await tool("tabs_context");
     assert.equal(partial.structuredContent.tabs.length, 1);

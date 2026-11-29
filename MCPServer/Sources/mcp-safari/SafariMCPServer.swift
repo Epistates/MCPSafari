@@ -1146,7 +1146,10 @@ actor SafariMCPServer {
             }
         }
 
-        var details = Self.runStepsDetails(results: results, completedSteps: plan.steps.count)
+        // Every step has run, so a trace or snapshot that fails now fails a batch
+        // whose actions all happened.
+        let completedSteps = plan.steps.count
+        var details = Self.runStepsDetails(results: results, completedSteps: completedSteps)
         if let traceSession {
             do {
                 let traceResponse = try await stopTraceResponse(traceSession, batchArgs)
@@ -1154,10 +1157,12 @@ actor SafariMCPServer {
                 content.append(Self.textContent("--- Page Trace ---\n\(traceText)"))
                 details["trace"] = Self.structuredPayload(traceResponse.data)
                 guard traceResponse.success else {
-                    return Self.failureResult(traceResponse.toolFailure, content: content, details: details)
+                    let failure = Self.batchFailure(traceResponse.toolFailure, completedSteps: completedSteps)
+                    return Self.failureResult(failure, content: content, details: details)
                 }
             } catch {
-                return Self.failureResult(toolFailure(for: error), content: content, details: details)
+                let failure = Self.batchFailure(toolFailure(for: error), completedSteps: completedSteps)
+                return Self.failureResult(failure, content: content, details: details)
             }
         }
 
@@ -1168,10 +1173,12 @@ actor SafariMCPServer {
                 content.append(Self.textContent("--- Page Snapshot ---\n\(snapshotText)"))
                 details["snapshot"] = Self.structuredPayload(snapshot.data)
                 guard snapshot.success else {
-                    return Self.failureResult(snapshot.toolFailure, content: content, details: details)
+                    let failure = Self.batchFailure(snapshot.toolFailure, completedSteps: completedSteps)
+                    return Self.failureResult(failure, content: content, details: details)
                 }
             } catch {
-                return Self.failureResult(toolFailure(for: error), content: content, details: details)
+                let failure = Self.batchFailure(toolFailure(for: error), completedSteps: completedSteps)
+                return Self.failureResult(failure, content: content, details: details)
             }
         }
 
@@ -1203,7 +1210,11 @@ actor SafariMCPServer {
                 content.append(Self.textContent("--- Page Trace ---\nFailed to stop trace: \(error)"))
             }
         }
-        return Self.failureResult(failure, content: content, details: details)
+        return Self.failureResult(
+            Self.batchFailure(failure, completedSteps: completedSteps),
+            content: content,
+            details: details
+        )
     }
 
     private func handleWait(_ args: [String: Value]) async throws -> CallTool.Result {
@@ -1271,7 +1282,8 @@ actor SafariMCPServer {
         var details: [String: Value] = ["result": Self.structuredPayload(response.data)]
         // A step after the action can fail when the action itself did not. The
         // failure carries everything gathered so far in `details`, so a caller
-        // told the wait timed out can still read what the click returned.
+        // told the wait timed out can still read what the click returned, and
+        // it is never retryable, since the action happened.
         guard response.success else {
             details["result"] = nil // the action failed; the failure is its result
             if let traceSession {
@@ -1290,7 +1302,7 @@ actor SafariMCPServer {
                     content.append(Self.textContent("--- Page Trace ---\n\(responseText(traceResponse))"))
                     details["trace"] = Self.structuredPayload(traceResponse.data)
                 }
-                return Self.failureResult(waitResponse.toolFailure, content: content, details: details)
+                return Self.failureResult(Self.failureAfterAction(waitResponse.toolFailure), content: content, details: details)
             }
             content.append(Self.textContent(responseText(waitResponse)))
             details["wait"] = Self.structuredPayload(waitResponse.data)
@@ -1301,7 +1313,7 @@ actor SafariMCPServer {
             details["trace"] = Self.structuredPayload(traceResponse.data)
             content.append(Self.textContent("--- Page Trace ---\n\(responseText(traceResponse))"))
             guard traceResponse.success else {
-                return Self.failureResult(traceResponse.toolFailure, content: content, details: details)
+                return Self.failureResult(Self.failureAfterAction(traceResponse.toolFailure), content: content, details: details)
             }
         }
 
@@ -1311,7 +1323,7 @@ actor SafariMCPServer {
             let snapText = responseText(snapResponse)
             content.append(Self.textContent("--- Page Snapshot ---\n\(snapText)"))
             guard snapResponse.success else {
-                return Self.failureResult(snapResponse.toolFailure, content: content, details: details)
+                return Self.failureResult(Self.failureAfterAction(snapResponse.toolFailure), content: content, details: details)
             }
         }
 
