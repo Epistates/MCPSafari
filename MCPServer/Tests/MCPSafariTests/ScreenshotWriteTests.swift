@@ -89,6 +89,25 @@ struct ScreenshotWriteTests {
         #expect(try mode(shot) == 0o644)
     }
 
+    /// A frame is never a program, so only the permission bits carry over, not
+    /// setuid, setgid or sticky.
+    @Test func onlyThePermissionBitsOfTheOldFrameCarryOver() throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let shot = root.appendingPathComponent("shot.png")
+        try png.write(to: shot)
+        try #require(chmod(shot.path, 0o4755) == 0)
+        var before = stat()
+        try #require(lstat(shot.path, &before) == 0 && before.st_mode & 0o7777 == 0o4755, "setuid could not be set here")
+
+        _ = try SafariMCPServer.writeCapture(newer, to: shot.path, protectedRoots: [])
+
+        var after = stat()
+        #expect(lstat(shot.path, &after) == 0)
+        #expect(after.st_mode & 0o7777 == 0o755)
+    }
+
     @Test func aSymlinkIsNotFollowedAndNotReplaced() throws {
         let root = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

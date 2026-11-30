@@ -139,11 +139,15 @@ struct NativePointerGuardTests {
         private let lock = NSLock()
         private var events: [String] = []
         private var fronts = 0
+        private var lockChecks = 0
         let loseFrontOnCheck: Int?
+        /// The screen counts as locked from this lock check on, counted from one.
+        let lockedFromCheck: Int?
         let onPost: (@Sendable (Int) -> Void)?
 
-        init(loseFrontOnCheck: Int? = nil, onPost: (@Sendable (Int) -> Void)? = nil) {
+        init(loseFrontOnCheck: Int? = nil, lockedFromCheck: Int? = nil, onPost: (@Sendable (Int) -> Void)? = nil) {
             self.loseFrontOnCheck = loseFrontOnCheck
+            self.lockedFromCheck = lockedFromCheck
             self.onPost = onPost
         }
 
@@ -151,6 +155,12 @@ struct NativePointerGuardTests {
 
         var pointer: SafariMCPServer.NativePointer {
             .init(
+                screenIsLocked: { [self] in
+                    lock.withLock {
+                        lockChecks += 1
+                        return lockedFromCheck.map { lockChecks >= $0 } ?? false
+                    }
+                },
                 safariIsFrontmost: { [self] in
                     lock.withLock {
                         fronts += 1
@@ -217,6 +227,57 @@ struct NativePointerGuardTests {
         }
         #expect(failed?.message.contains("not the frontmost application") == true)
         #expect(fake.posted.isEmpty)
+    }
+
+    // While the Mac is locked, a real pointer event could land on the lock
+    // screen rather than the page.
+    @Test func noPointerEventGoesOutWhileTheScreenIsLocked() async {
+        let fake = FakePointer(lockedFromCheck: 1)
+        let failures = [
+            await failure {
+                try await SafariMCPServer.moveNativePointer(to: CGPoint(x: 90, y: 10), windows: overSafari, pointer: fake.pointer)
+            },
+            await failure {
+                try await SafariMCPServer.clickNativePointer(at: CGPoint(x: 90, y: 10), windows: overSafari, pointer: fake.pointer)
+            },
+            await failure {
+                try await SafariMCPServer.dragNativePointer(
+                    from: CGPoint(x: 10, y: 10), to: CGPoint(x: 90, y: 10), windows: overSafari, pointer: fake.pointer
+                )
+            },
+        ]
+        #expect(fake.posted.isEmpty)
+        for failed in failures {
+            #expect(failed?.code == "native_input_focus_lost")
+            #expect(failed?.retryable == true)
+            #expect(failed?.message.contains("The screen is locked, so nothing was sent") == true)
+        }
+    }
+
+    @Test func aClickWhoseScreenLocksOnTheWayDoesNotPress() async {
+        let fake = FakePointer(lockedFromCheck: 2)
+        let failed = await failure {
+            try await SafariMCPServer.clickNativePointer(at: CGPoint(x: 90, y: 10), windows: overSafari, pointer: fake.pointer)
+        }
+        #expect(!fake.posted.isEmpty, "the move went out before the lock")
+        #expect(!fake.posted.contains { $0.hasPrefix("\(CGEventType.leftMouseDown.rawValue):") })
+        #expect(failed?.message.contains("The screen locked during native input") == true)
+    }
+
+    @Test func aKeyIsNotPressedWhileTheScreenIsLocked() async {
+        let combo = SafariMCPServer.NativeKeyCombo(keyCode: 36, flags: [], label: "Enter")
+        let sent = OSAllocatedUnfairLock(initialState: [CGKeyCode]())
+        let keyboard = SafariMCPServer.NativeKeyboard(
+            screenIsLocked: { true },
+            safariIsFrontmost: { true },
+            postText: { _ in },
+            postKey: { code, _ in sent.withLock { $0.append(code) } }
+        )
+        let failed = await failure { try await SafariMCPServer.pressNativeKey(combo, keyboard: keyboard) }
+
+        #expect(sent.withLock { $0 }.isEmpty)
+        #expect(failed?.retryable == true)
+        #expect(failed?.message.contains("The screen is locked, so nothing was sent") == true)
     }
 
     @Test func aDragPressesMovesAndReleases() async throws {
@@ -395,5 +456,42 @@ struct NativePointerGuardTests {
 
         #expect(sent.withLock { $0 } == [36])
         #expect(failed?.message.contains("some events may have gone to another application") == true)
+    }
+
+    // Safari being in front says nothing about where its keyboard is. With the
+    // address bar, the find bar or a menu holding it, the key went there.
+    @Test func aKeyIsNotPressedWhenTheKeyboardIsOutsideThePage() async {
+        let combo = SafariMCPServer.NativeKeyCombo(keyCode: 36, flags: [], label: "Enter")
+        let sent = OSAllocatedUnfairLock(initialState: [CGKeyCode]())
+        let keyboard = SafariMCPServer.NativeKeyboard(
+            safariIsFrontmost: { true },
+            keyboardPlace: { .outsidePage },
+            postText: { _ in },
+            postKey: { code, _ in sent.withLock { $0.append(code) } }
+        )
+        let failed = await failure { try await SafariMCPServer.pressNativeKey(combo, keyboard: keyboard) }
+
+        #expect(sent.withLock { $0 }.isEmpty)
+        #expect(failed?.code == "native_input_focus_lost")
+        #expect(failed?.retryable == true)
+        #expect(failed?.message.contains("Keyboard focus is not in the page") == true)
+    }
+
+    // A key that moves the keyboard out of the page on purpose, such as Tab at
+    // the end of it or Command+L, is what native press_key is for, so only the
+    // check before the key asks where the keyboard is.
+    @Test func aKeyThatMovesTheKeyboardOutOfThePageStillSucceeds() async throws {
+        let combo = SafariMCPServer.NativeKeyCombo(keyCode: 48, flags: [], label: "Tab")
+        let places = OSAllocatedUnfairLock(initialState: 0)
+        let keyboard = SafariMCPServer.NativeKeyboard(
+            safariIsFrontmost: { true },
+            keyboardPlace: { places.withLock { $0 += 1; return $0 == 1 ? .page(nil) : .outsidePage } },
+            postText: { _ in },
+            postKey: { _, _ in }
+        )
+        let message = try await SafariMCPServer.pressNativeKey(combo, keyboard: keyboard)
+
+        #expect(message == "Pressed Tab with native input")
+        #expect(places.withLock { $0 } == 1)
     }
 }

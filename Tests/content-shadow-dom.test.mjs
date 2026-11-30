@@ -63,11 +63,14 @@ function el(tag, options = {}, children = []) {
         scrollIntoView() { lastScrolled = node; },
         closest: () => null,
         contains: (other) => other === node,
-        focus() {},
-        dispatchEvent() {
+        focus() { focused = node; },
+        dispatchEvent(event) {
             node.clicked += 1;
+            node.events.push(event.type);
             return true;
         },
+        events: [],
+        ...options.props,
     };
     Object.defineProperty(node, "children", {
         get: () => node.childNodes.filter((c) => c.nodeType === ELEMENT_NODE),
@@ -75,12 +78,20 @@ function el(tag, options = {}, children = []) {
     Object.defineProperty(node, "textContent", {
         get: () => node.childNodes.map((c) => c.textContent ?? "").join(""),
     });
+    // WebKit's innerText reads the light tree only: nothing inside an open
+    // shadow root is in it, which is what these fixtures are about.
+    Object.defineProperty(node, "innerText", { get: () => node.textContent, configurable: true });
+    for (const child of children) if (child.nodeType === ELEMENT_NODE) child.parentElement = node;
     node.getRootNode = () => node.ownerRoot || documentRef;
     if (options.slot) {
+        // `assigned` may hold text nodes as well as elements, as a slot's
+        // assigned nodes do. Flattened, a slot with nothing assigned gives its
+        // own children, its fallback content.
+        const assigned = options.assigned || [];
+        const flattened = (flatten) => (assigned.length ? assigned : (flatten ? node.childNodes : []));
+        node.assignedNodes = ({ flatten } = {}) => flattened(flatten);
         node.assignedElements = ({ flatten } = {}) =>
-            options.assigned && options.assigned.length
-                ? options.assigned
-                : (flatten ? node.children : []);
+            flattened(flatten).filter((child) => child.nodeType === ELEMENT_NODE);
     }
     return addQueries(node);
 }
@@ -100,8 +111,25 @@ function shadowRoot(children) {
 
 function attachShadow(host, children) {
     host.shadowRoot = shadowRoot(children);
-    for (const child of children) markRoot(child, host.shadowRoot);
+    host.shadowRoot.host = host;
+    Object.defineProperty(host.shadowRoot, "activeElement", { get: () => retarget(focused, host.shadowRoot) });
+    for (const child of children) {
+        markRoot(child, host.shadowRoot);
+        // A shadow root's top-level elements have no parent element; their
+        // parent node is the root.
+        child.parentNode = host.shadowRoot;
+    }
     return host;
+}
+
+// What `activeElement` reports, per the HTML spec: the focused element
+// retargeted against the root that asks, so the document sees the shadow host
+// and never the field inside it that has the keyboard.
+function retarget(node, scope) {
+    for (let current = node; current; current = current.ownerRoot?.host) {
+        if ((current.ownerRoot || documentRef) === scope) return current;
+    }
+    return null;
 }
 
 function markRoot(node, root) {
@@ -112,6 +140,8 @@ function markRoot(node, root) {
 let documentRef;
 // Nothing covers anything in these fixtures: a hit lands on the scrolled-to element.
 let lastScrolled = null;
+// The element that has the keyboard, wherever it is.
+let focused = null;
 
 // The click path constructs real event objects; only the type and the options
 // matter to these fixtures.
@@ -122,12 +152,37 @@ class FakeEvent {
     }
 }
 
+// As in the DOM, an observer hears of a change only through a node it
+// observes, and observing the document's subtree does not reach into a shadow
+// root: each root has to be observed in its own right.
+class FakeMutationObserver {
+    static all = new Set();
+    constructor(callback) {
+        this.callback = callback;
+        this.targets = new Set();
+        this.records = [];
+        FakeMutationObserver.all.add(this);
+    }
+    observe(target) { this.targets.add(target); }
+    disconnect() { this.targets.clear(); }
+    takeRecords() { return this.records.splice(0); }
+}
+
+/** The page changes something inside `root`, the body or a shadow root. */
+function mutateIn(root) {
+    for (const observer of FakeMutationObserver.all) {
+        if (observer.targets.has(root)) observer.records.push({ type: "childList", target: root });
+    }
+}
+
 function loadContent(body) {
     let listener;
+    focused = null;
     const document = {
         body,
         documentElement: body,
-        activeElement: null,
+        get activeElement() { return retarget(focused, documentRef); },
+        hasFocus: () => true,
         elementFromPoint: () => null,
         getElementById: () => null,
         createTreeWalker(root, _show, filter) {
@@ -162,6 +217,11 @@ function loadContent(body) {
         MouseEvent: FakeEvent,
         PointerEvent: FakeEvent,
         KeyboardEvent: FakeEvent,
+        HTMLInputElement: class {},
+        HTMLTextAreaElement: class {},
+        DragEvent: FakeEvent,
+        DataTransfer: class {},
+        MutationObserver: FakeMutationObserver,
         WeakRef,
         setTimeout,
         clearTimeout,
@@ -261,6 +321,31 @@ test("slotted light content is reported once, not twice", async () => {
     assert.equal(spans[0].text, "Buy now");
 });
 
+// `<my-btn>Save</my-btn>`, whose shadow root is `<button><slot></slot></button>`:
+// the slot shows the host's text, not its own fallback children.
+test("slotted text is reported where the slot puts it", async () => {
+    const label = textNode("Save");
+    const slot = el("slot", { slot: true, assigned: [label] });
+    const button = el("button", {}, [slot]);
+    const host = attachShadow(el("my-btn", {}, [label]), [button]);
+    const call = loadContent(el("body", {}, [host]));
+
+    const { data: tree } = await call("snapshot", {});
+    const withText = flatten(tree).filter((node) => node.text);
+
+    assert.deepEqual(withText.map((node) => [node.tag, node.text]), [["slot", "Save"]]);
+});
+
+test("a slot with nothing assigned reports its fallback text", async () => {
+    const slot = el("slot", { slot: true }, [textNode("Default label")]);
+    const host = attachShadow(el("my-btn"), [el("button", {}, [slot])]);
+    const call = loadContent(el("body", {}, [host]));
+
+    const { data: tree } = await call("snapshot", {});
+
+    assert.equal(flatten(tree).find((node) => node.tag === "slot")?.text, "Default label");
+});
+
 test("a closed shadow root is marked instead of reading as an empty element", async () => {
     // A custom element that occupies space while reporting no content of its
     // own is rendering something behind a closed root.
@@ -275,6 +360,51 @@ test("a closed shadow root is marked instead of reading as an empty element", as
     assert.equal(node.shadowClosed, true);
 });
 
+// <my-field> wraps its input in an open shadow root, as Shoelace, Lightning and
+// most design-system text fields do.
+function fieldFixture() {
+    const input = el("input", { id: "inner", props: { type: "text", value: "", disabled: false, readOnly: false } });
+    const host = attachShadow(el("my-field"), [input]);
+    return { body: el("body", {}, [host]), input, host };
+}
+
+test("native typing focuses a field inside a shadow root", async () => {
+    const { body } = fieldFixture();
+    const call = loadContent(body);
+
+    const response = await call("prepare_native_input", { selector: "#inner" });
+
+    // The document's activeElement is the host, so checking it alone refused
+    // every such field as one that would not take focus, and called that retryable.
+    assert.equal(response.errorCode, undefined, response.error);
+    assert.equal(response.data, "Focused <input> for native typing");
+});
+
+test("typing with no target reaches the field inside a shadow root that has focus", async () => {
+    const { body, input, host } = fieldFixture();
+    const call = loadContent(body);
+    input.focus();
+
+    const native = await call("prepare_native_input", {});
+    const synthetic = await call("type_text", { text: "hi" });
+
+    assert.equal(native.data, "Focused <input> for native typing");
+    assert.equal(synthetic.data, "Typed 2 character(s) into <input>");
+    assert.equal(input.value, "hi");
+    assert.equal(host.value, undefined);
+});
+
+test("press_key goes to the field inside a shadow root that has focus", async () => {
+    const { body, input, host } = fieldFixture();
+    const call = loadContent(body);
+    input.focus();
+
+    await call("press_key", { key: "a" });
+
+    assert.deepEqual(input.events, ["keydown", "keypress", "keyup"]);
+    assert.deepEqual(host.events, []);
+});
+
 test("an ordinary element with no shadow root is not marked closed", async () => {
     const body = el("body", {}, [el("div", {}, [textNode("plain")]), el("span")]);
     const call = loadContent(body);
@@ -283,4 +413,97 @@ test("an ordinary element with no shadow root is not marked closed", async () =>
     for (const node of flatten(tree)) {
         assert.equal(node.shadowClosed, undefined, `${node.tag} was wrongly marked closed`);
     }
+});
+
+// ─── Page text ───────────────────────────────────────────────────────
+
+// WebKit's `body.innerText` leaves out open shadow roots, and `wait` and
+// `read_page` read the page through it: a wait for a component's text ran out
+// its whole timeout, and the page's text read as if its components were empty.
+function statusFixture() {
+    const status = el("p", { id: "status" }, [textNode("Shadow status text")]);
+    const host = attachShadow(el("status-bar"), [status]);
+    const body = el("body", {}, [el("h1", {}, [textNode("Checkout")]), host, el("p", {}, [textNode("Footer")])]);
+    return body;
+}
+
+test("wait for text inside an open shadow root finds it", async () => {
+    const call = loadContent(statusFixture());
+
+    const response = await call("wait", { text: "Shadow status text", timeout: 0.5 });
+
+    assert.equal(response.error, null);
+    assert.equal(response.data, 'Text found: "Shadow status text"');
+});
+
+test("wait for text matches as find does, ignoring case and line wrapping", async () => {
+    const call = loadContent(el("body", {}, [el("p", {}, [textNode("Order\n      PLACED")])]));
+
+    assert.equal((await call("wait", { text: "order placed", timeout: 0.5 })).error, null);
+    const missing = await call("wait", { text: "Order shipped", timeout: 0.3 });
+    assert.equal(missing.errorCode, "wait_timeout");
+});
+
+test("wait for text does not see text the page hides", async () => {
+    const hidden = el("p", {}, [textNode("Saved")]);
+    hidden.hidden = true;
+    const call = loadContent(el("body", {}, [hidden]));
+
+    assert.equal((await call("wait", { text: "Saved", timeout: 0.3 })).errorCode, "wait_timeout");
+});
+
+test("read_page text includes open shadow roots, where they sit on the page", async () => {
+    const call = loadContent(statusFixture());
+
+    const { data } = await call("read_page", { format: "text" });
+
+    assert.equal(data, "Checkout\nShadow status text\nFooter");
+});
+
+test("read_page text on a page without shadow roots is the page's own innerText", async () => {
+    const body = el("body", {}, [el("p", {}, [textNode("Plain")])]);
+    Object.defineProperty(body, "innerText", { value: "Plain\n\nas laid out" });
+    const call = loadContent(body);
+
+    assert.equal((await call("read_page", { format: "text" })).data, "Plain\n\nas laid out");
+});
+
+// ─── Drag ────────────────────────────────────────────────────────────
+
+// A drag that nothing reacted to fails, so that a page which ignored the
+// synthetic gesture is not reported as dragged. It watched the document only,
+// and a list that reorders itself inside its own shadow root was reported as
+// not reacting, with native input as the recovery: a second drag on an item
+// that had already moved.
+function listFixture({ dropChanges }) {
+    const a = el("li", { id: "a" }, [textNode("a")]);
+    const b = el("li", { id: "b" }, [textNode("b")]);
+    const host = attachShadow(el("my-list"), [a, b]);
+    const body = el("body", {}, [host]);
+    b.dispatchEvent = (event) => {
+        if (event.type === "drop") mutateIn(dropChanges === "shadow" ? host.shadowRoot : body);
+        return true;
+    };
+    return body;
+}
+
+test("a drag whose drop changes only a shadow root succeeds", async () => {
+    const call = loadContent(listFixture({ dropChanges: "shadow" }));
+
+    const response = await call("drag", { fromSelector: "#a", toSelector: "#b", force: true });
+
+    assert.equal(response.error, null);
+    assert.equal(response.data, "Dragged <li> to <li>");
+});
+
+test("a drag still hears a change in the document, and lets go of every root it watched", async () => {
+    const call = loadContent(listFixture({ dropChanges: "document" }));
+    const before = new Set(FakeMutationObserver.all);
+
+    const response = await call("drag", { fromSelector: "#a", toSelector: "#b", force: true });
+
+    assert.equal(response.error, null);
+    const dragObservers = [...FakeMutationObserver.all].filter((observer) => !before.has(observer));
+    assert.equal(dragObservers.length, 1);
+    assert.equal(dragObservers[0].targets.size, 0);
 });

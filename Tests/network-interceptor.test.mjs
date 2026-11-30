@@ -14,20 +14,51 @@ function loadInterceptor({ observerThrows = false } = {}) {
 
     // Stands in for the browser's own: it records what the wrapper hands down.
     class XMLHttpRequest {
-        constructor() { this.listeners = []; this.status = 200; this.statusText = "OK"; }
-        open(...args) { this.opened = args; }
+        constructor() {
+            this.listeners = [];
+            this.readyState = 0;
+            this.status = 0;
+            this.statusText = "";
+            this.responseType = "";
+            this.responseText = "";
+        }
+
+        // As the native one does: a request in flight is dropped without an
+        // event, and the object reads as freshly opened.
+        open(...args) {
+            this.opened = args;
+            this.readyState = 1;
+            this.status = 0;
+            this.statusText = "";
+            this.responseText = "";
+        }
+
         send() {}
         addEventListener(type, listener, options) {
             this.listeners.push({ type, listener, once: Boolean(options && options.once) });
         }
 
-        /** Fires an event the way the browser does: once-listeners are spent by it. */
+        /**
+         * Fires an event the way the browser does: the page's own `on…` handler,
+         * set before the request was sent, runs ahead of listeners added since,
+         * and once-listeners are spent by it.
+         */
         emit(type) {
+            if (typeof this[`on${type}`] === "function") this[`on${type}`]();
             for (const entry of [...this.listeners]) {
                 if (entry.type !== type) continue;
                 if (entry.once) this.listeners.splice(this.listeners.indexOf(entry), 1);
                 entry.listener();
             }
+        }
+
+        /** Completes the request in the order the browser reports it. */
+        finish(status = 200, body = "") {
+            this.readyState = 4;
+            this.status = status;
+            this.statusText = status === 200 ? "OK" : "";
+            this.responseText = body;
+            for (const type of ["readystatechange", "load", "loadend"]) this.emit(type);
         }
     }
 
@@ -332,7 +363,7 @@ test("XMLHttpRequest.open with a lowercase method is captured upper-cased", () =
 
     xhr.open("post", "https://example.test/api/feed");
     xhr.send();
-    xhr.emit("loadend");
+    xhr.finish();
 
     assert.deepEqual(readNetwork(window, { type: "xhr" }).map((r) => [r.method, r.url]), [
         ["POST", "https://example.test/api/feed"],
@@ -349,7 +380,7 @@ test("an XMLHttpRequest the page reuses records each request once", () => {
     for (const path of ["one", "two", "three"]) {
         xhr.open("GET", `https://example.test/api/${path}`);
         xhr.send();
-        xhr.emit("loadend");
+        xhr.finish();
     }
 
     assert.deepEqual(readNetwork(window, { type: "xhr" }).map((r) => r.url), [
@@ -357,6 +388,69 @@ test("an XMLHttpRequest the page reuses records each request once", () => {
         "https://example.test/api/two",
         "https://example.test/api/three",
     ]);
+});
+
+const xhrRecords = (window) => readNetwork(window, { type: "xhr" })
+    .map(({ url, status, responseSize, error }) => ({ url, status, responseSize, ...(error ? { error } : {}) }));
+
+// A polling loop reuses its XHR from the handler that hears the last one end.
+// That handler runs before the capture's own `loadend`, so by the time the
+// capture looked, the object already described the next request: the first was
+// recorded as the second, still in flight, twice, and the second never at all.
+for (const handler of ["onload", "onreadystatechange"]) {
+    test(`a page that sends the next request from ${handler} records each once`, () => {
+        const { window, XMLHttpRequest } = loadInterceptor();
+        const xhr = new XMLHttpRequest();
+        let sentNext = false;
+        xhr[handler] = () => {
+            if (xhr.readyState !== 4 || sentNext) return;
+            sentNext = true;
+            xhr.open("POST", "https://example.test/api/b");
+            xhr.send();
+        };
+
+        xhr.open("GET", "https://example.test/api/a");
+        xhr.send();
+        xhr.finish(200, "four");
+        xhr.finish(200, "twelve bytes");
+
+        assert.deepEqual(xhrRecords(window), [
+            { url: "https://example.test/api/a", status: 200, responseSize: 4 },
+            { url: "https://example.test/api/b", status: 200, responseSize: 12 },
+        ]);
+    });
+}
+
+test("re-opening a request in flight records it as aborted and the next one once", () => {
+    // `open` drops a request in flight and fires nothing for it, so its end
+    // is only ever seen here.
+    const { window, XMLHttpRequest } = loadInterceptor();
+    const xhr = new XMLHttpRequest();
+
+    xhr.open("GET", "https://example.test/api/a");
+    xhr.send();
+    xhr.readyState = 3;
+    xhr.status = 200;
+    xhr.open("GET", "https://example.test/api/b");
+    xhr.send();
+    xhr.finish(200, "done");
+
+    assert.deepEqual(xhrRecords(window), [
+        { url: "https://example.test/api/a", status: 0, responseSize: 0, error: "Aborted: the page opened the request again before it finished" },
+        { url: "https://example.test/api/b", status: 200, responseSize: 4 },
+    ]);
+});
+
+test("an XMLHttpRequest opened twice before it was sent records only what it sent", () => {
+    const { window, XMLHttpRequest } = loadInterceptor();
+    const xhr = new XMLHttpRequest();
+
+    xhr.open("GET", "https://example.test/api/never-sent");
+    xhr.open("GET", "https://example.test/api/sent");
+    xhr.send();
+    xhr.finish(200, "ok");
+
+    assert.deepEqual(xhrRecords(window).map((r) => r.url), ["https://example.test/api/sent"]);
 });
 
 test("XMLHttpRequest.open tolerates a url that cannot become a string", () => {

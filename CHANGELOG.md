@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.4.3] - 2026-11-29
+### Security
+- `navigate` and `tabs_create` accept a `file:` URL only as `file:///` (or `file://localhost/`) followed by an absolute path, and send Safari the path they checked rather than the string they were given. A `file:` URL with no slashes was read as a path relative to the server's folder by the check and as an absolute path by Safari, so it could point Safari at MCPSafari's token. A hard link to the token is refused as the token itself.
+- `find` and `click` no longer show the text of a sensitive `<textarea>`, such as a pre-filled recovery code, which `snapshot` already withheld.
+- The extension's connection controls answer only its own toolbar popup. Code run by `javascript_tool` on a page with a strict Content Security Policy runs in the extension's isolated world, and could list or close other sessions' connections.
+- A web page that keeps trying to connect to MCPSafari is logged once every 30 seconds, as the security notes promised, rather than twice per attempt, which let any page flood the MCP client's log.
+
+### Changed
+- `close_tab` closes only tabs an agent opened: tabs opened with `tabs_create`, and tabs a page in one of those opened, such as a sign-in popup. Any other tab may be yours, with work in it, so it stays open and the call fails with `tab_not_owned`, telling the agent to ask you. When `tabs_create` with `newWindow` can't tell which tab it opened, its tab counts as the agent's only if Safari named the new window and reports the tab within a few seconds; otherwise the agent is told to ask you to close the window. Tabs opened before this version, or before Safari last restarted, count as yours. A tab that has already closed is reported as `tab_closed`.
+- A failure after a tool's action already ran, because the wait, page trace or snapshot after it failed, is no longer `retryable`, and its `retry` becomes `inspect_error`. Once any step of a `run_steps` batch has run, a batch failure is not `retryable` and its `recoveryAction` is `inspect_batch_result`, with the failed step's own code and recovery in its `results` entry. Retrying as the old contract invited repeated actions that had already happened, such as a submitted order.
+- `type_text` without `native` reports how many characters it typed, as native typing does, rather than repeating the text, which could be a password.
+- `wait` for text and `waitForText` match the way `find` does, ignoring letter case and spacing.
+- `handle_dialog`'s `action` is optional. A call with it arms the next dialog, replacing any action armed before and restarting the 30 seconds, so an agent can change its mind. A call without it only reads what is armed. A call that finds a captured result returns it and arms nothing, whatever it says, so a read can't open a new window in which the next dialog is answered for you. `promptText` without `action` is refused. With a Safari extension older than the server, a call without `action` fails with `extension_outdated` and asks you to update the MCPSafari app, instead of arming a dialog as that extension would.
+- Native `press_key` also refuses Command+Option+D, Command+Option+8, Command+F5, Control+Command+F, Command+`, Command+, and Command+Shift+/, and Control with F1, F2, F4, F5, F6, F7 or F8. These change a Mac-wide setting, such as Dock hiding, VoiceOver or Zoom, or move the keyboard or the window out of the page.
+- `tabs_create`, `select_tab`, `scroll`, `hover` and `resize_window` are marked as not destructive, and `select_tab` and `resize_window` as idempotent, so clients stop asking for confirmation before them. The server no longer advertises MCP logging, which it never supported.
+- An unknown `MCP_SAFARI_LOG_LEVEL` stops the server with a message, as an unknown `--log-level` does, rather than being ignored.
+
+### Added
+- `tabs_create` reports `navigatedTo` when the tab ends up on a different page than the one requested, such as after a redirect to a sign-in page.
+
+### Fixed
+- `handle_dialog` says when it has armed the next dialog, instead of "No pending dialog found", and a captured dialog reports the action that actually answered it and what a prompt was answered with.
+- `drag` by selector and `form_input` find elements inside iframes; both used to look in the top frame only. A drag between two frames, or a native drag with either end in an iframe, is refused with `invalid_input`.
+- `find` returns at most 50 matches per page, however many iframes it has. `snapshot`'s `maxNodes` and 2,000,000-character budget cover all frames together, so a heavily framed page is marked `truncated` instead of failing with `response_too_large`. The top frame is always read first, so a large iframe can't use up the budget or the 50 matches before the page itself is read.
+- On pages built from web components, native `type_text` can focus a field inside a shadow root, where it always failed, and `type_text` and `press_key` with no target act on the focused field rather than the component. `wait` for text, `waitForText` and `read_page` text include text inside open shadow roots, a `drag` that changes only a component's own contents no longer fails with `input_not_applied`, and a snapshot shows the text a slot displays, so a button labelled through a slot is no longer empty.
+- `snapshot`, `find` and `click` see a visible element inside a `visibility: hidden` parent, including on a page that hides its whole body until its app is ready, which gave an empty snapshot. `find`, `click` and `snapshot` describe an element by the text a user sees, so hidden text and script or style source no longer appear: a button with a hidden "Delete account" label reads as "Cancel". A snapshot cut 30 levels deep is marked `truncated`, instead of ending silently.
+- `javascript_tool` code ending in a `//` comment no longer fails with a syntax error.
+- `read_network` records each request once, with its own status, when a page reuses one request object, shows a request the page restarts as aborted, and no longer ends a long URL with half an emoji.
+- A page trace stops when its call is cancelled or the server goes away, and any trace ends by itself after 10 minutes. It used to keep watching the page until the page navigated. A connection that drops and comes back from the same server within 15 seconds keeps its traces, and a stop that ran out of time waiting for Safari to come back is sent when it does.
+- A call with `trace: true` on a site that isn't granted, a tab that isn't loaded or a page that needs a reload fails with `permission_required`, `call_select_tab` or `reload_page`, not `invalid_input`. When Safari fails to end a page trace, the call reports its own failure, or what the action returned, and stops the trace only once.
+- A tool call the client cancels gets no response, as MCP requires, instead of an `internal_error`.
+- Calls made while Safari reconnects are held to the 128-request limit and to their own timeout. A `run_steps` batch ends by its `timeout` when a step runs out of time, instead of up to 3 seconds later.
+- A malformed screenshot measurement from the extension, or an impossible file size reported by a network drive, no longer stops the server.
+- With `--port 0`, `status` no longer reports a port range, and `mcp-safari doctor --port 0` finds the server's token.
+- Native input: `close_tab` waits while another agent types natively, so closing that tab can't send the rest of its text into another page. Native input is refused while the screen is locked. Native `press_key` is refused when the keyboard is in the address bar, find bar or a menu. `press_key` can press `+`, for example `Meta++` to zoom in, and a combination ending in `+` is refused instead of reporting success. A native click, hover or drag on an element that can't be scrolled into view reports `target_not_visible`. After the system clock is set back, native input still waits while you're typing.
+
 ## [0.4.2] - 2026-11-28
 ### Added
 - Release downloads now carry a signed SLSA build provenance attestation, so `gh attestation verify <file> --repo Epistates/MCPSafari` ties a download to the commit and the workflow run that built it. It covers the three `mcp-safari` binaries and both extension archives, alongside `SHA256SUMS` and Apple's notarization.

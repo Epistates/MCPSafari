@@ -7,7 +7,7 @@
     const mcp = window.__mcpSafari;
     if (!mcp || mcp.loaded.has("gesture")) return;
     mcp.loaded.add("gesture");
-    const { aimPoint, assertPageFocused, assertReachable, dragEvent, elementAtPoint, firesKeypress, keyboardEvent, keyCode, mouseEvent, pointerEvent, resolveElement, scrollToTarget, toolError } = mcp;
+    const { aimPoint, allRoots, assertPageFocused, assertReachable, deepActiveElement, dragEvent, elementAtPoint, firesKeypress, keyboardEvent, keyCode, mouseEvent, pointerEvent, resolveElement, scrollToTarget, toolError } = mcp;
 
     // --- Scroll ------------------------------------------------------
 
@@ -47,10 +47,30 @@
 
     // --- Press Key ---------------------------------------------------
 
+    // The parts of a key combination, the key last. A `+` separates two parts
+    // only once there is a part before it, as Playwright reads a combination,
+    // so `+` alone and the last `+` of `Meta++` are the key, and a trailing one
+    // leaves an empty key. The server reads native combinations the same way.
+    function keyParts(keyString) {
+        const parts = [];
+        let building = "";
+        for (const char of keyString) {
+            if (char === "+" && building) {
+                parts.push(building);
+                building = "";
+            } else {
+                building += char;
+            }
+        }
+        parts.push(building);
+        return parts;
+    }
 
     function pressKey(params) {
         const keyString = params.key;
-        if (typeof keyString !== "string" || keyString === "") {
+        const parts = typeof keyString === "string" ? keyParts(keyString) : [];
+        const key = parts.pop();
+        if (!key) {
             throw toolError(
                 "invalid_input",
                 "press_key requires a non-empty key such as Enter, Tab, or Meta+a",
@@ -58,8 +78,6 @@
                 "fix_input"
             );
         }
-        const parts = keyString.split("+");
-        const key = parts.pop();
         const modifiers = parts.map((m) => m.toLowerCase());
 
         const eventOpts = {
@@ -71,7 +89,7 @@
             metaKey: modifiers.includes("meta") || modifiers.includes("command") || modifiers.includes("cmd"),
         };
 
-        const target = document.activeElement || document.body;
+        const target = deepActiveElement() || document.body;
         target.dispatchEvent(keyboardEvent("keydown", eventOpts));
         if (firesKeypress(key, eventOpts)) {
             target.dispatchEvent(keyboardEvent("keypress", eventOpts));
@@ -181,15 +199,20 @@
         const observer = new MutationObserver((records) => {
             if (records.length > 0) mutated = true;
         });
-        observer.observe(document.body || document.documentElement, {
-            childList: true,
-            subtree: true,
-            attributes: true,
-            characterData: true,
-        });
+        // Observing the document does not reach into shadow roots, so each open
+        // one is observed as well: a list that reorders itself inside its own
+        // root reacted to the drag all the same.
+        for (const root of allRoots()) {
+            observer.observe(root === document ? (document.body || document.documentElement) : root, {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                characterData: true,
+            });
+        }
 
-        // The observer watches the whole document, so it has to come back off
-        // again on every exit path, not just the expected one.
+        // The observer watches the whole page, so it has to come back off again
+        // on every exit path, not just the expected one.
         let pending = [];
         try {
             fromEl.dispatchEvent(pointerEvent("pointerdown", { ...pointerBase, clientX: fromX, clientY: fromY, button: 0, buttons: 1 }));
@@ -277,13 +300,14 @@
         // A real pointer lands on whatever is at the point, so an element under
         // a modal or a banner is refused here, before the server is told where
         // to click, with the error the synthetic path gives. `force` waives the
-        // cover, as it does there; an element with no area has no point to aim
-        // at, so that is refused either way.
+        // cover, as it does there; an element with no area in the viewport has
+        // no point to aim at, so that is refused either way. Reach is judged
+        // before the viewport bounds: an element left outside the viewport is
+        // the page's doing, not bad input, and a visible point is always inside.
         const aimedAt = (element) => {
             const point = aimPoint(element);
-            const screen = checked(point);
             if (!params.force || !point.visible) assertReachable(element, point);
-            return screen;
+            return checked(point);
         };
 
         // x/y wins over uid/selector/text here exactly as it does for the
@@ -301,7 +325,7 @@
         // Scroll only when an endpoint is off-viewport, before any
         // measurement: scrolling shifts every rect, so measuring between two
         // scrolls returns a stale point. A drag whose endpoints cannot share
-        // one scroll position fails the bounds check instead of dragging
+        // one scroll position is refused as out of reach instead of dragging
         // whatever happens to sit at the stale point.
         const ensureVisible = (element) => {
             const r = element.getBoundingClientRect();

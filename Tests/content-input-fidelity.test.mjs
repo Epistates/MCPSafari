@@ -197,6 +197,41 @@ test("press_key keeps keypress for Enter but drops it for Ctrl/Meta combos", asy
     ]);
 });
 
+// `+` both joins the parts of a combination and is a key. It joins only once
+// there is a part before it, as Playwright reads it, so `Meta++` is Meta with
+// `+`. Splitting on every `+` dispatched an empty key and reported it pressed.
+test("press_key can press the plus key alone or with modifiers", async () => {
+    const events = [];
+    const body = el("body", {}, []);
+    body.dispatchEvent = (event) => { events.push(event); return true; };
+    const call = loadContent(body, { activeElement: null, body });
+
+    const alone = await call("press_key", { key: "+" });
+    assert.equal(alone.error, null);
+    assert.equal(alone.data, "Pressed +");
+    assert.deepEqual(events.map((e) => [e.type, e.key, e.metaKey]), [
+        ["keydown", "+", false], ["keypress", "+", false], ["keyup", "+", false],
+    ]);
+
+    events.length = 0;
+    const zoom = await call("press_key", { key: "Meta++" });
+    assert.equal(zoom.error, null);
+    assert.deepEqual(events.map((e) => [e.type, e.key, e.metaKey]), [
+        ["keydown", "+", true], ["keyup", "+", true],
+    ]);
+});
+
+test("press_key refuses a combination that ends in a separator, with nothing sent", async () => {
+    const { events, call } = pressedKeys();
+
+    const response = await call("press_key", { key: "Meta+" });
+
+    assert.equal(response.data, null);
+    assert.equal(response.errorCode, "invalid_input");
+    assert.equal(response.recoveryAction, "fix_input");
+    assert.deepEqual(events, []);
+});
+
 test("type_text submitKey follows the same keypress rule", async () => {
     const events = [];
     const field = el("input", {

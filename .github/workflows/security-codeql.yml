@@ -45,10 +45,26 @@ jobs:
         with:
           languages: swift
 
+      # CodeQL sees only the Swift that is compiled here. The server's package
+      # leaves out the app's own Swift (the token reader, the extension's
+      # native handler and the host app), so the app is built as well. The
+      # flags after the configuration are the ones CodeQL needs of xcodebuild:
+      # no signing, no compilation cache, which can skip the compiles it
+      # watches, and no integrated Swift driver, which it cannot trace.
       - name: Build
         run: |
-          cd MCPServer
-          swift build --force-resolved-versions -c release
+          swift build --package-path MCPServer --force-resolved-versions -c release
+          cd MCPSafari
+          xcodebuild -project MCPSafari.xcodeproj \
+            -scheme "MCPSafari" \
+            -configuration Release \
+            -derivedDataPath "$RUNNER_TEMP/codeql-build" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            COMPILATION_CACHE_ENABLE_CACHING=NO \
+            SWIFT_ENABLE_COMPILE_CACHE=NO \
+            SWIFT_USE_INTEGRATED_DRIVER=NO \
+            build
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4

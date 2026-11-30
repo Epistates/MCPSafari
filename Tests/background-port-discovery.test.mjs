@@ -20,6 +20,11 @@ const settle = async () => {
     }
 };
 
+const EXTENSION_ID = "com.epistates.MCPSafari.Extension (TEAMID)";
+const EXTENSION_ORIGIN = "safari-web-extension://4A1F0C2E-8B3D-4E5F-9A6B-7C8D9E0F1A2B/";
+// What Safari says about the toolbar popup when it sends a message.
+const POPUP = { id: EXTENSION_ID, url: `${EXTENSION_ORIGIN}popup.html` };
+
 function loadBackground(initialTokens = {}, { manualPorts = [] } = {}) {
     const tokenMap = new Map(Object.entries(initialTokens));
     const sockets = [];
@@ -48,6 +53,8 @@ function loadBackground(initialTokens = {}, { manualPorts = [] } = {}) {
             onAlarm: { addListener: (listener) => { alarmListener = listener; } },
         },
         runtime: {
+            id: EXTENSION_ID,
+            getURL: (path) => `${EXTENSION_ORIGIN}${path}`,
             getManifest: () => ({ version: "9.9.9" }),
             onMessage: { addListener: (listener) => runtimeListeners.push(listener) },
             // What the native handler does: the map when there is any token file,
@@ -105,8 +112,14 @@ function loadBackground(initialTokens = {}, { manualPorts = [] } = {}) {
             await settle();
         },
         addPort(port) {
-            runtimeListeners[0]({ type: "addPort", port: String(port) }, {}, () => {});
+            runtimeListeners[0]({ type: "addPort", port: String(port) }, POPUP, () => {});
             return settle();
+        },
+        /// Sends a runtime message as `sender`, and returns what the listener answered, if it did.
+        message(message, sender) {
+            let answer;
+            const staysOpen = runtimeListeners[0](message, sender, (value) => { answer = value; });
+            return { staysOpen, answer: () => answer };
         },
         async authenticate(port, token) {
             const socket = sockets.findLast((candidate) => candidate.url.endsWith(`:${port}`));
@@ -316,4 +329,46 @@ test("a port that has a token and was added by hand stays when the token goes", 
     await harness.keepalive();
 
     assert.ok(harness.evaluate("connections.has(9300)"));
+});
+
+// ─── Who may manage connections ──────────────────────────────────────
+
+// Agent code that a page's CSP sends to the isolated world runs with the
+// content scripts' messaging, from whatever tab it was run in. Only the
+// extension's own pages, which means the popup, manage connections.
+const CONTENT_SCRIPT = { id: EXTENSION_ID, tab: { id: 1 }, frameId: 0, url: "https://strict-csp.example/" };
+
+test("a content script cannot drop or read another session's connection", async () => {
+    const harness = loadBackground({ 8089: "token-a" });
+    await settle();
+
+    const removed = harness.message({ type: "removePort", port: "8089" }, CONTENT_SCRIPT);
+    const status = harness.message({ type: "getStatus" }, CONTENT_SCRIPT);
+    await settle();
+
+    assert.equal(removed.answer(), undefined);
+    assert.equal(status.answer(), undefined);
+    assert.equal(harness.sockets[0].closed, false);
+    assert.deepEqual(harness.visiblePorts(), [8089]);
+});
+
+test("the popup still manages connections", async () => {
+    const harness = loadBackground({ 8089: "token-a" });
+    await settle();
+
+    assert.equal(harness.message({ type: "getStatus" }, POPUP).answer().ports[0].port, 8089);
+    harness.message({ type: "removePort", port: "8089" }, POPUP);
+    await settle();
+
+    assert.equal(harness.sockets[0].closed, true);
+    assert.deepEqual(harness.visiblePorts(), []);
+});
+
+test("a message that is not an object is ignored rather than thrown on", async () => {
+    const harness = loadBackground();
+    await settle();
+
+    for (const message of [null, undefined, "getStatus", 7]) {
+        assert.equal(harness.message(message, POPUP).staysOpen, false);
+    }
 });

@@ -26,6 +26,10 @@ const popupHTML = readFileSync(
     "utf8"
 );
 
+// The listener answers only the extension's own pages, which is the popup.
+const EXTENSION_ORIGIN = "safari-web-extension://4A1F0C2E-8B3D-4E5F-9A6B-7C8D9E0F1A2B/";
+const POPUP = { url: `${EXTENSION_ORIGIN}popup.html` };
+
 function backgroundHarness(initialTokens, { profile, nativeResponse, randomBytes } = {}) {
     const tokenMap = new Map(Object.entries(initialTokens));
     const sockets = [];
@@ -56,6 +60,7 @@ function backgroundHarness(initialTokens, { profile, nativeResponse, randomBytes
             onAlarm: { addListener() {} },
         },
         runtime: {
+            getURL: (path) => `${EXTENSION_ORIGIN}${path}`,
             getManifest: () => ({ version: "9.9.9" }),
             onMessage: { addListener: (listener) => runtimeListeners.push(listener) },
             sendNativeMessage: async () => {
@@ -246,7 +251,7 @@ test("a single shared token from the host app is not dialled with", async () => 
 
     // A port the user adds by hand is dialled once tokens are read, with whatever
     // token there is for it.
-    harness.runtimeListeners[0]({ type: "addPort", port: "8091" }, {}, () => {});
+    harness.runtimeListeners[0]({ type: "addPort", port: "8091" }, POPUP, () => {});
     await settle();
 
     assert.equal(harness.sockets.length, 0);
@@ -461,7 +466,7 @@ test("popup status polling does not restart disconnected ports", async () => {
     const initialNativeMessageCount = harness.nativeMessageCount();
     const staysOpen = harness.runtimeListeners[0](
         { type: "getStatus" },
-        {},
+        POPUP,
         (value) => { response = value; }
     );
 
@@ -479,7 +484,7 @@ test("explicit connection refresh reloads tokens once", async () => {
     let response;
     const staysOpen = harness.runtimeListeners[0](
         { type: "refreshConnections" },
-        {},
+        POPUP,
         (value) => { response = value; }
     );
     await settle();

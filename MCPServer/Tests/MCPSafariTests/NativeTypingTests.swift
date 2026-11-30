@@ -92,6 +92,7 @@ struct NativeTypingTests {
         private var events: [String] = []
         private var focusChecks = 0
         private var pageChecks = 0
+        private var lockChecks = 0
         let loseFocusOnCheck: Int?
         let onText: (@Sendable (Int) -> Void)?
         /// Where Accessibility finds the keyboard at each check, counted from
@@ -99,6 +100,8 @@ struct NativeTypingTests {
         let place: @Sendable (Int) -> SafariMCPServer.KeyboardPlace
         /// Seconds since the last pointer event, given how many events are out.
         let pointer: @Sendable (Int) -> Double
+        /// Whether the screen is locked at each check, counted from one.
+        let locked: @Sendable (Int) -> Bool
 
         /// The page the text is typed into, and another one.
         static let page = SafariMCPServer.PageIdentity(element: NSNumber(value: 1))
@@ -106,11 +109,13 @@ struct NativeTypingTests {
 
         init(
             loseFocusOnCheck: Int? = nil,
+            locked: @escaping @Sendable (Int) -> Bool = { _ in false },
             place: @escaping @Sendable (Int) -> SafariMCPServer.KeyboardPlace = { _ in .unknown },
             pointer: @escaping @Sendable (Int) -> Double = { _ in .infinity },
             onText: (@Sendable (Int) -> Void)? = nil
         ) {
             self.loseFocusOnCheck = loseFocusOnCheck
+            self.locked = locked
             self.place = place
             self.pointer = pointer
             self.onText = onText
@@ -138,6 +143,12 @@ struct NativeTypingTests {
 
         var keyboard: SafariMCPServer.NativeKeyboard {
             .init(
+                screenIsLocked: { [self] in
+                    locked(lock.withLock { () -> Int in
+                        lockChecks += 1
+                        return lockChecks
+                    })
+                },
                 safariIsFrontmost: { [self] in
                     lock.withLock {
                         focusChecks += 1
@@ -386,6 +397,71 @@ struct NativeTypingTests {
         #expect(failed?.message.contains("not the frontmost application") == true)
     }
 
+    // MARK: - A locked screen
+
+    // An agent working on after the user locks the Mac would otherwise type into
+    // whatever takes the keys behind the lock screen, the password field included.
+
+    @Test func typingIsRefusedWhileTheScreenIsLocked() async throws {
+        let fake = FakeKeyboard(locked: { _ in true })
+        let input = try plan(["text": "hello", "submitKey": "Enter"])
+
+        let failed = await failure { try await SafariMCPServer.typeNativeText(input, keyboard: fake.keyboard) }
+
+        #expect(fake.posted.isEmpty)
+        #expect(failed?.code == "native_input_focus_lost")
+        #expect(failed?.retryable == true)
+        #expect(failed?.recoveryAction == "ask_user")
+        #expect(failed?.message.contains("The screen is locked, so nothing was sent") == true)
+        // The lock is the cause to report, whatever macOS says is in front.
+        #expect(fake.checks == 0)
+    }
+
+    @Test func theScreenLockingMidTextStopsAtTheNextCheck() async throws {
+        let fake = FakeKeyboard(locked: { $0 >= 2 })
+        let input = try plan(["text": .string(String(repeating: "x", count: 100))])
+
+        let failed = await failure { try await SafariMCPServer.typeNativeText(input, keyboard: fake.keyboard) }
+
+        #expect(fake.posted.count == 16)
+        #expect(failed?.retryable == false)
+        #expect(failed?.message.contains("The screen locked during native input") == true)
+        #expect(failed?.message.contains("Delivered 16 of 100 characters") == true)
+    }
+
+    @Test func nativeInputIsRefusedBeforeAnythingIsPreparedWhileTheScreenIsLocked() {
+        var permissionAsked = false
+        var frontmostAsked = false
+        var failure: ToolFailure?
+        do {
+            try SafariMCPServer.ensureNativeInputReady(
+                permission: { permissionAsked = true },
+                screenIsLocked: { true },
+                safariIsFrontmost: { frontmostAsked = true; return true }
+            )
+        } catch let error as SafariMCPServer.NativeInputError {
+            failure = error.failure
+        } catch {}
+        #expect(permissionAsked)
+        #expect(!frontmostAsked)
+        #expect(failure?.code == "native_input_focus_lost")
+        #expect(failure?.retryable == true)
+        #expect(failure?.message.contains("The screen is locked") == true)
+    }
+
+    /// The key that says so isn't documented, so its absence, or no session
+    /// dictionary at all, reads as unlocked: native input then behaves as it
+    /// did before the check.
+    @Test func theSessionSaysTheScreenIsLockedOnlyWhenItSetsTheKey() {
+        #expect(SafariMCPServer.screenIsLocked(session: nil) == false)
+        #expect(SafariMCPServer.screenIsLocked(session: [:]) == false)
+        #expect(SafariMCPServer.screenIsLocked(session: ["kCGSSessionOnConsoleKey": true]) == false)
+        #expect(SafariMCPServer.screenIsLocked(session: ["CGSSessionScreenIsLocked": true]) == true)
+        #expect(SafariMCPServer.screenIsLocked(session: ["CGSSessionScreenIsLocked": NSNumber(value: 1)]) == true)
+        #expect(SafariMCPServer.screenIsLocked(session: ["CGSSessionScreenIsLocked": false]) == false)
+        #expect(SafariMCPServer.screenIsLocked(session: ["CGSSessionScreenIsLocked": "yes"]) == false)
+    }
+
     // The live answer needs Safari and a grant, which a test run has neither of; what
     // can be pinned is that asking without the grant says nothing rather than "no".
     @Test func withoutAccessibilityTheLiveCheckCannotAnswer() {
@@ -401,6 +477,7 @@ struct NativeTypingTests {
         do {
             try SafariMCPServer.ensureNativeInputReady(
                 permission: { permissionAsked = true },
+                screenIsLocked: { false },
                 safariIsFrontmost: { false }
             )
         } catch let error as SafariMCPServer.NativeInputError {
@@ -419,6 +496,7 @@ struct NativeTypingTests {
                         code: "native_input_permission_required", message: "", retryable: false, recoveryAction: ""
                     ))
                 },
+                screenIsLocked: { true },
                 safariIsFrontmost: { false }
             )
         } catch let error as SafariMCPServer.NativeInputError {
@@ -426,7 +504,9 @@ struct NativeTypingTests {
         } catch {}
         #expect(reported?.code == "native_input_permission_required")
 
-        #expect((try? SafariMCPServer.ensureNativeInputReady(permission: {}, safariIsFrontmost: { true })) != nil)
+        #expect((try? SafariMCPServer.ensureNativeInputReady(
+            permission: {}, screenIsLocked: { false }, safariIsFrontmost: { true }
+        )) != nil)
     }
 
     @Test func aCancelledCallStopsTypingAndReportsWhatWasDelivered() async throws {

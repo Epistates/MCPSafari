@@ -177,4 +177,50 @@ struct ScreenshotRegionTests {
         #expect((tiny.width, tiny.height) == (1, 1))
         #expect(SafariMCPServer.renderNote(tiny, args: [:], capture: nil, scale: 1e-20).hasPrefix("Scaled by 1e-20"))
     }
+
+    // The ratio and the viewport are the extension's numbers, and converting one
+    // far outside Int's range to Int ends the process, so a modified extension or
+    // anything else holding the token could stop the server with one reply.
+    @Test func extremeNumbersFromTheExtensionDoNotStopTheServer() async {
+        await #expect(processExitsWith: .success) {
+            let rendered = SafariMCPServer.RenderedCapture(png: Data(), width: 1, height: 1, clip: CGRect(x: 0, y: 0, width: 1, height: 1))
+            _ = SafariMCPServer.renderNote(
+                rendered, args: ["uid": .string("e1")], capture: ["devicePixelRatio": AnyCodable(1e-20)], scale: 1
+            )
+        }
+        await #expect(processExitsWith: .success) {
+            _ = SafariMCPServer.captureNote([
+                "viewport": AnyCodable(["width": AnyCodable(800), "height": AnyCodable(600)]),
+                "devicePixelRatio": AnyCodable(1e20),
+            ])
+        }
+        await #expect(processExitsWith: .success) {
+            _ = SafariMCPServer.captureNote([
+                "viewport": AnyCodable(["width": AnyCodable(1e20), "height": AnyCodable(600)]),
+                "devicePixelRatio": AnyCodable(2),
+            ])
+        }
+    }
+
+    /// No display and zoom level comes near a ratio sixteen times either way from
+    /// one, so a number past that is read as one rather than believed.
+    @Test func anImplausibleDevicePixelRatioIsReadAsOne() throws {
+        let viewport = AnyCodable(["width": AnyCodable(800), "height": AnyCodable(600)])
+        for ratio in [1e20, 1e-20, 0, -2, 17] {
+            let note = SafariMCPServer.captureNote(["viewport": viewport, "devicePixelRatio": AnyCodable(ratio)])
+            #expect(note?.contains("devicePixelRatio 1.") == true, "\(ratio): \(note ?? "nil")")
+        }
+        let note = SafariMCPServer.captureNote(["viewport": viewport, "devicePixelRatio": AnyCodable(0.5)])
+        #expect(note?.contains("devicePixelRatio 0.5.") == true)
+
+        let target = AnyCodable(["x": AnyCodable(10), "y": AnyCodable(20), "width": AnyCodable(30), "height": AnyCodable(40)])
+        let clip = try SafariMCPServer.captureClip(
+            ["uid": .string("e1")], capture: ["target": target, "devicePixelRatio": AnyCodable(-2)], padding: 0
+        )
+        #expect(clip == CGRect(x: 10, y: 20, width: 30, height: 40))
+        let rendered = SafariMCPServer.RenderedCapture(png: Data(), width: 30, height: 40, clip: CGRect(x: 10, y: 20, width: 30, height: 40))
+        #expect(SafariMCPServer.renderNote(
+            rendered, args: ["uid": .string("e1")], capture: ["devicePixelRatio": AnyCodable(1e-20)], scale: 1
+        ) == "Cropped to uid e1: the PNG covers viewport CSS px (10, 20) to (40, 60), 30x40 device px.")
+    }
 }

@@ -36,6 +36,7 @@ function el(rect, covering) {
         tagName: "DIV",
         hidden: false,
         id: "",
+        childNodes: [],
         getAttribute: () => null,
         scrollIntoView() {},
         getBoundingClientRect: () => rect,
@@ -155,8 +156,24 @@ test("native_pointer_points measures both drag endpoints after all scrolling", a
     });
 
     assert.equal(response.data, null);
-    assert.equal(response.errorCode, "invalid_input");
+    assert.equal(response.errorCode, "target_not_visible");
     assert.equal(scrollOffset, 2000);
+});
+
+// An element scrolling can't bring into view, such as a fixed one placed off
+// screen, is out of a real pointer's reach, as the synthetic path says. It
+// used to be reported as the caller's own bad input.
+test("native_pointer_points refuses an element that stays outside the viewport as not visible", async () => {
+    const target = el({ left: 50, top: -500, width: 20, height: 10 });
+    const call = loadContent({ target });
+
+    const plain = await call("native_pointer_points", { selector: "#target" });
+    const forced = await call("native_pointer_points", { selector: "#target", force: true });
+
+    assert.equal(plain.data, null);
+    assert.equal(plain.errorCode, "target_not_visible");
+    assert.equal(plain.recoveryAction, "take_snapshot");
+    assert.equal(forced.errorCode, "target_not_visible");
 });
 
 test("native_pointer_points puts the full side-chrome width on the left", async () => {

@@ -96,6 +96,10 @@ const CONTENT_PROXIES = new Map([
         },
     })],
     ["handle_dialog", (params) => ({ action: "handle_dialog", params })],
+    // A read, which arms nothing whatever it is sent. It has a name of its own
+    // so that an extension older than it refuses it as unknown, rather than
+    // taking it as a `handle_dialog`, which armed whenever nothing was captured.
+    ["read_dialog", () => ({ action: "read_dialog", params: {} })],
 ]);
 
 // Interactions that can start a page load, each with the test for whether this

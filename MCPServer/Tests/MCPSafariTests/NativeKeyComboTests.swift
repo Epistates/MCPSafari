@@ -131,6 +131,27 @@ struct NativeKeyComboTests {
         #expect(message?.hasPrefix("Native press_key cannot type a") == true)
     }
 
+    // `+` both joins the parts of a combination and is a key, which zooming in
+    // with Command and a calculator both need. It joins only once there is a
+    // part before it, so `Meta++` is Command with `+` and `+` alone is the key.
+    @Test func thePlusKeyCanBePressedAloneOrWithModifiers() throws {
+        var table = Self.qwerty
+        table["+"] = .init(keyCode: 24, needsShift: true)
+        table["="] = .init(keyCode: 24, needsShift: false)
+        let layouts = SafariMCPServer.KeyboardLayouts(table: table)
+
+        let plus = try SafariMCPServer.nativeKeyCombo("+", layouts: layouts)
+        #expect(plus.keyCode == 24)
+        #expect(plus.flags == .maskShift)
+        let zoom = try SafariMCPServer.nativeKeyCombo("Meta++", layouts: layouts)
+        #expect(zoom.keyCode == 24)
+        #expect(zoom.flags == [.maskCommand, .maskShift])
+        #expect(zoom.label == "Meta++")
+        #expect(try SafariMCPServer.nativeKeyCombo("Control+Shift++", layouts: layouts).flags == [.maskControl, .maskShift])
+        // A trailing `+` leaves no key, rather than reading as one.
+        #expect(errorMessage(for: "Meta+", layouts) == "press_key requires a non-empty key such as Enter, Tab, or Meta+a")
+    }
+
     @Test func addsShiftForCharactersThatNeedIt() throws {
         let combo = try combo("?")
         #expect(combo.keyCode == 44)
@@ -215,7 +236,9 @@ struct NativeKeyComboTests {
     @Test func theRefusalListIsSmallAndNamed() {
         let names = SafariMCPServer.blockedNativeCombos.map(\.name)
         #expect(names.count == Set(names).count)
-        #expect(names.count <= 24)
+        // A bound, so the list stays a short deny list of what leaves the page or
+        // changes the Mac rather than growing into an allow list in disguise.
+        #expect(names.count <= 40)
         #expect(names.contains("Command+Q"))
     }
 
@@ -302,6 +325,45 @@ struct NativeKeyComboTests {
             "p": .init(keyCode: 35, needsShift: false),
         ]
         #expect(try SafariMCPServer.nativeKeyCombo(key, layouts: .init(table: letters)).label == key)
+    }
+
+    // MARK: - Shortcuts that change a setting or move the keyboard out of the page
+
+    private static let punctuation: [String: SafariMCPServer.ResolvedCharacter] = [
+        "d": .init(keyCode: 2, needsShift: false), "f": .init(keyCode: 3, needsShift: false),
+        "n": .init(keyCode: 45, needsShift: false), "`": .init(keyCode: 50, needsShift: false),
+        ",": .init(keyCode: 43, needsShift: false), "/": .init(keyCode: 44, needsShift: false),
+        "?": .init(keyCode: 44, needsShift: true), "8": .init(keyCode: 28, needsShift: false),
+    ]
+
+    // Command+Option+D turns Dock hiding on for the whole Mac, Control+F1 full
+    // keyboard access, Command+F5 VoiceOver (with Option, the accessibility
+    // controls), Command+Option+8 Zoom (with Control, inverted colours) and
+    // Control+F7 how Tab moves focus. Control+Command+F moves the window to a
+    // Space of its own, Command+` raises another window, Command+, opens
+    // Settings, and Command+Shift+/ and the other Control+F keys move the
+    // keyboard into the menus, the toolbar or another window, where one key per
+    // call could reach an item whose own shortcut is refused.
+    @Test(arguments: [
+        "Meta+Alt+d", "Command+Option+D", "Meta+Alt+Shift+d", "Control+F1", "Control+Shift+F1",
+        "Control+Meta+f", "Control+Meta+Shift+f", "Meta+`", "Meta+Shift+`", "Meta+,", "Meta+Shift+/", "Meta+?",
+        "Control+F2", "Control+F4", "Control+F5", "Control+F6", "Control+F8", "Control+Shift+F2",
+        "Meta+F5", "Meta+Alt+F5", "Control+F7", "Meta+Alt+8", "Control+Meta+Alt+8",
+    ])
+    func refusesShortcutsThatChangeASettingOrMoveTheKeyboardOutOfThePage(_ key: String) {
+        let message = errorMessage(for: key, .init(table: Self.punctuation))
+        #expect(message?.hasPrefix("Native press_key does not send \(key)") == true, "\(key) was sent")
+    }
+
+    // A new window is what tabs_create with newWindow opens too, and Find stays
+    // in Safari's window.
+    @Test(arguments: [
+        "Meta+n", "Meta+Shift+n", "Meta+f", "Control+f", "Meta+/", "Alt+d",
+        "F1", "F2", "F4", "F5", "F6", "F7", "F8", "Shift+F1", "Shift+F2", "`", ",", "/", "?",
+        "Alt+F5", "Meta+8", "Alt+8",
+    ])
+    func stillSendsTheNeighboursOfTheSettingAndKeyboardShortcuts(_ key: String) throws {
+        #expect(try SafariMCPServer.nativeKeyCombo(key, layouts: .init(table: Self.punctuation)).label == key)
     }
 
     @Test func keepsOriginalLabel() throws {

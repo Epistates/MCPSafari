@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
 
-import { backgroundScriptSource } from "./helpers/extension-sources.mjs";
+import { backgroundScriptSource, extensionSource } from "./helpers/extension-sources.mjs";
 
 const source = backgroundScriptSource();
 
@@ -117,7 +117,8 @@ for (const [name, expression] of [
     ["a selector click", 'dispatchToContent("click", { tabId: 1, selector: "#go" })'],
     ["a selector scroll", 'dispatchToContent("scroll", { tabId: 1, selector: "#panel" })'],
     ["a selector hover", 'dispatchToContent("hover", { tabId: 1, selector: "#menu" })'],
-    ["a selector drag", 'dispatchToContent("drag", { tabId: 1, selector: "#a" })'],
+    ["a selector drag", 'dispatchToContent("drag", { tabId: 1, fromSelector: "#a", toSelector: "#b" })'],
+    ["form_input", 'dispatchToContent("form_input", { tabId: 1, fields: { "#email": "x" } })'],
     ["wait", 'dispatchToContent("wait", { tabId: 1, selector: ".late" })'],
 ]) {
     test(`${name} on an ungranted tab is refused before the frames are listed`, async () => {
@@ -294,6 +295,44 @@ test("a selector target searches frames until one resolves it", async () => {
     assert.deepEqual(sent.map((s) => s.frameId), [0, 3]);
 });
 
+// drag and form_input name their elements in arguments of their own, so a check
+// for `selector` or `text` never saw them and both only ever asked the top frame.
+for (const [name, expression] of [
+    ["a drag by selector", 'dispatchToContent("drag", { tabId: 1, fromSelector: "#a", toSelector: "#b" })'],
+    ["form_input", 'dispatchToContent("form_input", { tabId: 1, fields: { "#email": "x" } })'],
+]) {
+    test(`${name} searches frames until one resolves it`, async () => {
+        const { call, sent } = loadBackground({
+            respond: (frameId) => {
+                if (frameId === 0) return { data: null, error: "No element found", errorCode: "target_not_found" };
+                return ok("done");
+            },
+        });
+
+        assert.equal(await call(expression), "done");
+        assert.deepEqual(sent.map((s) => s.frameId), [0, 3]);
+    });
+}
+
+test("a drag routes by the uid of either end", async () => {
+    const { call, sent } = loadBackground({ respond: () => ok("Dragged") });
+
+    await call('dispatchToContent("drag", { tabId: 1, fromSelector: "#a", toUid: "f3e4" })');
+
+    assert.deepEqual(sent.map((s) => s.frameId), [3]);
+});
+
+test("a drag between two frames is refused, since one gesture cannot cross them", async () => {
+    const { call, sent } = loadBackground({ respond: () => ok("Dragged") });
+
+    const err = await call('dispatchToContent("drag", { tabId: 1, fromUid: "f3e4", toUid: "f0e2" })')
+        .then(() => null, (caught) => caught);
+
+    assert.equal(err.code, "invalid_input");
+    assert.match(err.message, /different frames/);
+    assert.equal(sent.length, 0);
+});
+
 test("files being sent stay with the frame that staged them", async () => {
     // Frame 3 has the input. Frame 0 does not, and is listed first, so a fresh
     // frame search for each chunk would ask it before frame 3 every time.
@@ -332,6 +371,139 @@ test("a chunk goes without the ping that an action which must not repeat waits f
 
     await call(`routeAction("upload_file", { tabId: 1, selector: "#file", transfer: ${transfer} })`);
     assert.deepEqual(pings, [0]);
+});
+
+const FRAMES = [TOP, EMBED, { ...EMBED, frameId: 4 }, { ...EMBED, frameId: 5 }];
+const matchesFrom = (frameId, count) => Array.from({ length: count }, (_, at) => ({ uid: `f${frameId}e${at}` }));
+
+// The cap is documented per call, and each frame applies it only to itself.
+test("find holds a page with many frames to one cap, and stops asking once it is reached", async () => {
+    const { call, sent } = loadBackground({ frames: FRAMES, respond: (frameId) => ok(matchesFrom(frameId, 30)) });
+
+    const results = await call('dispatchToContent("find", { tabId: 1, selector: "a" })');
+
+    assert.equal(results.length, 50);
+    assert.deepEqual([...results].map((r) => r.uid).slice(28, 32), ["f0e28", "f0e29", "f3e0", "f3e1"]);
+    assert.deepEqual(sent.map((s) => s.frameId), [0, 3]);
+});
+
+// A frame that spends `cost` nodes of what it is asked for, the way the content
+// script reports it, and `chars` characters of a 2,000,000 budget.
+function spendingFrames({ cost, chars = 1000, asked }) {
+    return (frameId, message) => {
+        const { maxNodes = 2000, charsLeft = 2_000_000 } = message.params;
+        asked.push({ frameId, maxNodes, charsLeft });
+        const spent = Math.min(cost, maxNodes);
+        return ok({
+            uid: `f${frameId}e1`,
+            tag: "body",
+            ...(spent < cost ? { truncated: true } : {}),
+            budgetLeft: { nodes: maxNodes - spent, chars: charsLeft - chars },
+        });
+    };
+}
+
+test("a snapshot spends one node budget across the frames, in order", async () => {
+    const asked = [];
+    const { call } = loadBackground({ frames: FRAMES, respond: spendingFrames({ cost: 40, asked }) });
+
+    const tree = await call('dispatchToContent("snapshot", { tabId: 1, maxNodes: 100 })');
+
+    // 40 and 40 leave 20 for the third frame, which it runs out of.
+    assert.deepEqual(asked.map((a) => [a.frameId, a.maxNodes]), [[0, 100], [3, 60], [4, 20]]);
+    assert.equal(tree.truncated, true);
+    // Not reached because the budget ran out, which is not the same as not answering.
+    assert.equal("unreachableFrames" in tree, false);
+    assert.equal(JSON.stringify(tree).includes("budgetLeft"), false);
+});
+
+test("a snapshot spends one character budget across the frames", async () => {
+    const asked = [];
+    const { call } = loadBackground({ frames: FRAMES, respond: spendingFrames({ cost: 1, chars: 1_500_000, asked }) });
+
+    const tree = await call('dispatchToContent("snapshot", { tabId: 1 })');
+
+    assert.deepEqual(asked.map((a) => [a.frameId, a.charsLeft]), [[0, 2_000_000], [3, 500_000]]);
+    assert.equal(tree.truncated, true);
+});
+
+test("a snapshot whose frames fit the budget is not marked", async () => {
+    const asked = [];
+    const { call } = loadBackground({ frames: FRAMES, respond: spendingFrames({ cost: 5, asked }) });
+
+    const tree = await call('dispatchToContent("snapshot", { tabId: 1 })');
+
+    assert.equal(asked.length, 4);
+    assert.equal(tree.truncated, undefined);
+});
+
+// `getAllFrames` promises no order, and the budget and the cap go to whichever
+// frames are asked first. A frame is listed here before its parent, and the
+// top frame last.
+const NESTED = { frameId: 5, parentFrameId: 4, url: "https://nested.example/" };
+const OUTER = { frameId: 4, parentFrameId: 0, url: "https://outer.example/" };
+const SIDE = { frameId: 6, parentFrameId: 0, url: "https://side.example/" };
+const OUT_OF_ORDER = [NESTED, OUTER, SIDE, TOP];
+
+test("a snapshot spends its budget on the top frame first, then each frame after its parent", async () => {
+    const asked = [];
+    const { call } = loadBackground({ frames: OUT_OF_ORDER, respond: spendingFrames({ cost: 40, asked }) });
+
+    const tree = await call('dispatchToContent("snapshot", { tabId: 1, maxNodes: 100 })');
+
+    assert.deepEqual(asked.map((a) => [a.frameId, a.maxNodes]), [[0, 100], [4, 60], [5, 20]]);
+    assert.equal(tree.uid, "f0e1");
+    assert.equal(tree.truncated, true);
+});
+
+test("a frame listed first cannot spend the whole snapshot before the top frame is read", async () => {
+    const asked = [];
+    const { call } = loadBackground({ frames: [EMBED, TOP], respond: spendingFrames({ cost: 100, asked }) });
+
+    const tree = await call('dispatchToContent("snapshot", { tabId: 1, maxNodes: 100 })');
+
+    assert.ok(tree, "the snapshot came back empty");
+    assert.equal(tree.uid, "f0e1");
+    assert.deepEqual(asked.map((a) => a.frameId), [0]);
+});
+
+test("find searches the top document first however the frames are listed", async () => {
+    const { call, sent } = loadBackground({
+        frames: [EMBED, TOP],
+        respond: (frameId) => ok(matchesFrom(frameId, frameId === 0 ? 1 : 60)),
+    });
+
+    const results = await call('dispatchToContent("find", { tabId: 1, selector: "a" })');
+
+    assert.equal(results.length, 50);
+    assert.equal(results[0].uid, "f0e0");
+    assert.deepEqual(sent.map((s) => s.frameId), [0, 3]);
+});
+
+test("frames that name each other as parents are still all asked, as listed", async () => {
+    const asked = [];
+    const loop = [TOP, { frameId: 7, parentFrameId: 8, url: "" }, { frameId: 8, parentFrameId: 7, url: "" }];
+    const { call } = loadBackground({ frames: loop, respond: spendingFrames({ cost: 1, asked }) });
+
+    await call('dispatchToContent("snapshot", { tabId: 1 })');
+
+    assert.deepEqual(asked.map((a) => a.frameId), [0, 7, 8]);
+});
+
+test("a selector target is tried in the top frame first however the frames are listed", async () => {
+    const { call, sent } = loadBackground({ frames: OUT_OF_ORDER, respond: () => ok("clicked") });
+
+    await call('dispatchToContent("click", { tabId: 1, selector: "#go" })');
+
+    assert.deepEqual(sent.map((s) => s.frameId), [0]);
+});
+
+test("the background's find cap is the content script's", async () => {
+    const { call } = loadBackground({ respond: () => ok([]) });
+    const content = extensionSource("content-target.js").match(/const MAX_FIND_RESULTS = (\d+);/);
+
+    assert.ok(content, "content-target.js no longer declares MAX_FIND_RESULTS");
+    assert.equal(call("MAX_FIND_RESULTS"), Number(content[1]));
 });
 
 test("a subframe that refuses the content script does not fail the whole read, and is named", async () => {
@@ -396,6 +568,27 @@ test("native input refuses a subframe target instead of clicking the wrong point
 
     // A top-frame uid is still allowed through.
     await call('handleNativePointer({ tabId: 1, uid: "f0e7" })');
+});
+
+test("a native drag into an iframe is refused up front, whichever end names it", async () => {
+    const { call, sent } = loadBackground({ respond: () => ok(null) });
+    const refusal = (pattern) => (err) => err.code === "invalid_input" && err.recoveryAction === "fix_input" && pattern.test(err.message);
+
+    // Sent on to the top frame, the far end was a uid that frame never minted,
+    // and the drag failed there as stale_uid.
+    await assert.rejects(
+        () => call('handleNativePointer({ tabId: 1, fromSelector: "#card", toUid: "f3e2" })'),
+        refusal(/top frame only/i)
+    );
+    // Ends in two frames get what a synthetic drag between them gets.
+    await assert.rejects(
+        () => call('handleNativePointer({ tabId: 1, fromUid: "f0e7", toUid: "f3e2" })'),
+        refusal(/different frames/)
+    );
+    assert.deepEqual(sent, [], "nothing may reach the page before the refusal");
+
+    // Both ends in the top frame still go through.
+    await call('handleNativePointer({ tabId: 1, fromUid: "f0e7", toUid: "f0e8" })');
 });
 
 test("a targeted screenshot refuses a subframe target instead of cropping the wrong region", async () => {

@@ -131,12 +131,18 @@ async function capturePageContext(tabId) {
 // still choose the isolated world by refusing; what it cannot do is get the
 // code run twice.
 
-/** The two forms the agent's code is tried in: a bare expression, then a function body. */
+/**
+ * The two forms the agent's code is tried in: a bare expression, then a function body.
+ *
+ * Each closes on a line of its own, as `Function` closes a body it is given,
+ * because code whose last line is a `//` comment otherwise comments out the
+ * closing brackets and fails as a syntax error in both forms.
+ */
 function userCodeSources(code) {
     const text = String(code);
     return {
-        expression: `return (async () => (${text.trim().replace(/;+$/, "")}))()`,
-        statements: `return (async () => { ${text} })()`,
+        expression: `return (async () => (${text.trim().replace(/;+$/, "")}\n))()`,
+        statements: `return (async () => { ${text}\n})()`,
     };
 }
 

@@ -360,6 +360,8 @@ test("two servers pin different tabs without disturbing each other", async () =>
 test("closing a tab clears the pin of the server that closed it", async () => {
     const harness = loadBackground({ granted: true });
     harness.evaluate("browser.tabs.remove = async () => {}");
+    // close_tab closes only a tab an agent opened, as this one stands for.
+    harness.evaluate("recordAgentTab(7)");
     await harness.request("select_tab", { tabId: 7, bringToFront: false }, 8089);
     await harness.request("select_tab", { tabId: 7, bringToFront: false }, 8090);
 

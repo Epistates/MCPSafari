@@ -276,6 +276,138 @@ struct BridgeLifecycleTests {
         #expect(elapsed < .seconds(3))
     }
 
+    /// How many frames the extension on `task` is sent before none comes for
+    /// `quiet`. Ends the connection then, because a pending `receive` is ended by
+    /// cancelling the task, not the Swift task.
+    private func framesReceived(on task: URLSessionWebSocketTask, untilQuietFor quiet: Duration) async -> Int {
+        var count = 0
+        while true {
+            let arrived = await withTaskGroup(of: Bool.self) { group in
+                group.addTask { (try? await task.receive()) != nil }
+                group.addTask {
+                    try? await Task.sleep(for: quiet)
+                    return false
+                }
+                let first = await group.next() ?? false
+                if !first { task.cancel() }
+                group.cancelAll()
+                return first
+            }
+            guard arrived else { return count }
+            count += 1
+        }
+    }
+
+    /// The cap on requests in flight was checked before a call waited for Safari,
+    /// so every call that waited through a reconnect went out once it ended, however
+    /// many there were.
+    @Test func callsThatWaitedForSafariAreStillHeldToTheInFlightCap() async throws {
+        try FileManager.default.createDirectory(at: tokenRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tokenRoot) }
+
+        let bridge = try WebSocketBridge(
+            port: 0,
+            logger: Logger(label: "BridgeLifecycleTests"),
+            tokenRoot: tokenRoot,
+            connectGraceTimeout: .seconds(10)
+        )
+        await bridge.start()
+        defer { Task { await bridge.stop() } }
+        let port = await bridge.port
+
+        let count = WebSocketBridge.maxPendingRequests + 72
+        let calls = (0..<count).map { _ in
+            Task { await bridgeFailure { _ = try await bridge.send(action: "tabs_query", timeout: 20) } }
+        }
+        try await Task.sleep(for: .milliseconds(300))
+
+        let task = webSocketTask(port: port)
+        task.resume()
+        defer { task.cancel() }
+        _ = try await TestExtension(token: await bridge.authToken, port: port).handshake(over: task)
+
+        #expect(await framesReceived(on: task, untilQuietFor: .seconds(1)) == WebSocketBridge.maxPendingRequests)
+
+        await bridge.stop()
+        var refused = 0
+        for call in calls where await call.value?.message.contains("Too many in-flight requests") == true { refused += 1 }
+        #expect(refused == count - WebSocketBridge.maxPendingRequests)
+    }
+
+    /// The wait for Safari is part of the call's time. The call's whole timeout used
+    /// to start again once Safari connected, so a call could take its time twice.
+    @Test func aCallThatWaitedForSafariHasOnlyTheRestOfItsTimeLeft() async throws {
+        try FileManager.default.createDirectory(at: tokenRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tokenRoot) }
+
+        let bridge = try WebSocketBridge(
+            port: 0,
+            logger: Logger(label: "BridgeLifecycleTests"),
+            tokenRoot: tokenRoot,
+            answeringCheckSeconds: 0.2,
+            connectGraceTimeout: .seconds(10)
+        )
+        await bridge.start()
+        defer { Task { await bridge.stop() } }
+        let port = await bridge.port
+
+        let start = ContinuousClock.now
+        let call = Task { await bridgeFailure { _ = try await bridge.send(action: "tabs_query", timeout: 2) } }
+        try await Task.sleep(for: .milliseconds(1500))
+
+        // An extension that connects and then answers nothing, not even the check.
+        let task = webSocketTask(port: port)
+        task.resume()
+        defer { task.cancel() }
+        _ = try await TestExtension(token: await bridge.authToken, port: port).handshake(over: task)
+
+        let failure = await call.value
+        let elapsed = ContinuousClock.now - start
+        #expect(failure?.code == "extension_not_responding")
+        #expect(elapsed >= .seconds(2))
+        #expect(elapsed < .milliseconds(3000), "took \(elapsed)")
+    }
+
+    /// A call that must end by a deadline, as a `run_steps` step must end by its
+    /// batch's, used to time out at the deadline and then spend the answering
+    /// check past it. The check runs only when it fits before the deadline, and
+    /// otherwise the call reports a plain timeout.
+    @Test func aCallThatMustEndByADeadlineChecksOnlyWhenTheCheckFits() async throws {
+        try FileManager.default.createDirectory(at: tokenRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tokenRoot) }
+
+        let bridge = try WebSocketBridge(
+            port: 0,
+            logger: Logger(label: "BridgeLifecycleTests"),
+            tokenRoot: tokenRoot,
+            answeringCheckSeconds: 1,
+            connectGraceTimeout: .seconds(10)
+        )
+        await bridge.start()
+        defer { Task { await bridge.stop() } }
+        let port = await bridge.port
+
+        // An extension that connects and then answers nothing, not even the check.
+        let task = webSocketTask(port: port)
+        task.resume()
+        defer { task.cancel() }
+        _ = try await TestExtension(token: await bridge.authToken, port: port).handshake(over: task)
+
+        let start = ContinuousClock.now
+        let atDeadline = await bridgeFailure {
+            _ = try await bridge.send(action: "tabs_query", timeout: 0.5, endBy: ProcessInfo.processInfo.systemUptime + 0.5)
+        }
+        let elapsed = ContinuousClock.now - start
+        #expect(atDeadline?.code == "bridge_timeout")
+        #expect(elapsed < .milliseconds(1200), "took \(elapsed)")
+
+        // With room for the check before the deadline, it still runs.
+        let withRoom = await bridgeFailure {
+            _ = try await bridge.send(action: "tabs_query", timeout: 0.5, endBy: ProcessInfo.processInfo.systemUptime + 5)
+        }
+        #expect(withRoom?.code == "extension_not_responding")
+    }
+
     @Test func sendFailsFastWhenBridgeBindFailedDespiteGraceWindow() async throws {
         try FileManager.default.createDirectory(at: tokenRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tokenRoot) }

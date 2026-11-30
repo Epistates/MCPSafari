@@ -114,11 +114,18 @@ func parseCommand(
     if doctorMode { return .doctor(port: port, portCount: portCount, json: json) }
 
     // An explicit flag beats --verbose, which beats the environment. MCP client
-    // configs can set env but not always argv, so both need to work.
-    let fromEnvironment = environment["MCP_SAFARI_LOG_LEVEL"].map { value -> Logger.Level in
-        Logger.Level(rawValue: value.lowercased()) ?? defaultLogLevel
+    // configs can set env but not always argv, so both need to work. A value
+    // that would be used and is not a level is an error, as for the flag: it
+    // used to run the server at the default level, and the user had no way to
+    // tell their setting was being ignored.
+    if logLevel == nil, !verbose, let text = environment[logLevelEnvironmentVariable]?
+        .trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+        guard let parsed = Logger.Level(rawValue: text.lowercased()) else {
+            throw CLIError(description: "Unknown log level in \(logLevelEnvironmentVariable): \(text). \(logLevelUsage)")
+        }
+        logLevel = parsed
     }
-    let resolved = logLevel ?? (verbose ? .debug : nil) ?? fromEnvironment ?? defaultLogLevel
+    let resolved = logLevel ?? (verbose ? .debug : nil) ?? defaultLogLevel
 
     // The flag beats the environment here too. A value that is set and unusable
     // is an error, for the same reason as the port range: the user would
@@ -136,6 +143,7 @@ private func portCount(from text: String) -> UInt16? {
 }
 
 let portRangeEnvironmentVariable = "MCP_SAFARI_PORT_RANGE"
+let logLevelEnvironmentVariable = "MCP_SAFARI_LOG_LEVEL"
 let portCountUsage = "a whole number of ports from 1 through \(WebSocketBridge.maxPortCount)"
 let logLevelUsage = "Use trace, debug, info, notice, warning, error, or critical."
 
@@ -159,7 +167,8 @@ let usageText = """
       -V, --version         Show the version and exit
 
     DOCTOR OPTIONS:
-      -p, --port <n>        First port whose token file to check (default: 8089)
+      -p, --port <n>        First port whose token file to check, or 0 for a token at any port
+                            (default: 8089)
           --port-range <n>  Ports to check from --port, 1 through 64 (default: 10)
           --json            Emit the report as JSON
 
@@ -180,7 +189,7 @@ let usageText = """
     """
 
 enum MCPSafariProduct {
-    static let version = "0.4.2"
+    static let version = "0.4.3"
     static let bridgeProtocolVersion = 2
     static let extensionBundleIdentifier = "com.epistates.MCPSafari.Extension"
 }
@@ -415,9 +424,13 @@ enum Doctor {
             checks.append(extensionCopiesCheck(registeredCopies, installedApp: paths.appURL))
         }
 
+        // A server on port 0 writes its token under whichever port the system gave
+        // it, so for 0 a token at any port the extension dials will do.
         checks.append(tokenFileCheck(
             in: paths.tokenDirectoryURL,
-            ports: port...WebSocketBridge.lastPort(from: port, count: portCount)
+            ports: port == 0
+                ? WebSocketBridge.minPort...UInt16.max
+                : port...WebSocketBridge.lastPort(from: port, count: portCount)
         ))
 
         checks.append(tokenPathCheck(for: paths.tokenDirectoryURL))
@@ -572,11 +585,20 @@ enum Doctor {
     /// that server was told to use. A server whose first port was taken binds a
     /// later one and writes its token there, so checking only the first port
     /// called a working install broken.
+    ///
+    /// The directory is listed once rather than asked about each port, so the cost
+    /// does not grow with the range.
     static func tokenFileCheck(in tokenDirectoryURL: URL, ports: ClosedRange<UInt16>) -> DiagnosticCheck {
         let fileManager = FileManager.default
-        let present = ports
+        let names = (try? fileManager.contentsOfDirectory(atPath: tokenDirectoryURL.path)) ?? []
+        let present = names
+            .compactMap { name -> UInt16? in
+                // A token is named by its bare port; the owner records beside it end in .pid.
+                guard let port = UInt16(name), String(port) == name, ports.contains(port) else { return nil }
+                return port
+            }
+            .sorted()
             .map { tokenDirectoryURL.appendingPathComponent(String($0)) }
-            .filter { fileManager.fileExists(atPath: $0.path) }
         let insecure = present.filter { url in
             let permissions = (try? fileManager.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)?.intValue
             return permissions != 0o600

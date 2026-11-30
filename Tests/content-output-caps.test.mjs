@@ -96,6 +96,56 @@ test("a tree inside the budget is not marked", async () => {
     assert.equal(data.children.length, 3);
 });
 
+/** `levels` nested divs under body, the deepest holding a button. */
+function chain(levels) {
+    const button = el("button");
+    button.childNodes = [{ nodeType: 3, textContent: "Deep button" }];
+    button.textContent = "Deep button";
+    let top = button;
+    for (let level = 0; level < levels; level += 1) {
+        const div = el("div");
+        div.childNodes = [top];
+        div.textContent = top.textContent;
+        top = div;
+    }
+    const body = el("body");
+    body.childNodes = [top];
+    return body;
+}
+
+const nodeAtDepth = (tree, depth) => {
+    let node = tree;
+    for (let level = 0; level < depth; level += 1) node = node.children[0];
+    return node;
+};
+
+// The snapshot stops 30 levels down, to spare the call stack. It used to stop
+// there silently: nothing was marked, and the node at the limit reported its
+// whole subtree's text as its own, so a button below it read as a plain div.
+test("a tree cut at the depth limit is marked where it was cut", async () => {
+    const { call } = loadContent(chain(40));
+
+    const { data } = await call("snapshot", {});
+    const cut = nodeAtDepth(data, 30);
+
+    assert.equal(data.truncated, true, "the root says the tree is incomplete");
+    assert.equal(cut.childrenTruncated, true, "and the node at the limit says it has more");
+    assert.equal(cut.children, undefined);
+    assert.equal(cut.text, undefined, "its descendants' text is not reported as its own");
+});
+
+test("a tree that ends at the depth limit is not marked", async () => {
+    const { call } = loadContent(chain(29));
+
+    const { data } = await call("snapshot", {});
+    const button = nodeAtDepth(data, 30);
+
+    assert.equal(button.tag, "button");
+    assert.equal(button.text, "Deep button");
+    assert.equal(data.truncated, undefined);
+    assert.equal(button.childrenTruncated, undefined);
+});
+
 test("read_page text is capped and reports the full size", async () => {
     const body = el("body");
     body.innerText = "x".repeat(500);
@@ -153,6 +203,9 @@ const MEGABYTE = "x".repeat(1024 * 1024);
 function pageEl(tag, { attributes = {}, ...props } = {}) {
     const node = el(tag);
     node.getAttribute = (name) => (name in attributes ? attributes[name] : null);
+    // Its text sits in a text node, as a page's does, which is where the
+    // snapshot reads a node's own text from.
+    if (typeof props.textContent === "string") node.childNodes = [{ nodeType: 3, textContent: props.textContent }];
     return Object.assign(node, props);
 }
 
@@ -180,6 +233,7 @@ test("every string a snapshot node carries is capped", async () => {
 test("find caps the strings it describes", async () => {
     const big = pageEl("button", { id: MEGABYTE, attributes: { "aria-label": MEGABYTE }, className: MEGABYTE });
     big.textContent = MEGABYTE;
+    big.childNodes = [{ nodeType: 3, textContent: MEGABYTE }];
     const body = el("body");
     body.childNodes = [big];
     const { call } = loadContent(body, { querySelectorAll: () => [big] });
@@ -210,6 +264,28 @@ test("a snapshot stops at its character budget and says so", async () => {
     assert.ok(data.children.length > 100 && data.children.length < 1000, `kept ${data.children.length}`);
     // The budget counts the strings, not the keys around them.
     assert.ok(JSON.stringify(data).length < 2200000, "stopped near the budget, not at the end");
+});
+
+// A page's frames share one budget. The background asks each frame after the
+// first with what the ones before it left, and needs to hear what is left.
+test("a snapshot reports what it left of its budget", async () => {
+    const { call } = loadContent(tree(3));
+
+    const { data } = await call("snapshot", { maxNodes: 10 });
+
+    assert.deepEqual({ ...data.budgetLeft }, { nodes: 6, chars: 2000000 });
+});
+
+test("a snapshot asked with what earlier frames left stops there", async () => {
+    const body = el("body");
+    body.childNodes = Array.from({ length: 50 }, () => pageEl("a", { textContent: "y".repeat(500) }));
+    const { call } = loadContent(body);
+
+    const { data } = await call("snapshot", { charsLeft: 1200 });
+
+    assert.equal(data.truncated, true);
+    assert.equal(data.children.length, 3, "500 characters a link: the third goes over and stops it");
+    assert.ok(data.budgetLeft.chars <= 0);
 });
 
 test("a snapshot well inside the character budget is not cut by it", async () => {

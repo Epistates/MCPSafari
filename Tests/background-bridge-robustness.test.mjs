@@ -53,6 +53,7 @@ function loadBackground({ tokens = { [PORT]: TOKEN } } = {}) {
     const sockets = [];
     const timers = [];
     const runtimeListeners = [];
+    const tabMessages = [];
     let alarmListener = null;
 
     const browser = {
@@ -61,6 +62,7 @@ function loadBackground({ tokens = { [PORT]: TOKEN } } = {}) {
             onAlarm: { addListener: (listener) => { alarmListener = listener; } },
         },
         runtime: {
+            getURL: (path) => `safari-web-extension://4A1F0C2E/${path}`,
             getManifest: () => ({ version: "9.9.9" }),
             onMessage: { addListener: (listener) => runtimeListeners.push(listener) },
             sendNativeMessage: async () => Object.keys(state.tokens).length === 0
@@ -74,6 +76,10 @@ function loadBackground({ tokens = { [PORT]: TOKEN } } = {}) {
         },
         tabs: {
             get: async () => { throw new Error("not found"); },
+            sendMessage: async (tabId, message, options) => {
+                tabMessages.push({ tabId, message, options });
+                return { data: null, error: null };
+            },
             onUpdated: { addListener() {}, removeListener() {} },
             onRemoved: { addListener() {} },
         },
@@ -102,13 +108,16 @@ function loadBackground({ tokens = { [PORT]: TOKEN } } = {}) {
         evaluate: (expression) => vm.runInContext(expression, context),
         sockets,
         timers,
+        tabMessages,
         setHandleRequest(handler) { context.handleRequest = handler; },
         setTokens(tokens) { state.tokens = tokens; },
-        /// Runs the pending reconnect backoff timers, or the handshake limit when `handshake` is set.
-        async runTimers({ handshake = false } = {}) {
+        /// Runs the pending reconnect backoff timers, or the handshake limit when
+        /// `handshake` is set. With `ms`, only the timers set for that long.
+        async runTimers({ handshake = false, ms } = {}) {
             for (const timer of [...timers]) {
                 if (timer.ran || timer.cancelled) continue;
                 if ((timer.ms === HANDSHAKE_LIMIT_MS) !== handshake) continue;
+                if (ms !== undefined && timer.ms !== ms) continue;
                 timer.ran = true;
                 await timer.callback();
             }
@@ -124,8 +133,9 @@ function loadBackground({ tokens = { [PORT]: TOKEN } } = {}) {
             }
             await settle();
         },
+        /// A message from the popup, the one page that sends these.
         message(message) {
-            runtimeListeners[0](message, {}, () => {});
+            runtimeListeners[0](message, { url: "safari-web-extension://4A1F0C2E/popup.html" }, () => {});
             return settle();
         },
         async authenticate(socket = sockets.at(-1)) {
@@ -392,4 +402,115 @@ test("an authenticated socket is left alone when the handshake limit passes", as
 
     assert.ok(!socket.closeRequested);
     assert.equal(harness.evaluate(`connections.get(${PORT}).state`), "connected");
+});
+
+// ─── Traces a server leaves behind ──────────────────────────────────
+
+/** A handler that starts and stops traces the way the router answers them. */
+function traceHandler({ startAnswered } = {}) {
+    return async ({ id, action, params }) => {
+        if (action === "start_trace") {
+            await startAnswered;
+            return { id, success: true, data: params.id, error: null, resolvedTabId: params.tabId };
+        }
+        return { id, success: true, data: "{}", error: null, resolvedTabId: params.tabId };
+    };
+}
+
+const stopsSent = (harness) => harness.tabMessages
+    .filter(({ message }) => message.action === "stop_trace")
+    .map(({ tabId, message, options }) => ({ tabId, id: message.params.id, frameId: options.frameId }));
+
+// Nothing but the server that started a trace stops it. One that goes away
+// mid-call, cut off or killed, never does, and the trace would watch the page
+// until it navigates.
+test("the traces a server started are stopped when it doesn't come back", async () => {
+    const harness = loadBackground();
+    await settle();
+    const socket = await harness.authenticate();
+    harness.setHandleRequest(traceHandler());
+
+    await harness.request(socket, { id: "r1", action: "start_trace", params: { id: "trace-a", tabId: 5 } });
+    await harness.request(socket, { id: "r2", action: "start_trace", params: { id: "trace-b", tabId: 6 } });
+    await harness.request(socket, { id: "r3", action: "stop_trace", params: { id: "trace-b", tabId: 6 } });
+    assert.deepEqual(stopsSent(harness), []);
+
+    socket.finishClose();
+    await settle();
+    // Each redial fails, and the wait for the server is not restarted by any of them.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+        await harness.runTimers({ ms: harness.evaluate("RECONNECT_BASE_MS") * 2 ** attempt });
+        harness.sockets.at(-1).finishClose();
+        await settle();
+    }
+    assert.deepEqual(stopsSent(harness), []);
+    const grace = harness.evaluate("LEFT_TRACE_GRACE_MS");
+    assert.equal(harness.timers.filter((timer) => timer.ms === grace).length, 1);
+    await harness.runTimers({ ms: grace });
+
+    // The one the server already stopped is left alone.
+    assert.deepEqual(stopsSent(harness), [{ tabId: 5, id: "trace-a", frameId: 0 }]);
+});
+
+// A socket can drop while the server it belongs to carries on, and the extension
+// redials it within seconds. The server holds its calls meanwhile and stops the
+// trace over the new socket; stopping it at the close lost what it caught.
+test("a trace outlives a dropped socket when the same server run reconnects", async () => {
+    const harness = loadBackground();
+    await settle();
+    const first = await harness.authenticate();
+    harness.setHandleRequest(traceHandler());
+    await harness.request(first, { id: "r1", action: "start_trace", params: { id: "trace-a", tabId: 5 } });
+
+    first.finishClose();
+    await settle();
+    assert.deepEqual(stopsSent(harness), [], "stopped while its server could still stop it");
+    await harness.runTimers({ ms: harness.evaluate("RECONNECT_BASE_MS") });
+    const second = await harness.authenticate();
+    assert.notEqual(second, first);
+
+    // Long after the wait would have run out: the server is back, and the trace is its own.
+    await harness.runTimers();
+    assert.deepEqual(stopsSent(harness), []);
+
+    // The server stops it, and a later close has nothing left to stop.
+    await harness.request(second, { id: "r2", action: "stop_trace", params: { id: "trace-a", tabId: 5 } });
+    second.finishClose();
+    await settle();
+    await harness.runTimers();
+    assert.deepEqual(stopsSent(harness), []);
+});
+
+// A new token is a new run of the server, which never heard of the last run's traces.
+test("a new run of the server on the port stops the last run's traces at once", async () => {
+    const harness = loadBackground();
+    await settle();
+    const socket = await harness.authenticate();
+    harness.setHandleRequest(traceHandler());
+    await harness.request(socket, { id: "r1", action: "start_trace", params: { id: "trace-a", tabId: 5 } });
+    socket.finishClose();
+    await settle();
+
+    harness.setTokens({ [PORT]: "token-two" });
+    await harness.keepalive();
+
+    assert.deepEqual(stopsSent(harness), [{ tabId: 5, id: "trace-a", frameId: 0 }]);
+});
+
+test("a trace whose start is answered after the connection closed is stopped at once", async () => {
+    const harness = loadBackground();
+    await settle();
+    const socket = await harness.authenticate();
+    let answer;
+    harness.setHandleRequest(traceHandler({ startAnswered: new Promise((resolve) => { answer = resolve; }) }));
+
+    const starting = harness.request(socket, { id: "r1", action: "start_trace", params: { id: "trace-a", tabId: 5 } });
+    await settle();
+    socket.finishClose();
+    await settle();
+    answer();
+    await starting;
+    await settle();
+
+    assert.deepEqual(stopsSent(harness), [{ tabId: 5, id: "trace-a", frameId: 0 }]);
 });

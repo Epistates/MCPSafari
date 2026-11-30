@@ -100,6 +100,7 @@ extension SafariMCPServer {
     /// What native typing needs from the machine, so the loop below can be
     /// driven by a fake in tests without keystrokes reaching the real keyboard.
     struct NativeKeyboard: Sendable {
+        let screenIsLocked: @Sendable () -> Bool
         let safariIsFrontmost: @Sendable () -> Bool
         /// Where Accessibility finds the keyboard. Safari being frontmost does
         /// not say: Command-L, or a key the page does not take, leaves the
@@ -113,12 +114,14 @@ extension SafariMCPServer {
         let postKey: @Sendable (CGKeyCode, CGEventFlags) throws -> Void
 
         init(
+            screenIsLocked: @escaping @Sendable () -> Bool = { false },
             safariIsFrontmost: @escaping @Sendable () -> Bool,
             keyboardPlace: @escaping @Sendable () -> KeyboardPlace = { .unknown },
             secondsSincePointerInput: @escaping @Sendable () -> Double = { .infinity },
             postText: @escaping @Sendable (String) throws -> Void,
             postKey: @escaping @Sendable (CGKeyCode, CGEventFlags) throws -> Void
         ) {
+            self.screenIsLocked = screenIsLocked
             self.safariIsFrontmost = safariIsFrontmost
             self.keyboardPlace = keyboardPlace
             self.secondsSincePointerInput = secondsSincePointerInput
@@ -132,6 +135,7 @@ extension SafariMCPServer {
             }
             let box = EventSourceBox(source)
             return NativeKeyboard(
+                screenIsLocked: { SafariMCPServer.screenIsLocked() },
                 safariIsFrontmost: { SafariMCPServer.safariIsActive() },
                 keyboardPlace: { SafariMCPServer.keyboardPlace() },
                 secondsSincePointerInput: { UserActivity.secondsSincePointerInput() },
@@ -141,14 +145,14 @@ extension SafariMCPServer {
         }
 
         /// Why native input may not go on, or nil if it may, and the page that
-        /// holds the keyboard when Accessibility can say which. Safari not being
-        /// in front is checked first and is the clearer cause; a focus that is
-        /// somewhere Accessibility can place outside the page is the second; a
-        /// keyboard in a page other than `page`, where the text began, is the
-        /// third. A focus Accessibility cannot place at all is allowed, which is
-        /// how this behaved before the check existed.
+        /// holds the keyboard when Accessibility can say which. A locked screen
+        /// or Safari not being in front is checked first and is the clearer
+        /// cause; a focus that is somewhere Accessibility can place outside the
+        /// page is the next; a keyboard in a page other than `page`, where the
+        /// text began, is the last. A focus Accessibility cannot place at all is
+        /// allowed, which is how this behaved before the check existed.
         func focusProblem(stayingIn page: PageIdentity? = nil) -> (problem: NativeFocusProblem?, page: PageIdentity?) {
-            guard safariIsFrontmost() else { return (.safariNotFrontmost, nil) }
+            if let problem = frontProblem() { return (problem, nil) }
             switch keyboardPlace() {
             case .outsidePage:
                 return (.focusOutsidePage, nil)
@@ -159,9 +163,28 @@ extension SafariMCPServer {
                 return (nil, nil)
             }
         }
+
+        /// The screen locked or Safari not in front, without asking where the
+        /// keyboard is.
+        func frontProblem() -> NativeFocusProblem? {
+            SafariMCPServer.frontProblem(screenIsLocked: screenIsLocked, safariIsFrontmost: safariIsFrontmost)
+        }
+    }
+
+    /// Why no native event may go out, whatever holds the keyboard, or nil if
+    /// one may. A locked screen comes first: whether Safari still counts as in
+    /// front behind the lock screen or not, the lock is what the user has to
+    /// undo, and nothing posted then is meant for the page.
+    private nonisolated static func frontProblem(
+        screenIsLocked: () -> Bool,
+        safariIsFrontmost: () -> Bool
+    ) -> NativeFocusProblem? {
+        if screenIsLocked() { return .screenLocked }
+        return safariIsFrontmost() ? nil : .safariNotFrontmost
     }
 
     enum NativeFocusProblem {
+        case screenLocked
         case safariNotFrontmost
         case focusOutsidePage
         case focusInAnotherPage
@@ -332,6 +355,10 @@ extension SafariMCPServer {
         let progress = delivered.map { " Delivered \($0.sent) of \($0.total) characters before that." } ?? ""
         let message: String
         switch (problem, eventsAlreadySent) {
+        case (.screenLocked, true):
+            message = "The screen locked during native input, so some events may have gone to the lock screen instead of the page.\(progress) Tell the user before retrying: a retry sends the whole input again."
+        case (.screenLocked, false):
+            message = "The screen is locked, so nothing was sent. Native input posts real keyboard and pointer events, which could go to the lock screen rather than the page. Ask the user to unlock the Mac before retrying, or omit native to use synthetic input, which does not need focus."
         case (.safariNotFrontmost, true):
             message = "Safari lost focus during native input, so some events may have gone to another application.\(progress) Tell the user before retrying: a retry sends the whole input again."
         case (.safariNotFrontmost, false):
@@ -408,18 +435,32 @@ extension SafariMCPServer {
     }
 
     /// Refuses before a bridge request is made when native input cannot work: no
-    /// Accessibility, or Safari not in front. The extension's prepare step focuses
-    /// an element and may scroll to it, which is not worth doing for keys that
-    /// will not be sent. Safari can still lose the front between this and the
-    /// events, which each posting path checks again.
+    /// Accessibility, a locked screen, or Safari not in front. The extension's
+    /// prepare step focuses an element and may scroll to it, which is not worth
+    /// doing for keys that will not be sent. The screen can still lock, and
+    /// Safari lose the front, between this and the events, which each posting
+    /// path checks again.
     nonisolated static func ensureNativeInputReady(
         permission: () throws -> Void = ensureNativeInputPermission,
+        screenIsLocked: () -> Bool = { SafariMCPServer.screenIsLocked() },
         safariIsFrontmost: () -> Bool = safariIsActive
     ) throws {
         try permission()
-        guard safariIsFrontmost() else {
-            throw NativeInputError(failure: nativeFocusFailure(eventsAlreadySent: false))
+        if let problem = frontProblem(screenIsLocked: screenIsLocked, safariIsFrontmost: safariIsFrontmost) {
+            throw NativeInputError(failure: nativeFocusFailure(eventsAlreadySent: false, problem: problem))
         }
+    }
+
+    /// Whether the Mac's screen is locked, from the login session's own
+    /// dictionary. macOS puts `CGSSessionScreenIsLocked` there while the lock
+    /// screen is up and takes it out again on unlock. The key isn't documented,
+    /// so a dictionary without it, or no dictionary, such as for a process
+    /// outside the user's login session, reads as unlocked: native input then
+    /// goes on as it did before this check.
+    nonisolated static func screenIsLocked(
+        session: [String: Any]? = CGSessionCopyCurrentDictionary() as? [String: Any]
+    ) -> Bool {
+        (session?["CGSSessionScreenIsLocked"] as? Bool) == true
     }
 
     private nonisolated static func safariIsActive() -> Bool {
@@ -648,11 +689,31 @@ extension SafariMCPServer {
         return String(utf16CodeUnits: characters, count: length)
     }
 
+    /// The parts of a key combination, the key last. A `+` separates two parts
+    /// only once there is a part before it, as Playwright reads a combination,
+    /// so `+` alone and the last `+` of `Meta++` are the key, and a trailing
+    /// one leaves an empty key. The extension's `press_key` reads it the same
+    /// way, so a combination means one thing with or without `native`.
+    private nonisolated static func keyComboParts(_ keyString: String) -> [String] {
+        var parts: [String] = []
+        var building = ""
+        for character in keyString {
+            if character == "+", !building.isEmpty {
+                parts.append(building)
+                building = ""
+            } else {
+                building.append(character)
+            }
+        }
+        parts.append(building)
+        return parts
+    }
+
     nonisolated static func nativeKeyCombo(
         _ keyString: String,
         layouts: KeyboardLayouts = .live
     ) throws -> NativeKeyCombo {
-        var parts = keyString.split(separator: "+", omittingEmptySubsequences: true).map(String.init)
+        var parts = keyComboParts(keyString)
         guard let key = parts.popLast(), !key.isEmpty else {
             throw ToolInputError("press_key requires a non-empty key such as Enter, Tab, or Meta+a")
         }
@@ -711,11 +772,14 @@ extension SafariMCPServer {
 
     /// Everything here ends the session, takes Safari away from the caller, or
     /// opens something outside the page: quit, close, hide, minimize, switch
-    /// application or Space, show the desktop, take a screenshot, log out, lock,
-    /// force quit, empty the Trash, or raise the open, save or print sheet. A
-    /// real key event cannot be told apart from the user's own, so unlike a
-    /// synthetic one there is no page to contain it. Kept short on purpose;
-    /// documented in docs/tools.md.
+    /// application, window or Space, go full screen, show the desktop, take a
+    /// screenshot, log out, lock, force quit, empty the Trash, raise the open,
+    /// save or print sheet, open Settings, turn Dock hiding, full keyboard
+    /// access, VoiceOver or Zoom on or off, change how Tab moves focus, or move
+    /// the keyboard into the menus, the toolbar or another window, where one
+    /// key per call could reach an item whose own shortcut is here. A real key event cannot be told apart from the user's
+    /// own, so unlike a synthetic one there is no page to contain it. Kept short
+    /// on purpose; documented in docs/tools.md.
     nonisolated static let blockedNativeCombos: [BlockedNativeCombo] = [
         .init(modifiers: .maskCommand, key: "q", name: "Command+Q"),
         .init(modifiers: .maskCommand, key: "w", name: "Command+W"),
@@ -738,6 +802,20 @@ extension SafariMCPServer {
         .init(modifiers: [.maskCommand, .maskShift], key: "5", name: "Command+Shift+5"),
         .init(modifiers: [], key: "f3", name: "F3"),
         .init(modifiers: [], key: "f11", name: "F11"),
+        .init(modifiers: [.maskCommand, .maskAlternate], key: "d", name: "Command+Option+D"),
+        .init(modifiers: .maskControl, key: "f1", name: "Control+F1"),
+        .init(modifiers: [.maskControl, .maskCommand], key: "f", name: "Control+Command+F"),
+        .init(modifiers: .maskCommand, key: "`", name: "Command+`"),
+        .init(modifiers: .maskCommand, key: ",", name: "Command+,"),
+        .init(modifiers: [.maskCommand, .maskShift], key: "/", name: "Command+Shift+/"),
+        .init(modifiers: .maskControl, key: "f2", name: "Control+F2"),
+        .init(modifiers: .maskControl, key: "f4", name: "Control+F4"),
+        .init(modifiers: .maskControl, key: "f5", name: "Control+F5"),
+        .init(modifiers: .maskControl, key: "f6", name: "Control+F6"),
+        .init(modifiers: .maskControl, key: "f8", name: "Control+F8"),
+        .init(modifiers: .maskCommand, key: "f5", name: "Command+F5"),
+        .init(modifiers: .maskControl, key: "f7", name: "Control+F7"),
+        .init(modifiers: [.maskCommand, .maskAlternate], key: "8", name: "Command+Option+8"),
     ]
 
     private nonisolated static func namedKeyIdentity(code: CGKeyCode) -> String? {
@@ -750,7 +828,14 @@ extension SafariMCPServer {
         case 124: "arrowright"
         case 125: "arrowdown"
         case 126: "arrowup"
+        case 122: "f1" // With Control, full keyboard access
+        case 120: "f2" // With Control, the menu bar
         case 99: "f3" // Mission Control
+        case 118: "f4" // With Control, the next window
+        case 96: "f5" // With Control, the toolbar; with Command, VoiceOver
+        case 97: "f6" // With Control, a floating window
+        case 98: "f7" // With Control, how Tab moves focus
+        case 100: "f8" // With Control, the status menus
         case 103: "f11" // Show Desktop
         default: nil
         }
@@ -763,11 +848,18 @@ extension SafariMCPServer {
         guard let blocked = blockedNativeCombos.first(where: { combo in
             identities.contains { $0 == combo.key } && flags.isSuperset(of: combo.modifiers)
         }) else { return }
-        throw ToolInputError("Native press_key does not send \(label): it includes \(blocked.name), which quits, closes, hides, or leaves Safari, switches Spaces, shows the desktop, takes a screenshot, opens a file or print sheet, or locks, logs out, or empties the Trash, and a real key event cannot be contained to the page. Use close_tab to close a tab, or omit native to send the key to the page only.")
+        throw ToolInputError("Native press_key does not send \(label): it includes \(blocked.name), which quits, closes, hides, or leaves Safari, switches windows or Spaces, shows the desktop, takes a screenshot, opens a file or print sheet or Settings, moves the keyboard into the menus or the toolbar, changes a system setting, or locks, logs out, or empties the Trash, and a real key event cannot be contained to the page. Use close_tab to close a tab, or omit native to send the key to the page only.")
     }
 
     /// Off the actor like the typing loop: the pause is a suspension, so the
     /// caller's executor is free while it lasts.
+    ///
+    /// Where the keyboard is gets asked before the key, as it is before typing:
+    /// with the address bar, the find bar or a menu holding it, the key would
+    /// act there, and one key per call can walk a menu to an item whose own
+    /// shortcut is refused. Only Safari being in front is asked after, because
+    /// a key that moves the keyboard out of the page, such as Tab on the last
+    /// field or Command+L, is what native `press_key` is for.
     nonisolated static func pressNativeKey(
         _ combo: NativeKeyCombo,
         deadline: Double? = nil,
@@ -775,13 +867,13 @@ extension SafariMCPServer {
     ) async throws -> String {
         try checkNativeDeadline(deadline)
         let keyboard = try keyboard ?? NativeKeyboard.live()
-        guard keyboard.safariIsFrontmost() else {
-            throw NativeInputError(failure: nativeFocusFailure(eventsAlreadySent: false))
+        if let problem = keyboard.focusProblem().problem {
+            throw NativeInputError(failure: nativeFocusFailure(eventsAlreadySent: false, problem: problem))
         }
         try keyboard.postKey(combo.keyCode, combo.flags)
         try await nativeKeystrokePause()
-        guard keyboard.safariIsFrontmost() else {
-            throw NativeInputError(failure: nativeFocusFailure(eventsAlreadySent: true))
+        if let problem = keyboard.frontProblem() {
+            throw NativeInputError(failure: nativeFocusFailure(eventsAlreadySent: true, problem: problem))
         }
         return "Pressed \(combo.label) with native input"
     }
@@ -833,6 +925,7 @@ extension SafariMCPServer {
     /// What native pointer movement needs from the machine, so the paths below
     /// can be driven by a fake in tests without the pointer moving.
     struct NativePointer: Sendable {
+        var screenIsLocked: @Sendable () -> Bool = { false }
         let safariIsFrontmost: @Sendable () -> Bool
         let safariProcessIDs: @Sendable () -> Set<pid_t>
         /// Where the pointer is now, when macOS will say.
@@ -849,6 +942,7 @@ extension SafariMCPServer {
             }
             let box = EventSourceBox(source)
             return NativePointer(
+                screenIsLocked: { SafariMCPServer.screenIsLocked() },
                 safariIsFrontmost: { SafariMCPServer.safariIsActive() },
                 safariProcessIDs: {
                     Set(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Safari").map(\.processIdentifier))
@@ -857,6 +951,14 @@ extension SafariMCPServer {
                 post: { try SafariMCPServer.postMouse(type: $0, at: $1, source: box.source) },
                 press: { try SafariMCPServer.postMouse(type: $0, at: $1, clickCount: $2, source: box.source) }
             )
+        }
+
+        /// Refuses when the screen is locked or Safari is not in front, saying
+        /// whether any of this call's events have gone out already.
+        func ensureInFront(eventsAlreadySent: Bool) throws {
+            if let problem = SafariMCPServer.frontProblem(screenIsLocked: screenIsLocked, safariIsFrontmost: safariIsFrontmost) {
+                throw NativeInputError(failure: nativeFocusFailure(eventsAlreadySent: eventsAlreadySent, problem: problem))
+            }
         }
     }
 
@@ -969,17 +1071,15 @@ extension SafariMCPServer {
         }
     }
 
-    /// The deadline, then Safari being in front, then the pointer. Every native
-    /// pointer path starts here.
+    /// The deadline, then the screen being unlocked and Safari being in front,
+    /// then the pointer. Every native pointer path starts here.
     private nonisolated static func startNativePointer(
         deadline: Double?,
         pointer: NativePointer?
     ) throws -> NativePointer {
         try checkNativeDeadline(deadline)
         let pointer = try pointer ?? NativePointer.live()
-        guard pointer.safariIsFrontmost() else {
-            throw NativeInputError(failure: nativeFocusFailure(eventsAlreadySent: false))
-        }
+        try pointer.ensureInFront(eventsAlreadySent: false)
         return pointer
     }
 
@@ -997,9 +1097,7 @@ extension SafariMCPServer {
         try ensurePointersAreOverSafari([target], windows: windows, pointer: pointer, agentWindow: agentWindow)
         let start = pointer.location() ?? target
         try await postPointerPath(from: start, to: target, mouseType: .mouseMoved, pointer: pointer)
-        guard pointer.safariIsFrontmost() else {
-            throw NativeInputError(failure: nativeFocusFailure(eventsAlreadySent: true))
-        }
+        try pointer.ensureInFront(eventsAlreadySent: true)
         return "Moved pointer to (\(Int(target.x)), \(Int(target.y))) with native input"
     }
 
@@ -1034,9 +1132,7 @@ extension SafariMCPServer {
             throw error
         }
         try pointer.post(.leftMouseUp, target)
-        guard pointer.safariIsFrontmost() else {
-            throw NativeInputError(failure: nativeFocusFailure(eventsAlreadySent: true))
-        }
+        try pointer.ensureInFront(eventsAlreadySent: true)
         return "Dragged from (\(Int(start.x)), \(Int(start.y))) to (\(Int(target.x)), \(Int(target.y))) with native input"
     }
 
@@ -1058,9 +1154,7 @@ extension SafariMCPServer {
         try await postPointerPath(from: start, to: target, mouseType: .mouseMoved, pointer: pointer)
         try await nativePointerPause(0.05)
         try checkNativeDeadline(deadline)
-        guard pointer.safariIsFrontmost() else {
-            throw NativeInputError(failure: nativeFocusFailure(eventsAlreadySent: true))
-        }
+        try pointer.ensureInFront(eventsAlreadySent: true)
         try ensurePointersAreOverSafari([target], windows: windows, pointer: pointer, agentWindow: agentWindow)
         for click in 1...max(1, clickCount) {
             if click > 1 { try await nativePointerPause(0.08) }
@@ -1074,9 +1168,7 @@ extension SafariMCPServer {
             }
             try pointer.press(.leftMouseUp, target, Int64(click))
         }
-        guard pointer.safariIsFrontmost() else {
-            throw NativeInputError(failure: nativeFocusFailure(eventsAlreadySent: true))
-        }
+        try pointer.ensureInFront(eventsAlreadySent: true)
         let verb = clickCount > 1 ? "Double-clicked" : "Clicked"
         return "\(verb) at (\(Int(target.x)), \(Int(target.y))) with native input"
     }

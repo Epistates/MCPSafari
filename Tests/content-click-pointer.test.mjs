@@ -25,6 +25,7 @@ function loadClick({ cancelsPointerDown = false, cancelsMouseDown = false } = {}
         tagName: "BUTTON",
         hidden: false,
         textContent: "Account menu",
+        childNodes: [{ nodeType: 3, textContent: "Account menu" }],
         scrollIntoView() {},
         getBoundingClientRect: () => ({ x: 0, y: 0, left: 0, top: 0, width: 300, height: 100 }),
         focus() { focused += 1; },

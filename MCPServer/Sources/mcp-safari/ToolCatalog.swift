@@ -66,11 +66,12 @@ extension SafariMCPServer {
     )
 
     /// The tools that can move Safari's keyboard to another page: a new tab or
-    /// window takes it, `select_tab` brings its tab and window forward, and a
+    /// window takes it, `select_tab` brings its tab and window forward, closing
+    /// the tab showing in a window makes Safari show a neighbouring one, and a
     /// screenshot of a background tab shows that tab for the capture. Native
     /// typing goes wherever the keyboard is, so these wait while any server
     /// types; see `NativeInputLock`.
-    nonisolated static let focusMovingTools: Set<String> = ["tabs_create", "select_tab", "screenshot"]
+    nonisolated static let focusMovingTools: Set<String> = ["tabs_create", "select_tab", "close_tab", "screenshot"]
 
     nonisolated static let toolDefinitions: [Tool] = buildToolDefinitions()
 
@@ -107,11 +108,13 @@ extension SafariMCPServer {
                             "description": .string("Tab handle whose window, and Safari profile, get the new tab (default: the pinned tab's window, else the window in front, in the selected profile)"),
                         ]),
                     ]),
-                ])
+                ]),
+                // A new tab replaces no page: everything open stays as it was.
+                annotations: .init(readOnlyHint: false, destructiveHint: false)
             ),
             Tool(
                 name: "close_tab",
-                description: "Close a tab by handle.",
+                description: "Close a tab an agent opened: one from tabs_create, or a tab a page in one of those opened. Any other tab may be the user's, so it is left open and the call fails with tab_not_owned; ask the user to close it.",
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object(["tabId": Self.tab]),
@@ -129,7 +132,8 @@ extension SafariMCPServer {
                         "bringToFront": .object(["type": .string("boolean"), "description": .string("Show the tab in its window and focus that window within Safari (default: true). It doesn't bring Safari in front of another app.")]),
                     ]),
                     "required": .array([.string("tabId")]),
-                ])
+                ]),
+                annotations: .init(readOnlyHint: false, destructiveHint: false, idempotentHint: true)
             ),
 
             // ── Navigation ───────────────────────────────────────────
@@ -283,7 +287,8 @@ extension SafariMCPServer {
                         "uid": Self.uid, "selector": Self.sel, "includeSnapshot": Self.snap, "tabId": Self.tab,
                     ])),
                     "required": .array([.string("direction")]),
-                ])
+                ]),
+                annotations: .init(readOnlyHint: false, destructiveHint: false)
             ),
             Tool(
                 name: "press_key",
@@ -317,7 +322,8 @@ extension SafariMCPServer {
                         "force": Self.force,
                         "includeSnapshot": Self.snap, "tabId": Self.tab,
                     ])),
-                ])
+                ]),
+                annotations: .init(readOnlyHint: false, destructiveHint: false)
             ),
             Tool(
                 name: "drag",
@@ -364,15 +370,17 @@ extension SafariMCPServer {
             ),
             Tool(
                 name: "handle_dialog",
-                description: "Arm accept/dismiss for the next alert, confirm, or prompt within 30 seconds. Call before triggering the dialog, then call again to read the captured result. Native dialogs already open cannot be handled.",
+                description: "With action, arm accept or dismiss for the next alert, confirm, or prompt within 30 seconds, replacing any action armed before and restarting the 30 seconds. Call it before triggering the dialog. Without action, only read what is armed. A call that finds a captured result returns it and arms nothing, with or without action. Native dialogs already open cannot be handled.",
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object([
-                        "action": .object(["type": .string("string"), "enum": .array([.string("accept"), .string("dismiss")])]),
-                        "promptText": .object(["type": .string("string"), "description": .string("Text for prompt dialog")]),
+                        "action": .object([
+                            "type": .string("string"), "enum": .array([.string("accept"), .string("dismiss")]),
+                            "description": .string("Arm this for the next dialog. Omit to read without arming."),
+                        ]),
+                        "promptText": .object(["type": .string("string"), "description": .string("What an accepted prompt answers (default: its default value). Used only with action: accept.")]),
                         "tabId": Self.tab,
                     ]),
-                    "required": .array([.string("action")]),
                 ])
             ),
 
@@ -391,7 +399,8 @@ extension SafariMCPServer {
                         "tabId": Self.tab,
                     ]),
                 ]),
-                annotations: .init(readOnlyHint: false)
+                // `filePath` may replace an existing PNG.
+                annotations: .init(readOnlyHint: false, destructiveHint: true)
             ),
             Tool(
                 name: "javascript_tool",
@@ -472,7 +481,8 @@ extension SafariMCPServer {
                         "tabId": Self.tab,
                     ]),
                     "required": .array([.string("width"), .string("height")]),
-                ])
+                ]),
+                annotations: .init(readOnlyHint: false, destructiveHint: false, idempotentHint: true)
             ),
             Tool(
                 name: "run_steps",

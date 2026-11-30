@@ -15,10 +15,14 @@
  * themselves (see "Who a connection is" below). Both are reset each time a
  * server authenticates, since a new run can be a different server. `token` is
  * the one the last dial used, which names the run of the server it was for.
+ * `traces` are the page traces that run started and has not stopped, by id,
+ * with the tab each is on, and `leftTracesTimer` is the wait for the run to
+ * come back after its socket closed (see "Traces a server leaves behind").
  *
  * @type {Map<number, {ws: WebSocket|null, state: string, attempts: number, manual: boolean, lastConnected: number,
  *   token?: string, disconnectedAt?: number, instance?: {name: string|null, folder: string|null}|null,
- *   client?: {name: string, version: string|null}|null}>}
+ *   client?: {name: string, version: string|null}|null, traces: Map<string, number>,
+ *   leftTracesTimer: ReturnType<typeof setTimeout>|null}>}
  */
 const connections = new Map();
 /** @type {Set<number>} Manually added ports (persisted across restarts) */
@@ -39,6 +43,19 @@ const manualPorts = new Set();
  * @type {Map<number, {tabId: number, run: string|null}>}
  */
 const pinnedTabs = new Map();
+/**
+ * The tabs an agent opened, which are the only ones `close_tab` closes.
+ *
+ * Every other tab is the user's, or may be, and closing one throws away
+ * whatever they typed there and haven't saved. Nothing else records who opened
+ * a tab, so this is the record: each tab `tabs_create` made, whichever server
+ * asked, and each tab a page in one of those opened. It is not kept per
+ * server: the user is the one it protects, and a tab any agent opened holds
+ * nothing of theirs.
+ *
+ * @type {Set<number>}
+ */
+const agentTabs = new Set();
 // Safari runs a separate instance of this extension per profile, each with its own
 // background page reading the same tokens. Without an identity in the handshake every
 // instance looks like the same client, and the server evicts whichever one connected
@@ -561,6 +578,8 @@ function ensurePort(port, manual = false) {
             // when it last authenticated. The cleanup below wants "how long has
             // this server been gone", and `lastConnected` cannot answer it.
             disconnectedAt: 0,
+            traces: new Map(),
+            leftTracesTimer: null,
         });
     }
     if (manual) {

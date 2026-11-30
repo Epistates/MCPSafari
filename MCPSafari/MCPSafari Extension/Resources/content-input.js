@@ -7,7 +7,7 @@
     const mcp = window.__mcpSafari;
     if (!mcp || mcp.loaded.has("input")) return;
     mcp.loaded.add("input");
-    const { assertPageFocused, assertReachable, clipText, deepQueryFirst, elementAtPoint, eventInit, firesKeypress, keyboardEvent, mouseEvent, pointerEvent, resolveElement, scrollToTarget, toolError } = mcp;
+    const { assertPageFocused, assertReachable, deepActiveElement, deepQueryFirst, elementAtPoint, elementText, eventInit, firesKeypress, keyboardEvent, mouseEvent, pointerEvent, resolveElement, scrollToTarget, toolError } = mcp;
 
     // --- Click -------------------------------------------------------
 
@@ -41,7 +41,8 @@
         if (!params.force) assertReachable(el, point);
         simulateClick(el, params.doubleClick, point);
         const desc = el.tagName.toLowerCase();
-        return `Clicked <${desc}>${el.textContent ? ': "' + clipText(el.textContent.trim(), 50) + '"' : ""}`;
+        const text = elementText(el, 50);
+        return `Clicked <${desc}>${text ? ': "' + text + '"' : ""}`;
     }
 
     function simulateClick(element, doubleClick, point) {
@@ -151,7 +152,7 @@
     function prepareNativeInput(params) {
         const el = (params.uid || params.selector)
             ? resolveElement(params)
-            : document.activeElement;
+            : deepActiveElement();
         if (!el) {
             throw toolError(
                 "target_not_found",
@@ -178,7 +179,8 @@
 
         el.scrollIntoView({ block: "center", inline: "center" });
         el.focus({ preventScroll: true });
-        if (document.activeElement !== el && !el.contains(document.activeElement)) {
+        const active = deepActiveElement();
+        if (active !== el && !el.contains(active)) {
             throw toolError(
                 "native_input_focus_failed",
                 `Could not focus <${tag}> for native typing`,
@@ -195,7 +197,7 @@
     function typeText(params) {
         const el = (params.uid || params.selector)
             ? resolveElement(params)
-            : document.activeElement;
+            : deepActiveElement();
         if (!el) {
             throw toolError(
                 "target_not_found",
@@ -251,7 +253,13 @@
             if (params.submitKey === "Enter" && !handled) submitImplicitly(el);
         }
 
-        return `Typed "${text}" into <${el.tagName.toLowerCase()}>${params.submitKey ? ` then pressed ${params.submitKey}` : ""}`;
+        // A count, as native typing reports, and not the text. The caller sent
+        // the text, so echoing it adds nothing but a second copy of what may be
+        // a password, in a result that is kept and shown to the model.
+        // Counted by code point, which is the server's count of characters for
+        // most text; a character built from several, such as a flag, counts more.
+        const typed = Array.from(text).length;
+        return `Typed ${typed} character(s) into <${el.tagName.toLowerCase()}>${params.submitKey ? ` then pressed ${params.submitKey}` : ""}`;
     }
 
     // Enter in a text field submits its form, by the HTML implicit submission

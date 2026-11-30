@@ -561,3 +561,14 @@ test("tabs_create with newWindow refuses rather than guess which tab is new", as
     stageNewWindow(named, { reply: { id: 31 }, appear: twoWindows });
     assert.equal((await named.evaluate("handleTabsCreate({ newWindow: true })")).id, 22);
 });
+
+// What Safari answers is not trusted to name the tab, so a refusal with nothing
+// new in the listing records nothing, whatever the answer listed.
+test("a new window with no tab to see records none of the tabs Safari's answer names", async () => {
+    const empty = loadBackground();
+    stageNewWindow(empty, { reply: { id: 7, tabs: [TABS[0], { id: 40, windowId: 7 }] }, appear: [] });
+
+    await assert.rejects(settled(empty, "handleTabsCreate({ newWindow: true })"), /didn't make clear which tab/);
+
+    assert.equal(empty.evaluate("agentTabs.size"), 0);
+});

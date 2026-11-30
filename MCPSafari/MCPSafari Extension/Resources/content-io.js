@@ -7,7 +7,7 @@
     const mcp = window.__mcpSafari;
     if (!mcp || mcp.loaded.has("io")) return;
     mcp.loaded.add("io");
-    const { currentFrameId, deepQueryFirst, dragEvent, eventInit, nextRequestId, requestMainWorld, resolveElement, toolError } = mcp;
+    const { currentFrameId, deepQueryFirst, dragEvent, eventInit, nextRequestId, pageShowsText, requestMainWorld, resolveElement, toolError } = mcp;
 
     // --- File Attachment ---------------------------------------------
 
@@ -263,10 +263,7 @@
 
         if (params.text) {
             while (Date.now() - start < timeout) {
-                if (
-                    document.body &&
-                    document.body.innerText.includes(params.text)
-                ) {
+                if (pageShowsText(params.text)) {
                     return `Text found: "${params.text}"`;
                 }
                 await new Promise((r) => setTimeout(r, 200));
@@ -298,14 +295,33 @@
 
     // --- Dialog Handling (delegate to interceptor) --------------------
 
+    // Arming used to come back as "No pending dialog found", which reads as a
+    // failure, so an agent could not tell that the next dialog was taken care of.
+    const armedFor = ({ action, expiresInMs }) =>
+        `${action === "accept" ? "accept" : "dismiss"} the next dialog for ${Math.ceil(expiresInMs / 1000)} s`;
+
     async function handleDialog(params) {
         const result = await requestMainWorld("handle_dialog", params);
         if (result.handled) {
-            const action = params.action === "accept" ? "Accepted" : "Dismissed";
+            // The action that answered the page. The call reading the result
+            // may carry an action too, which need not be the same one.
+            const action = result.action === "accept" ? "Accepted" : "Dismissed";
+            const answer = result.type === "prompt" && typeof result.result === "string"
+                ? `, answered "${result.result}"`
+                : "";
             const suffix = result.alreadyHandled ? " (dialog was already auto-handled)" : "";
-            return `${action} ${result.type} dialog: "${result.message}"${suffix}`;
+            // A call that came to arm finds a result instead, and arms nothing,
+            // so it must not be taken for armed.
+            const unarmed = params.action != null
+                ? ". Nothing is armed: call handle_dialog with action again to arm the next dialog."
+                : "";
+            return `${action} ${result.type} dialog: "${result.message}"${answer}${suffix}${unarmed}`;
         }
-        return "No pending dialog found";
+        if (result.armed) {
+            if (result.alreadyArmed) return `No dialog yet. Still armed to ${armedFor(result)}.`;
+            return `Armed to ${armedFor(result)}`;
+        }
+        return "No dialog has been captured, and none is armed. Call handle_dialog with action to arm the next one.";
     }
 
     // --- Page Trace (delegate to interceptor) ------------------------

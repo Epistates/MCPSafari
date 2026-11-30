@@ -416,6 +416,49 @@ struct ProfileConnectionTests {
         }
     }
 
+    /// A trace's stop waits for Safari only as long as its call has left. A stop
+    /// that found no connection goes out when that profile is back, on that
+    /// profile's connection and no other, or the trace watches the page until its
+    /// own 10-minute limit.
+    @Test func aTraceStopThatFoundNoConnectionIsSentWhenItsProfileIsBack() async throws {
+        try await withStartedBridge(port: 0) { bridge, port in
+            let token = await bridge.authToken
+
+            let personal = makeTask(port: port)
+            let work = makeTask(port: port)
+            try await authenticate(port: port, token: token, profileId: "default", task: personal)
+            try await authenticate(port: port, token: token, profileId: "WORK-UUID", task: work)
+            personal.cancel(with: .goingAway, reason: nil)
+            var remaining = await bridge.status().profiles
+            for _ in 0..<50 where remaining.count > 1 {
+                try await Task.sleep(for: .milliseconds(20))
+                remaining = await bridge.status().profiles
+            }
+            #expect(remaining.map(\.id) == ["WORK-UUID"])
+
+            await bridge.holdTraceStop(traceID: "trace-a", tabID: 5, profileIndex: 0)
+
+            let personalAgain = makeTask(port: port)
+            try await authenticate(port: port, token: token, profileId: "default", task: personalAgain)
+            let stop = try await receiveRequest(on: personalAgain)
+            #expect(stop["action"] as? String == "stop_trace")
+            let params = stop["params"] as? [String: Any]
+            #expect(params?["id"] as? String == "trace-a")
+            #expect(params?["tabId"] as? Int == 5)
+            try await respond(to: stop, on: personalAgain, data: "{}")
+
+            // The other profile's next frame is this request, not the stop.
+            async let workAnswered: BridgeResponse = bridge.send(action: "snapshot", timeout: 10, profileIndex: 1)
+            let workRequest = try await receiveRequest(on: work)
+            #expect(workRequest["action"] as? String == "snapshot")
+            try await respond(to: workRequest, on: work, data: "work snapshot")
+            _ = try await workAnswered
+
+            work.cancel()
+            personalAgain.cancel()
+        }
+    }
+
     @Test func namingAProfileThatIsNotConnectedFailsInsteadOfFallingBack() async throws {
         try await withStartedBridge(port: 0) { bridge, port in
             let token = await bridge.authToken

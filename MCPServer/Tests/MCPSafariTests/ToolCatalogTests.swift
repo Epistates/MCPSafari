@@ -17,7 +17,7 @@ struct ToolCatalogTests {
     /// missing here could take the keyboard from under its text.
     @Test func theToolsThatCanMoveSafarisKeyboardAreDeclaredAndNotReadOnly() {
         let names = Set(SafariMCPServer.toolDefinitions.map(\.name))
-        #expect(SafariMCPServer.focusMovingTools == ["tabs_create", "select_tab", "screenshot"])
+        #expect(SafariMCPServer.focusMovingTools == ["tabs_create", "select_tab", "close_tab", "screenshot"])
         #expect(SafariMCPServer.focusMovingTools.isSubset(of: names))
         #expect(SafariMCPServer.focusMovingTools.isDisjoint(with: SafariMCPServer.readOnlyTools))
     }
@@ -50,6 +50,21 @@ struct ToolCatalogTests {
             let native = tool.flatMap { properties(of: $0)["native"]?.objectValue }
             #expect(native?["type"]?.stringValue == "boolean", "\(name) should declare native")
         }
+    }
+
+    /// A tool that leaves out `destructiveHint` is read by clients as destructive,
+    /// which can mean a prompt for every call. These lose nothing a person had:
+    /// they open, show, scroll, point at or resize, or empty MCPSafari's own
+    /// capture buffers. Every other tool that acts can submit, delete, overwrite a
+    /// file or navigate away, and keeps the default.
+    @Test func theToolsThatLoseNothingSaySo() {
+        let acting = SafariMCPServer.toolDefinitions.filter { $0.annotations.readOnlyHint != true }
+        let notDestructive = Set(acting.filter { $0.annotations.destructiveHint == false }.map(\.name))
+        #expect(notDestructive == [
+            "tabs_create", "select_tab", "scroll", "hover", "resize_window", "read_console", "read_network",
+        ])
+        let idempotent = Set(acting.filter { $0.annotations.idempotentHint == true }.map(\.name))
+        #expect(idempotent == ["select_tab", "resize_window"])
     }
 
     // It removes what cannot be put back, so it runs under the focus lock and

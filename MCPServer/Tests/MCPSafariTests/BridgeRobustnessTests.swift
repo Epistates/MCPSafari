@@ -20,6 +20,12 @@ final class LogCapture: @unchecked Sendable {
         return entries.filter { (level == nil || $0.level == level) && $0.message.contains(text) }.map(\.message)
     }
 
+    /// Everything said at `level` or above, which is what reaches the user at that setting.
+    func messages(atLeast level: Logger.Level) -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        return entries.filter { $0.level >= level }.map(\.message)
+    }
+
     var logger: Logger {
         Logger(label: "LogCapture") { _ in CapturingLogHandler(capture: self) }
     }

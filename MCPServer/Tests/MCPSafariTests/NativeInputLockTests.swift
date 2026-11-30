@@ -202,6 +202,24 @@ struct NativeInputLockTests {
         #expect(!ran.value)
     }
 
+    /// Closing the tab a server types into, or the last tab of its window, makes
+    /// Safari show a neighbouring tab, which can be the user's, and the rest of
+    /// the text would go into that page.
+    @Test func closingATabWaitsWhileAServerTypes() async throws {
+        let url = makeURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let typing = await hold(url)
+
+        let ran = OSAllocatedFlag()
+        let refused = await failure {
+            try await SafariMCPServer.whileNoServerTypes("close_tab", timeout: 0.2, lockURL: url) { ran.set() }
+        }
+        try await typing.release()
+
+        #expect(refused?.code == "native_input_busy")
+        #expect(!ran.value)
+    }
+
     @Test func otherCallsDoNotWaitForTyping() async throws {
         let url = makeURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }

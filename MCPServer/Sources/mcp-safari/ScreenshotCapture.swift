@@ -27,7 +27,8 @@ extension SafariMCPServer {
     /// `~/.zshrc`, a SSH key, a LaunchAgent. The write is a rename of a finished
     /// file, so a failure part way leaves the old frame in place, and a new file
     /// is created readable by its owner only, since the page may be showing
-    /// anything.
+    /// anything. A replaced frame keeps its permission bits, but not setuid,
+    /// setgid or sticky, which mean nothing on an image.
     static func writeCapture(
         _ png: Data,
         to path: String,
@@ -35,7 +36,7 @@ extension SafariMCPServer {
     ) throws -> URL {
         let url = try captureDestination(path, protectedRoots: protectedRoots)
         var existing = stat()
-        let mode = lstat(url.path, &existing) == 0 ? existing.st_mode & 0o7777 : 0o600
+        let mode = lstat(url.path, &existing) == 0 ? existing.st_mode & 0o777 : 0o600
         do {
             try writeAtomically(png, to: url, mode: mode)
         } catch {
@@ -162,7 +163,7 @@ extension SafariMCPServer {
                 "This MCPSafari extension does not report element bounds for screenshot; update the extension or drop uid/selector"
             )
         }
-        let ratio = number(capture?["devicePixelRatio"]) ?? 1
+        let ratio = devicePixelRatio(of: capture)
         return CGRect(x: x - padding, y: y - padding, width: width + 2 * padding, height: height + 2 * padding)
             .applying(CGAffineTransform(scaleX: ratio, y: ratio))
     }
@@ -229,14 +230,14 @@ extension SafariMCPServer {
     static func renderNote(
         _ rendered: RenderedCapture, args: [String: Value], capture: [String: AnyCodable]?, scale: Double
     ) -> String {
-        let ratio = number(capture?["devicePixelRatio"]) ?? 1
+        let ratio = devicePixelRatio(of: capture)
         var parts: [String] = []
         let target = args["uid"]?.stringValue.map { "uid \($0)" }
             ?? args["selector"]?.stringValue.map { "selector \($0)" }
         if let target {
             let clip = rendered.clip
             let css = clip.applying(CGAffineTransform(scaleX: 1 / ratio, y: 1 / ratio))
-            let at = { (value: CGFloat) in String(Int(value.rounded())) }
+            let at = { (value: CGFloat) in wholeNumber(value) }
             parts.append(
                 "Cropped to \(target): the PNG covers viewport CSS px "
                 + "(\(at(css.minX)), \(at(css.minY))) to (\(at(css.maxX)), \(at(css.maxY))), "
@@ -296,9 +297,9 @@ extension SafariMCPServer {
         if let viewport = capture["viewport"]?.objectValue,
            let width = number(viewport["width"]),
            let height = number(viewport["height"]) {
-            let scale = number(capture["devicePixelRatio"]) ?? 1
+            let scale = devicePixelRatio(of: capture)
             parts.append(
-                "Viewport \(Int(width))x\(Int(height)) CSS px, devicePixelRatio \(formatScale(scale)). "
+                "Viewport \(wholeNumber(width))x\(wholeNumber(height)) CSS px, devicePixelRatio \(formatScale(scale)). "
                 + "The PNG is in device pixels; click(x, y) takes CSS pixels."
             )
         }
@@ -324,6 +325,22 @@ extension SafariMCPServer {
     /// JSON numbers arrive as Int or Double depending on the value.
     private static func number(_ value: AnyCodable?) -> Double? {
         value?.doubleValue ?? value?.intValue.map(Double.init)
+    }
+
+    /// The extension's `devicePixelRatio`, or 1 when it is missing or no display
+    /// and zoom level could produce it. The extension measures it in its own
+    /// world, out of the page's reach, so a value past this means a modified
+    /// extension or a peer that is not one, and believing it would map every
+    /// crop to nonsense.
+    private static func devicePixelRatio(of capture: [String: AnyCodable]?) -> Double {
+        guard let ratio = number(capture?["devicePixelRatio"]), (1.0 / 16...16).contains(ratio) else { return 1 }
+        return ratio
+    }
+
+    /// A pixel count as text, rounded. `Int(_:)` stops the process on a value
+    /// outside its range, and these numbers come from the extension.
+    private static func wholeNumber(_ value: Double) -> String {
+        Int(exactly: value.rounded()).map(String.init) ?? String(format: "%.0f", value.rounded())
     }
 
     private static func formatScale(_ scale: Double) -> String {

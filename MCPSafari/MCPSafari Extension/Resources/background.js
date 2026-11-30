@@ -91,7 +91,24 @@ browser.tabs.onRemoved.addListener((tabId) => {
     tabAccessProbes.delete(tabId);
     clearAwaitingAccess(tabId);
     pageVisibilityReports.delete(tabId);
+    forgetAgentTab(tabId);
 });
+
+// A tab a page in an agent's tab opens, by a `target="_blank"` link or
+// `window.open`, such as a sign-in popup, came from the agent's work and holds
+// nothing of the user's, so the agent may close it as well (see `agentTabs`).
+// So is the tab of a window tabs_create opened and couldn't find the tab of.
+if (browser.tabs.onCreated) {
+    browser.tabs.onCreated.addListener((tab) => {
+        // Safari wakes this page for the event, which can then come before the
+        // record of agents' tabs is back from storage. Checked straight away, the
+        // opener read as the user's and the popup was never recorded.
+        sessionRestored.then(() => {
+            if (!tab) return;
+            if (agentTabs.has(tab.openerTabId) || claimAgentWindowTab(tab.windowId)) recordAgentTab(tab.id);
+        });
+    });
+}
 
 // Safari grants access per origin, so a pass stops meaning anything the moment
 // the tab goes somewhere else. Keyed by tab alone, a `navigate` followed
@@ -156,7 +173,20 @@ async function describeActiveTabAccess() {
     }
 }
 
+// Whether a message comes from one of the extension's own pages, which is the
+// popup. A content script can send these messages too, from any tab and frame,
+// and when a page's CSP refuses `javascript_tool` the agent's code runs in that
+// isolated world. It has no business reading every session's folder and client
+// or closing another session's connection. Its sender's `url` is the page's, so
+// the URL tells them apart, and does not depend on whether Safari gives the
+// popup's sender a `tab`.
+function fromExtensionPage(sender) {
+    return Boolean(sender) && typeof sender.url === "string"
+        && sender.url.startsWith(browser.runtime.getURL(""));
+}
+
 browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (!message || typeof message !== "object" || !fromExtensionPage(sender)) return false;
     if (message.type === "refreshConnections") {
         loadAuthTokens().finally(() => {
             reconnectKnownPorts();
@@ -372,7 +402,11 @@ async function readAuthTokens() {
 // A badge from before this page was suspended describes waits it no longer knows.
 setAccessBadge("", "MCPSafari");
 
-Promise.all([loadAuthTokens(), restoreSessionState()]).then(() => {
+// What the page held before Safari suspended it. A listener that reads any of it
+// waits on this, as `tabs.onCreated` does.
+const sessionRestored = restoreSessionState();
+
+Promise.all([loadAuthTokens(), sessionRestored]).then(() => {
     connectAll();
     console.log("[MCPSafari] Background script initialized");
 });

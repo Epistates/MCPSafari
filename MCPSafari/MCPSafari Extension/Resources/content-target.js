@@ -7,7 +7,7 @@
     const mcp = window.__mcpSafari;
     if (!mcp || mcp.loaded.has("target")) return;
     mcp.loaded.add("target");
-    const { clipText, deepQueryAll, deepQueryFirst, getAccessibleName, getElementByUid, getRole, getUid, renderedElements, toolError, truncateText } = mcp;
+    const { clipText, deepQueryAll, deepQueryFirst, getAccessibleName, getElementByUid, getRole, getUid, isSensitiveInput, renderedElements, renderedText, toolError, truncateText } = mcp;
 
     // --- Element Finding ---------------------------------------------
 
@@ -64,14 +64,20 @@
         return results;
     }
 
+    // The text an element is described by, up to `max`: what a user sees in
+    // it, as the snapshot reads it. A textarea's text is its default value,
+    // which for a sensitive one is what the snapshot's value redaction
+    // withholds, so such a field gives none here.
+    function elementText(element, max) {
+        return isSensitiveInput(element) ? "" : renderedText(element, max);
+    }
+
     function describeElement(element) {
         const uid = getUid(element);
         const tag = element.tagName ? element.tagName.toLowerCase() : "";
         const role = getRole(element);
         const name = getAccessibleName(element);
-        const text = element.textContent
-            ? clipText(element.textContent.trim(), 100)
-            : "";
+        const text = elementText(element, 100);
 
         const desc = { uid, tag };
         if (role) desc.role = role;
@@ -197,6 +203,19 @@
         );
     }
 
+    // The element that has the keyboard, which is what a call that names no
+    // target acts on. `document.activeElement` is retargeted to the shadow host,
+    // as the HTML spec says, so on a page built from web components it names
+    // the component and never the field inside it. Each open root says which
+    // of its own elements is focused, so this steps in until one does not.
+    function deepActiveElement() {
+        let active = document.activeElement;
+        while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+            active = active.shadowRoot.activeElement;
+        }
+        return active;
+    }
+
     // `document.elementFromPoint` stops at a shadow host: it answers with the
     // host and never the button inside, so a coordinate click on a web
     // component landed on the component rather than on what the user sees. Each
@@ -261,5 +280,5 @@
     // A caller-supplied point is not scrolled to: elementFromPoint already
     // proved it visible, and scrolling would move the element out from under it.
 
-    Object.assign(mcp, { aimPoint, assertReachable, elementAtPoint, findElements, resolveElement, scrollToTarget });
+    Object.assign(mcp, { aimPoint, assertReachable, deepActiveElement, elementAtPoint, elementText, findElements, resolveElement, scrollToTarget });
 })();

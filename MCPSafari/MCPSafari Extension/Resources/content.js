@@ -93,6 +93,8 @@
                 return stopTrace(params);
             case "handle_dialog":
                 return handleDialog(params);
+            case "read_dialog":
+                return handleDialog({});
             case "get_console_messages":
                 return getConsoleMessages(params);
             case "get_network_requests":

@@ -81,7 +81,7 @@ The heading should be “Example Domain”. If the connection fails, see [troubl
 
 Your agent acts in your existing browser session. It can access signed-in pages where you allow the extension, and tabs on sites it hasn't confirmed access to are listed without their address or title. Tool results go to your MCP client and may be sent to its model provider; see [browser access and data](SECURITY.md#browser-access-and-data).
 
-Background DOM tasks do not need native input. For hover styling, real keyboard events, and native clicks and drags, Safari must be in front. Native input waits until you've left the keyboard and mouse alone for 5 seconds, and native typing stops if you touch the mouse, so it doesn't fight you for them. Native click, hover and drag move your pointer. See [synthetic and native input](docs/tools.md#synthetic-and-native-input).
+Background DOM tasks do not need native input. For hover styling, real keyboard events, and native clicks and drags, Safari must be in front. Native input waits until you've left the keyboard and mouse alone for 5 seconds, and native typing stops if you touch the mouse, so it doesn't fight you for them. It's refused while your screen is locked. Native click, hover and drag move your pointer. See [synthetic and native input](docs/tools.md#synthetic-and-native-input).
 
 Console and network capture have limits. Pages can alter the captured data, and resource timings do not include HTTP status or headers. See [debugging](docs/tools.md#debugging).
 

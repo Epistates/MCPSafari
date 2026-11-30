@@ -10,11 +10,11 @@ import Foundation
 /// one keyboard and pointer. The focus lock orders calls inside a process; this
 /// orders them between processes. Two servers typing at once would interleave
 /// their keystrokes into one stream, and one's focus preparation would move the
-/// focus the other's characters depend on. So would another server's new window
-/// or tab switch, which is why those wait too (`focusMovingTools`). An advisory
-/// `flock` on a file beside the tokens is enough: the kernel drops it when the
-/// holder exits, however it exits, so a killed server cannot leave the others
-/// waiting.
+/// focus the other's characters depend on. So would another server's new
+/// window, tab switch or closed tab, which is why those wait too
+/// (`focusMovingTools`). An advisory `flock` on a file beside the tokens is
+/// enough: the kernel drops it when the holder exits, however it exits, so a
+/// killed server cannot leave the others waiting.
 enum NativeInputLock {
     static var defaultURL: URL {
         WebSocketBridge.applicationSupportDirectoryURL.appendingPathComponent("native-input.lock")

@@ -1,4 +1,5 @@
 import Foundation
+import Logging
 import Testing
 @testable import MCPSafari
 
@@ -82,6 +83,25 @@ struct OriginCheckTests {
             task.resume()
             let reply = try await TestExtension(token: await bridge.authToken, port: port).handshake(over: task)
             #expect(reply["auth"] as? String == "ok")
+        }
+    }
+
+    /// Any page the user visits can dial in a loop, and each refusal was a warning
+    /// and an error on the stderr the MCP client shows its user: two lines per
+    /// attempt, as fast as the page could open sockets.
+    @Test func aFloodOfRefusedPagesIsLoggedOnce() async throws {
+        let capture = LogCapture()
+        try await withStartedBridge(logger: capture.logger) { _, port in
+            for _ in 0..<20 {
+                let page = try #require(RawSocket.dial(port: port, origin: "https://evil.example"))
+                if case .rejected = await page.reply() {} else { Issue.record("expected the upgrade to be refused") }
+            }
+
+            #expect(await eventually { !capture.messages(containing: "Refusing a WebSocket upgrade").isEmpty })
+            try await Task.sleep(for: .milliseconds(500))
+            // At the shipped level, that one line is all the user sees.
+            #expect(capture.messages(containing: "Refusing a WebSocket upgrade").count == 1)
+            #expect(capture.messages(atLeast: defaultLogLevel).count == 1)
         }
     }
 }
