@@ -49,9 +49,8 @@ const pinnedTabs = new Map();
  * Every other tab is the user's, or may be, and closing one throws away
  * whatever they typed there and haven't saved. Nothing else records who opened
  * a tab, so this is the record: each tab `tabs_create` made, whichever server
- * asked, and each tab a page in one of those opened. It is not kept per
- * server: the user is the one it protects, and a tab any agent opened holds
- * nothing of theirs.
+ * asked. It is not kept per server: the user is the one it protects, and a tab
+ * any agent opened holds nothing of theirs.
  *
  * @type {Set<number>}
  */

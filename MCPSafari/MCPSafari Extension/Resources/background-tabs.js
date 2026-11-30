@@ -411,9 +411,9 @@ async function handleTabsCreate(params, serverPort) {
 // to ask, since only they know whether anything in it matters.
 function tabNotOwnedError() {
     const error = new Error(
-        "This tab wasn't opened by an agent, so it was left open: it may be one of the user's, "
-        + "holding something they haven't saved. close_tab closes only tabs opened with tabs_create, "
-        + "and tabs opened from those. Ask the user to close this one if it should go."
+        "This tab wasn't opened with tabs_create, so it was left open: it may be one of the user's, "
+        + "holding something they haven't saved. close_tab closes only tabs opened with tabs_create. "
+        + "Ask the user to close this one if it should go."
     );
     error.code = "tab_not_owned";
     error.retryable = false;
