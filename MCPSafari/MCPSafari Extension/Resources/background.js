@@ -94,18 +94,18 @@ browser.tabs.onRemoved.addListener((tabId) => {
     forgetAgentTab(tabId);
 });
 
-// A tab a page in an agent's tab opens, by a `target="_blank"` link or
-// `window.open`, such as a sign-in popup, came from the agent's work and holds
-// nothing of the user's, so the agent may close it as well (see `agentTabs`).
-// So is the tab of a window tabs_create opened and couldn't find the tab of.
+// The one tab recorded as it is created is that of a window `tabs_create`
+// opened and couldn't find the tab of. A tab a page opens, by a
+// `target="_blank"` link or `window.open`, counts as the user's even when the
+// page is an agent's: Safari doesn't say which tab opened a new one, so it
+// can't be told from a tab the user opened.
 if (browser.tabs.onCreated) {
     browser.tabs.onCreated.addListener((tab) => {
         // Safari wakes this page for the event, which can then come before the
-        // record of agents' tabs is back from storage. Checked straight away, the
-        // opener read as the user's and the popup was never recorded.
+        // record of agents' tabs is back from storage, and writing the record
+        // before then would replace the stored one with a partial one.
         sessionRestored.then(() => {
-            if (!tab) return;
-            if (agentTabs.has(tab.openerTabId) || claimAgentWindowTab(tab.windowId)) recordAgentTab(tab.id);
+            if (tab && claimAgentWindowTab(tab.windowId)) recordAgentTab(tab.id);
         });
     });
 }

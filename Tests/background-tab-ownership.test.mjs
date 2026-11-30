@@ -210,20 +210,19 @@ test("any server may close a tab another server's agent opened", async () => {
     assert.deepEqual(harness.removed, [id]);
 });
 
-test("a tab opened from an agent's tab can be closed, and one opened from the user's tab cannot", async () => {
+// Safari doesn't say which tab opened a new one, so a tab a page opens, such as
+// a sign-in popup or a `target="_blank"` link, can't be told from one the user
+// opened, and counts as theirs even when the page is an agent's.
+test("a tab a page opens is the user's, even one opened from an agent's tab", async () => {
     const harness = loadBackground();
     const agentTab = await openTab(harness);
     await harness.pageOpensTab({ id: 300, openerTabId: agentTab });
-    // A popup from that popup came from the agent's page as well.
-    await harness.pageOpensTab({ id: 301, openerTabId: 300 });
-    await harness.pageOpensTab({ id: 302, openerTabId: 1 });
     await harness.pageOpensTab({ id: 303 });
 
-    assert.equal((await harness.request("tabs_close", { tabId: 300 })).success, true);
-    assert.equal((await harness.request("tabs_close", { tabId: 301 })).success, true);
-    assert.equal((await harness.request("tabs_close", { tabId: 302 })).errorCode, "tab_not_owned");
+    assert.equal((await harness.request("tabs_close", { tabId: 300 })).errorCode, "tab_not_owned");
     assert.equal((await harness.request("tabs_close", { tabId: 303 })).errorCode, "tab_not_owned");
-    assert.deepEqual(harness.removed, [300, 301]);
+    assert.deepEqual(harness.removed, []);
+    assert.deepEqual(harness.stored.agentTabs, [agentTab]);
 });
 
 test("an agent's tab that closes is forgotten, here and in session storage", async () => {
@@ -250,9 +249,10 @@ test("close_tab on a tab that has gone says so rather than calling it the user's
     assert.deepEqual(harness.removed, []);
 });
 
-// Safari wakes the page for the event itself, so a tab opened from an agent's
-// tab can be reported before the record of agents' tabs is back from storage.
-test("a tab opened from an agent's tab while the page wakes is still the agent's", async () => {
+// Safari wakes the page for the event itself, so a tab can be reported before
+// the record of agents' tabs is back from storage. Writing the record then would
+// replace the stored one with a record missing the restored tabs.
+test("a tab opened while the page wakes leaves the restored record whole", async () => {
     const harness = loadBackground({
         session: { agentTabs: [7] },
         tabs: [{ id: 7, windowId: 2, index: 0, active: true, url: "", title: "" }],
@@ -262,9 +262,9 @@ test("a tab opened from an agent's tab while the page wakes is still the agent's
     // delivers the event.
     await harness.pageOpensTab({ id: 300, openerTabId: 7 });
 
-    assert.deepEqual(harness.stored.agentTabs, [7, 300]);
-    assert.equal((await harness.request("tabs_close", { tabId: 300 })).success, true);
-    assert.deepEqual(harness.removed, [300]);
+    assert.deepEqual(harness.stored.agentTabs, [7]);
+    assert.equal((await harness.request("tabs_close", { tabId: 300 })).errorCode, "tab_not_owned");
+    assert.equal((await harness.request("tabs_close", { tabId: 7 })).success, true);
 });
 
 test("the tabs agents opened are restored when the page wakes, without the ones that closed meanwhile", async () => {
