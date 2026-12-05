@@ -131,9 +131,8 @@ function redactQueryParameters(tail) {
 // "Known" is deliberately narrow, because the alternative to knowing is probing
 // and a probe on an undecided site raises Safari's dialog: see `grantedOrigins`.
 // A site is known once a page there has loaded or a call has reached it. One
-// whose tabs haven't loaded since, such as tabs Safari restored without loading
-// or tabs in a private window, is reported as not granted even if the user
-// granted it. The hint says so, because after a reinstall every allowed site
+// whose tabs haven't loaded since, such as tabs Safari restored without loading,
+// is reported as not granted even if the user granted it. The hint says so, because after a reinstall every allowed site
 // reads this way until a page there loads or a call runs there, and "not
 // granted" sent agents to ask for access the user had already given.
 const NOT_GRANTED_HINT =
@@ -662,7 +661,7 @@ let grantedOriginsReadPending = false;
 
 function persistGrantedOrigins() {
     if (grantedOriginsReadPending) return;
-    writeStorage("local", { grantedOrigins: [...grantedOrigins] });
+    writeStorage("local", { grantedOrigins: [...grantedOrigins].filter((origin) => !privateOnlyOrigins.has(origin)) });
 }
 
 // Runs before the bridge connects, so it is ahead of the first `tabs_query`
@@ -682,6 +681,9 @@ async function loadGrantedOrigins() {
             // copy is rewritten without it so a restart does not bring it back.
             const stored = data.grantedOrigins.filter((origin) => typeof origin === "string");
             const live = stored.filter((origin) => !refused.has(origin));
+            // A site stored before was learned outside a private window, even
+            // if a private window reached it first since this read began.
+            for (const origin of live) privateOnlyOrigins.delete(origin);
             const merged = new Set([...live, ...grantedOrigins]);
             grantedOrigins.clear();
             for (const origin of [...merged].slice(-MAX_GRANTED_ORIGINS)) grantedOrigins.add(origin);

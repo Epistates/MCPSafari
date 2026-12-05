@@ -16,6 +16,8 @@ const TABS = [
     { id: 4, windowId: 2, index: 1, active: false, url: "about:blank", title: "" },
     { id: 5, windowId: 2, index: 2, active: false, title: "Restored, not loaded" },
     { id: 6, windowId: 2, index: 3, active: false, url: "file:///Users/someone/secret.txt", title: "secret.txt" },
+    { id: 7, windowId: 3, index: 0, active: true, incognito: true, url: "https://private.example/notes", title: "Private notes" },
+    { id: 8, windowId: 3, index: 1, active: false, incognito: true, url: "https://granted.example/later", title: "Later" },
 ];
 
 // `stored` is the browser's local storage, which outlives the harness: hand one
@@ -616,15 +618,91 @@ test("contentReady ignores subframes, non-tab senders, and opaque origins", asyn
     assert.equal(harness.stored.grantedOrigins, undefined);
 });
 
-test("a page in a private window leaves no record of its site", async () => {
+test("a site learned in a private window counts as granted but is never stored", async () => {
     const harness = loadBackground();
 
     harness.sendMessage(
         { type: "contentReady" },
-        { tab: { id: 2, incognito: true }, frameId: 0, url: "https://untouched.example/account" }
+        { tab: { id: 7, incognito: true }, frameId: 0, url: "https://private.example/notes" }
+    );
+    let tabs = await listing(harness);
+    assert.equal(tabs.get(7).access, "granted");
+    assert.equal(tabs.get(7).url, "https://private.example/notes");
+
+    // A call reaching another site from a private window is kept out the same way,
+    // while one from a normal window is stored as before.
+    await harness.evaluate("ensureTabAccess(1)");
+    harness.sendMessage(
+        { type: "contentReady" },
+        { tab: { id: 7, incognito: true }, frameId: 0, url: "https://elsewhere.example/" }
+    );
+    tabs = await listing(harness);
+    assert.deepEqual(harness.stored.grantedOrigins, ["https://granted.example"]);
+
+    // Learned again from a normal window, it is an ordinary record.
+    harness.sendMessage(
+        { type: "contentReady" },
+        { tab: { id: 2 }, frameId: 0, url: "https://private.example/" }
+    );
+    assert.deepEqual(harness.stored.grantedOrigins, ["https://granted.example", "https://private.example"]);
+});
+
+test("a call that reaches a site from a private window stores nothing about it", async () => {
+    const harness = loadBackground();
+
+    await harness.evaluate("ensureTabAccess(7)");
+
+    const tabs = await listing(harness);
+    assert.equal(tabs.get(7).access, "granted");
+    assert.equal(harness.stored.grantedOrigins, undefined);
+});
+
+test("a private window's visit to a stored site leaves the stored order as it was", async () => {
+    const harness = loadBackground();
+    await harness.evaluate("ensureTabAccess(1)");
+    await harness.evaluate("ensureTabAccess(2)");
+
+    harness.sendMessage(
+        { type: "contentReady" },
+        { tab: { id: 8, incognito: true }, frameId: 0, url: "https://granted.example/later" }
+    );
+    harness.sendMessage(
+        { type: "contentReady" },
+        { tab: { id: 2 }, frameId: 0, url: "https://new.example/" }
+    );
+
+    assert.deepEqual(harness.stored.grantedOrigins,
+        ["https://granted.example", "https://untouched.example", "https://new.example"]);
+});
+
+test("a site refused from a private window is forgotten everywhere", async () => {
+    const harness = loadBackground();
+    harness.sendMessage(
+        { type: "contentReady" },
+        { tab: { id: 7, incognito: true }, frameId: 0, url: "https://private.example/notes" }
+    );
+
+    harness.evaluate("rememberOriginAccess('https://private.example', false)");
+    harness.sendMessage(
+        { type: "contentReady" },
+        { tab: { id: 2 }, frameId: 0, url: "https://other.example/" }
     );
 
     const tabs = await listing(harness);
-    assert.equal(tabs.get(2).access, "not_granted");
-    assert.equal(harness.stored.grantedOrigins, undefined);
+    assert.equal(tabs.get(7).access, "not_granted");
+    assert.deepEqual(harness.stored.grantedOrigins, ["https://other.example"]);
+});
+
+test("a stored site visited in a private window while storage was being read stays stored", async () => {
+    const stored = { grantedOrigins: ["https://granted.example", "https://untouched.example"] };
+    const harness = loadBackground({ stored, slowStorage: true });
+    await ticks();
+
+    harness.evaluate('rememberOriginAccess("https://granted.example", true, true)');
+    harness.releaseStorage();
+    await ticks();
+    harness.evaluate('rememberOriginAccess("https://new.example", true)');
+
+    assert.deepEqual([...harness.stored.grantedOrigins],
+        ["https://granted.example", "https://untouched.example", "https://new.example"]);
 });
