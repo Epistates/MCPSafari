@@ -190,8 +190,11 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
     // Safari only injects content scripts into origins the user has already
     // granted, so a top-frame ready ping confirms access passively without
     // probing (which would raise a permission dialog on ungranted sites).
+    // A private window's pages are left out: what is learned here is kept in
+    // local storage, and a private window keeps no record of where it went.
     if (message.type === "contentReady") {
-        if (sender && sender.tab && sender.frameId === 0 && typeof sender.url === "string") {
+        if (sender && sender.tab && !sender.tab.incognito
+            && sender.frameId === 0 && typeof sender.url === "string") {
             rememberOriginAccess(originOfUrl(sender.url), true);
         }
         return false;

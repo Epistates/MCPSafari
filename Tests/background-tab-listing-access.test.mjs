@@ -615,3 +615,16 @@ test("contentReady ignores subframes, non-tab senders, and opaque origins", asyn
     assert.equal(tabs.get(6).access, "not_granted");
     assert.equal(harness.stored.grantedOrigins, undefined);
 });
+
+test("a page in a private window leaves no record of its site", async () => {
+    const harness = loadBackground();
+
+    harness.sendMessage(
+        { type: "contentReady" },
+        { tab: { id: 2, incognito: true }, frameId: 0, url: "https://untouched.example/account" }
+    );
+
+    const tabs = await listing(harness);
+    assert.equal(tabs.get(2).access, "not_granted");
+    assert.equal(harness.stored.grantedOrigins, undefined);
+});
