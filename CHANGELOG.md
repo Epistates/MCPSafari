@@ -21,7 +21,8 @@
 - `tabs_create` reports `navigatedTo` when the tab ends up on a different page than the one requested, such as after a redirect to a sign-in page.
 
 ### Fixed
-- `tabs_context` shows the URL and title of a tab on a site you've allowed as soon as a page there loads. It reported every site no call had reached yet as `not_granted`, even with MCPSafari allowed on every website, so agents asked for access you had already given. Pages in a private window are left out, so MCPSafari keeps no record of where a private window goes (#185, contributed by @ailenshen).
+- `tabs_context` shows the URL and title of a tab on a site you've allowed as soon as a page there loads. It reported every site no call had reached yet as `not_granted`, even with MCPSafari allowed on every website, so agents asked for access you had already given (#185, contributed by @ailenshen).
+- MCPSafari no longer stores the sites a private window visits. A site a call reached from a private window was kept in MCPSafari's stored data along with every other site it had reached. Such a site, whether a page loading or a call reached it, now counts as allowed but is kept only in memory.
 - `handle_dialog` says when it has armed the next dialog, instead of "No pending dialog found", and a captured dialog reports the action that actually answered it and what a prompt was answered with.
 - `drag` by selector and `form_input` find elements inside iframes; both used to look in the top frame only. A drag between two frames, or a native drag with either end in an iframe, is refused with `invalid_input`.
 - `find` returns at most 50 matches per page, however many iframes it has. `snapshot`'s `maxNodes` and 2,000,000-character budget cover all frames together, so a heavily framed page is marked `truncated` instead of failing with `response_too_large`. The top frame is always read first, so a large iframe can't use up the budget or the 50 matches before the page itself is read.
