@@ -130,11 +130,12 @@ function redactQueryParameters(tail) {
 //
 // "Known" is deliberately narrow, because the alternative to knowing is probing
 // and a probe on an undecided site raises Safari's dialog: see `grantedOrigins`.
-// A site nothing has touched yet is therefore reported as not granted even if
-// the user granted it, and becomes readable once any call has reached it. The
-// hint says so, because after a reinstall every allowed site reads this way
-// until a call runs there, and "not granted" sent agents to ask for access the
-// user had already given.
+// A site is known once a page there has loaded or a call has reached it. One
+// whose tabs haven't loaded since, such as tabs Safari restored without loading
+// or tabs in a private window, is reported as not granted even if the user
+// granted it. The hint says so, because after a reinstall every allowed site
+// reads this way until a page there loads or a call runs there, and "not
+// granted" sent agents to ask for access the user had already given.
 const NOT_GRANTED_HINT =
     "URL and title withheld: MCPSafari hasn't confirmed access to this site. "
     + "A call on this tab works if the user has allowed the site, and later listings then show its URL and title. "

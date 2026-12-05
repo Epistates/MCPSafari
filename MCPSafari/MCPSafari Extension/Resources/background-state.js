@@ -483,16 +483,19 @@ async function probeAccess(tabId) {
 }
 
 /**
- * Origins a probe has found reachable. This is the only thing that can say a
- * tab's site is granted without raising Safari's dialog, which is what a tab
- * listing needs: it describes many tabs at once, and probing each would open a
- * dialog per undecided site. Anything not in here is treated as not granted.
+ * Origins known to be reachable, because a probe reached them or because a page
+ * there loaded the content scripts, which Safari injects only on sites the user
+ * has allowed. Neither raises Safari's dialog, which is what a tab listing
+ * needs: it describes many tabs at once, and probing each would open a dialog
+ * per undecided site. Anything not in here is treated as not granted.
  *
  * `permissions.contains` is no help (see the note in background-config.js), and
  * the tabs API returns a URL and title for every tab whether or not its site
  * was granted, so neither of those can tell the two apart.
  *
- * Learned by `ensureTabAccess` and dropped the moment it is refused. Kept in
+ * Learned by `ensureTabAccess` and from the `contentReady` message a page's top
+ * frame sends when it loads (never from a private window), and dropped the
+ * moment a probe is refused. Kept in
  * local storage, so it survives a suspended background page and a Safari
  * restart, and bounded: insertion order is recency of confirmation, oldest
  * first, and the oldest is evicted past MAX_GRANTED_ORIGINS. A site the user
