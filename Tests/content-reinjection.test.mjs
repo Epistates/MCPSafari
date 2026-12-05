@@ -14,6 +14,7 @@ function loadInto(context) {
 
 function makeContext() {
     const listeners = [];
+    const sent = [];
     const element = {
         nodeType: 1,
         tagName: "BODY",
@@ -35,7 +36,12 @@ function makeContext() {
         getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
     };
     const context = vm.createContext({
-        browser: { runtime: { onMessage: { addListener: (fn) => listeners.push(fn) } } },
+        browser: {
+            runtime: {
+                onMessage: { addListener: (fn) => listeners.push(fn) },
+                sendMessage: (msg) => { sent.push(msg); return Promise.resolve(); },
+            },
+        },
         console: { error() {}, log() {}, warn() {} },
         document: { body: element, documentElement: element, activeElement: null },
         Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
@@ -47,8 +53,8 @@ function makeContext() {
     });
     // The scripts read `window` for the namespace, so the stub has to be the
     // same object the context hands them.
-    vm.runInContext("window.self = window", context);
-    return { context, listeners };
+    vm.runInContext("window.self = window; window.top = window;", context);
+    return { context, listeners, sent };
 }
 
 test("re-injecting the content script does not throw or answer twice", () => {
@@ -78,4 +84,16 @@ test("every file guards itself, so the namespace survives a re-injection intact"
     // One entry per file, so a file that forgot its guard would be visible here
     // rather than only as a duplicated side effect somewhere else.
     assert.equal(loaded.split(",").length, CONTENT_SCRIPT_FILES.length);
+});
+
+test("top-frame load sends contentReady once and subframes do not", () => {
+    const { context, sent } = makeContext();
+    loadInto(context);
+    loadInto(context);
+    assert.deepEqual(sent.map((m) => ({ ...m })), [{ type: "contentReady" }]);
+
+    const sub = makeContext();
+    vm.runInContext("window.top = {};", sub.context);
+    loadInto(sub.context);
+    assert.deepEqual(sub.sent.map((m) => ({ ...m })), []);
 });

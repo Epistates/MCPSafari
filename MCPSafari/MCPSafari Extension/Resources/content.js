@@ -39,6 +39,16 @@
         return true; // async response
     });
 
+    // Safari only injects content scripts into origins the user has already
+    // granted, so a top-frame ready ping lets the background learn access
+    // passively without probing (which would trigger a permission dialog on
+    // ungranted origins).
+    if (window === window.top && typeof browser.runtime.sendMessage === "function") {
+        try {
+            Promise.resolve(browser.runtime.sendMessage({ type: "contentReady" })).catch(() => {});
+        } catch (_) {}
+    }
+
     async function handleAction(action, params) {
         switch (action) {
             case "ping":

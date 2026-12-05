@@ -24,6 +24,7 @@ const TABS = [
 function loadBackground({ stored = {}, slowStorage = false } = {}) {
     const calls = { scripting: 0, permissionsContains: 0 };
     const timers = [];
+    const messageListeners = [];
     let releaseStorage = () => {};
     const storageGate = slowStorage ? new Promise((resolve) => { releaseStorage = resolve; }) : null;
     const browser = {
@@ -35,7 +36,8 @@ function loadBackground({ stored = {}, slowStorage = false } = {}) {
         },
         runtime: {
             getManifest: () => ({ version: "9.9.9" }),
-            onMessage: { addListener() {} },
+            getURL: (path = "") => `safari-web-extension://test/${path}`,
+            onMessage: { addListener: (fn) => messageListeners.push(fn) },
             sendNativeMessage: async () => ({ tokens: {} }),
         },
         scripting: {
@@ -88,6 +90,9 @@ function loadBackground({ stored = {}, slowStorage = false } = {}) {
         stored,
         releaseStorage,
         fireTimers: () => { while (timers.length) timers.shift()(); },
+        sendMessage: (message, sender) => {
+            for (const fn of messageListeners) fn(message, sender, () => {});
+        },
         evaluate: (expression) => vm.runInContext(expression, context),
     };
 }
@@ -571,4 +576,42 @@ test("a new window with no tab to see records none of the tabs Safari's answer n
     await assert.rejects(settled(empty, "handleTabsCreate({ newWindow: true })"), /didn't make clear which tab/);
 
     assert.equal(empty.evaluate("agentTabs.size"), 0);
+});
+
+test("a top-frame contentReady ping marks its sender origin granted without probing", async () => {
+    const harness = loadBackground();
+
+    harness.sendMessage(
+        { type: "contentReady", url: "https://spoofed.example/" },
+        { tab: { id: 2 }, frameId: 0, url: "https://untouched.example/account" }
+    );
+
+    const tabs = await listing(harness);
+    assert.equal(tabs.get(2).access, "granted");
+    assert.equal(tabs.get(2).url, "https://untouched.example/account");
+    assert.equal(tabs.get(2).title, "Your account");
+    assert.equal(harness.calls.scripting, 0);
+    assert.deepEqual(harness.stored.grantedOrigins, ["https://untouched.example"]);
+});
+
+test("contentReady ignores subframes, non-tab senders, and opaque origins", async () => {
+    const harness = loadBackground();
+
+    harness.sendMessage(
+        { type: "contentReady" },
+        { tab: { id: 2 }, frameId: 1, url: "https://untouched.example/embed" }
+    );
+    harness.sendMessage(
+        { type: "contentReady" },
+        { frameId: 0, url: "https://untouched.example/account" }
+    );
+    harness.sendMessage(
+        { type: "contentReady" },
+        { tab: { id: 6 }, frameId: 0, url: "file:///Users/someone/secret.txt" }
+    );
+
+    const tabs = await listing(harness);
+    assert.equal(tabs.get(2).access, "not_granted");
+    assert.equal(tabs.get(6).access, "not_granted");
+    assert.equal(harness.stored.grantedOrigins, undefined);
 });

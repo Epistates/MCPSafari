@@ -186,7 +186,17 @@ function fromExtensionPage(sender) {
 }
 
 browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (!message || typeof message !== "object" || !fromExtensionPage(sender)) return false;
+    if (!message || typeof message !== "object") return false;
+    // Safari only injects content scripts into origins the user has already
+    // granted, so a top-frame ready ping confirms access passively without
+    // probing (which would raise a permission dialog on ungranted sites).
+    if (message.type === "contentReady") {
+        if (sender && sender.tab && sender.frameId === 0 && typeof sender.url === "string") {
+            rememberOriginAccess(originOfUrl(sender.url), true);
+        }
+        return false;
+    }
+    if (!fromExtensionPage(sender)) return false;
     if (message.type === "refreshConnections") {
         loadAuthTokens().finally(() => {
             reconnectKnownPorts();
