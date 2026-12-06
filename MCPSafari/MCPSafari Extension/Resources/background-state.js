@@ -270,11 +270,17 @@ function originOfUrl(url) {
 // Best effort, and deliberately not fatal: the origin only sharpens the message,
 // and reading it goes through the same APIs that may already be blocked.
 async function originOfTab(tabId) {
+    return (await siteOfTab(tabId)).origin;
+}
+
+// The origin, and whether the tab is in a private window, whose sites are kept
+// out of storage (see `privateOnlyOrigins`).
+async function siteOfTab(tabId) {
     try {
         const tab = await withDeadline(browser.tabs.get(tabId), PERMISSION_PROBE_TIMEOUT_MS);
-        return tab ? originOfUrl(tab.url) : null;
+        return { origin: tab ? originOfUrl(tab.url) : null, privateWindow: tab ? tab.incognito === true : false };
     } catch {
-        return null;
+        return { origin: null, privateWindow: false };
     }
 }
 
@@ -437,7 +443,7 @@ async function probeAccess(tabId) {
     // once that dialog is up `tabs.get` blocks on it as well, so asking
     // afterwards returns nothing and the refusal cannot name the site it is
     // about. Measured against real Safari, which is the only place this shows.
-    const origin = await originOfTab(tabId);
+    const { origin, privateWindow } = await siteOfTab(tabId);
 
     let refusal = null;
     try {
@@ -477,31 +483,44 @@ async function probeAccess(tabId) {
         return;
     }
     tabAccessProbes.set(tabId, { at: Date.now(), error: refusal });
-    rememberOriginAccess(origin, refusal === null);
+    rememberOriginAccess(origin, refusal === null, privateWindow);
     if (refusal) throw refusal;
     clearAwaitingAccess(tabId);
 }
 
 /**
- * Origins a probe has found reachable. This is the only thing that can say a
- * tab's site is granted without raising Safari's dialog, which is what a tab
- * listing needs: it describes many tabs at once, and probing each would open a
- * dialog per undecided site. Anything not in here is treated as not granted.
+ * Origins known to be reachable, because a probe reached them or because a page
+ * there loaded the content scripts, which Safari injects only on sites the user
+ * has allowed. Neither raises Safari's dialog, which is what a tab listing
+ * needs: it describes many tabs at once, and probing each would open a dialog
+ * per undecided site. Anything not in here is treated as not granted.
  *
  * `permissions.contains` is no help (see the note in background-config.js), and
  * the tabs API returns a URL and title for every tab whether or not its site
  * was granted, so neither of those can tell the two apart.
  *
- * Learned by `ensureTabAccess` and dropped the moment it is refused. Kept in
+ * Learned by `ensureTabAccess` and from the `contentReady` message a page's top
+ * frame sends when it loads, and dropped the moment a probe is refused. Kept in
  * local storage, so it survives a suspended background page and a Safari
  * restart, and bounded: insertion order is recency of confirmation, oldest
  * first, and the oldest is evicted past MAX_GRANTED_ORIGINS. A site the user
- * revokes in Safari Settings stays in here until a call to it is refused.
+ * revokes in Safari Settings stays in here until a call to it is refused. Sites
+ * learned only from a private window are kept in memory: see `privateOnlyOrigins`.
  *
  * @type {Set<string>}
  */
 const grantedOrigins = new Set();
 const MAX_GRANTED_ORIGINS = 500;
+
+/**
+ * The part of `grantedOrigins` learned only from tabs in a private window. They
+ * count as granted like any other, but are never written to storage, because a
+ * private window keeps no record of where it went. They go when the background
+ * page is suspended, and the next page load or call there learns them again.
+ *
+ * @type {Set<string>}
+ */
+const privateOnlyOrigins = new Set();
 
 /**
  * One set per read of the stored origins that is still out, each holding the
@@ -514,16 +533,26 @@ const MAX_GRANTED_ORIGINS = 500;
  */
 const refusalsDuringLoads = new Set();
 
-function rememberOriginAccess(origin, granted) {
+function rememberOriginAccess(origin, granted, privateWindow = false) {
     if (!origin) return;
     if (!granted) {
         for (const refused of refusalsDuringLoads) refused.add(origin);
+        privateOnlyOrigins.delete(origin);
         if (grantedOrigins.delete(origin)) persistGrantedOrigins();
         return;
     }
     for (const refused of refusalsDuringLoads) refused.delete(origin);
     // A grant is per site, so it answers every tab waiting on that site.
     clearAwaitingOrigin(origin);
+    if (privateWindow) {
+        // Moving a known site to the recent end would put the private visit
+        // into the order that is stored.
+        if (grantedOrigins.has(origin)) return;
+        privateOnlyOrigins.add(origin);
+    } else if (privateOnlyOrigins.delete(origin)) {
+        // Known until now only from a private window, so not yet stored.
+        grantedOrigins.delete(origin);
+    }
     // Re-adding moves it to the recent end. Only a change in what is stored is
     // written: a probe lands on most calls, and its order alone is not worth a
     // storage write.
@@ -531,10 +560,12 @@ function rememberOriginAccess(origin, granted) {
     grantedOrigins.add(origin);
     let evicted = false;
     while (grantedOrigins.size > MAX_GRANTED_ORIGINS) {
-        grantedOrigins.delete(grantedOrigins.values().next().value);
+        const oldest = grantedOrigins.values().next().value;
+        grantedOrigins.delete(oldest);
+        privateOnlyOrigins.delete(oldest);
         evicted = true;
     }
-    if (!known || evicted) persistGrantedOrigins();
+    if ((!known && !privateWindow) || evicted) persistGrantedOrigins();
 }
 
 // What is kept in storage is a convenience across a suspension, so a write that
