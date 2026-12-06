@@ -31,8 +31,10 @@ updates:
   # The Public Suffix List the extension checks `clear_cookies` against, copied
   # into Resources/vendor. The tests fail on a bump until
   # `node .github/scripts/vendor_tldts.mjs` has copied the new release.
+  # The pin sits outside .github/ because Dependabot can't open a pull request
+  # that changes a file there for any ecosystem but GitHub Actions.
   - package-ecosystem: npm
-    directory: /.github/vendor
+    directory: /vendor
     schedule:
       interval: weekly
     cooldown:

@@ -1,12 +1,12 @@
 // Copies tldts, the Public Suffix List that `clear_cookies` checks a domain
-// against, into the extension at the version .github/vendor/package.json pins.
+// against, into the extension at the version vendor/package.json pins.
 //
 //   node .github/scripts/vendor_tldts.mjs
 //
 // Dependabot bumps that pin, and the tests then fail until this has run on the
 // branch. It fetches the release from npm, checks the tarball against the
 // integrity npm publishes for it, and copies the browser build and its licence
-// into Resources/vendor. .github/vendor/tldts.json records the version and the
+// into Resources/vendor. vendor/tldts.json records the version and the
 // SHA-256 of each copied file, so an edit to a vendored file fails the tests too.
 //
 // The browser build is written as ASCII. Safari doesn't read background scripts
@@ -21,8 +21,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = new URL("../../", import.meta.url);
-const PIN = new URL(".github/vendor/package.json", ROOT);
-const LOCK = new URL(".github/vendor/tldts.json", ROOT);
+const PIN = new URL("vendor/package.json", ROOT);
+const LOCK = new URL("vendor/tldts.json", ROOT);
 const VENDOR = new URL("MCPSafari/MCPSafari Extension/Resources/vendor/", ROOT);
 
 // The UMD build defines a `tldts` global when Safari loads it as a classic
@@ -51,7 +51,7 @@ async function fetchOk(url) {
 
 const version = JSON.parse(readFileSync(PIN, "utf8")).dependencies.tldts;
 if (!/^\d+\.\d+\.\d+$/.test(version)) {
-    throw new Error(`.github/vendor/package.json must pin tldts to an exact version, not ${version}`);
+    throw new Error(`vendor/package.json must pin tldts to an exact version, not ${version}`);
 }
 
 const release = await (await fetchOk(`https://registry.npmjs.org/tldts/${version}`)).json();

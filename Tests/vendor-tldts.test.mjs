@@ -8,8 +8,8 @@ import test from "node:test";
 // `node .github/scripts/vendor_tldts.mjs` has copied the pinned release.
 const ROOT = new URL("../", import.meta.url);
 const VENDOR = new URL("MCPSafari/MCPSafari Extension/Resources/vendor/", ROOT);
-const pin = JSON.parse(readFileSync(new URL(".github/vendor/package.json", ROOT), "utf8"));
-const lock = JSON.parse(readFileSync(new URL(".github/vendor/tldts.json", ROOT), "utf8"));
+const pin = JSON.parse(readFileSync(new URL("vendor/package.json", ROOT), "utf8"));
+const lock = JSON.parse(readFileSync(new URL("vendor/tldts.json", ROOT), "utf8"));
 const REVENDOR = "run node .github/scripts/vendor_tldts.mjs";
 
 test("the vendored tldts is the version the pin names", () => {
