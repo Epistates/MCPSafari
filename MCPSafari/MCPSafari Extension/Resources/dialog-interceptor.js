@@ -1,4 +1,14 @@
-/** Dialog automation is opt-in: handle_dialog arms one dialog for 30 seconds. */
+/**
+ * Dialog automation is opt-in: handle_dialog arms one dialog for 30 seconds.
+ *
+ * Loaded into two worlds, each with a window and an alert, confirm and prompt
+ * of its own. In the page's world it answers the page's dialogs, and the
+ * content script asks it by message. In the content scripts' isolated world it
+ * answers the dialogs opened by the agent's code, which javascript_tool runs
+ * there when the page's Content Security Policy forbids eval; content-io.js
+ * arms and reads it directly, and the page cannot reach it. An arm is made in
+ * both, and the first dialog in either world uses it up in both.
+ */
 (() => {
     if (window.__mcpDialogInterceptorLoaded) return;
     window.__mcpDialogInterceptorLoaded = true;
@@ -12,9 +22,19 @@
     let originals = {};
     const wrappers = {};
 
+    // A dialog answered in one world uses up the arm the other holds, before
+    // anything else runs: agent code that asks and then clicks a button whose
+    // handler asks too would otherwise have both answered. An event dispatched
+    // on the window reaches the listeners in both worlds before the dispatch
+    // returns. It carries only the fact that a dialog was answered, so a page
+    // that sends it itself gets native dialogs, as with nothing armed, and no
+    // more. The listener goes in the capture phase at document_start, ahead of
+    // any listener the page could add to stop it.
+    const DIALOG_ANSWERED = "MCPSafariDialogAnswered";
+
     // A cut that ends between the halves of a surrogate pair leaves text that
-    // is not valid Unicode. This file runs in the page's world and cannot read
-    // content-core.js, which carries the same text; Tests/safe-truncation.test.mjs
+    // is not valid Unicode. This file also runs in the page's world, which cannot
+    // read content-core.js, which carries the same text; Tests/safe-truncation.test.mjs
     // fails if the copies drift, so change them together.
     //
     // BEGIN safe-truncate
@@ -63,6 +83,7 @@
                 truncated: message.length > MAX_TEXT || (defaultValue?.length ?? 0) > MAX_TEXT
                     || (typeof result === "string" && result.length > MAX_TEXT),
             });
+            window.dispatchEvent(new Event(DIALOG_ANSWERED));
             return result;
         };
     }
@@ -92,6 +113,17 @@
         return { handled: true, ...dialog, alreadyHandled: true, droppedDialogs: dropped };
     }
 
+    window.addEventListener("pagehide", restore);
+    window.addEventListener(DIALOG_ANSWERED, restore, true);
+
+    // The content scripts' namespace exists only in their isolated world.
+    const content = window.__mcpSafari;
+    if (content) {
+        content.loaded.add("dialog");
+        Object.assign(content, { armIsolatedDialog: arm, takeIsolatedDialog: takeAnswered });
+        return;
+    }
+
     // A dialog that has already come is the answer, and the call arms nothing,
     // whatever it says. `action` used to be required, so agents written then
     // pass one on every read, and arming on it would open a window in which
@@ -115,7 +147,6 @@
         };
     };
     window.__mcpGetPendingDialogs = () => capturedDialogs.map((dialog) => ({ ...dialog }));
-    window.addEventListener("pagehide", restore);
     window.addEventListener("message", (event) => {
         const message = event.data;
         if (event.source !== window || message?.source !== "MCPSafariContent" || message.type !== "handle_dialog") return;
