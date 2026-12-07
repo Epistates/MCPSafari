@@ -200,7 +200,7 @@ Every targeting strategy reaches into open shadow roots, so pages built on web c
 
 The events the interaction tools dispatch carry the flags a browser's own do: they bubble, can be cancelled, and cross shadow boundaries (`composed`), except where the UI Events and HTML specs say otherwise. `pointerenter` and `mouseenter` do not bubble, `input`, `change` and `dragend` cannot be cancelled, and `change` is not composed. So a listener on a shadow host, or outside the component, sees a click on a button inside it as it would a real one.
 
-Closed shadow roots are unreadable by any API. Rather than reporting such an element as empty, `snapshot` marks it `"shadowClosed": true` so a missing control is distinguishable from one the tools cannot see.
+MCPSafari doesn't read inside closed shadow roots. A visible custom element with nothing readable inside it most likely has one, so rather than reporting it as empty, `snapshot` marks it `"shadowClosed": true`, which tells a missing control apart from one the tools can't see.
 
 ### Iframes
 
