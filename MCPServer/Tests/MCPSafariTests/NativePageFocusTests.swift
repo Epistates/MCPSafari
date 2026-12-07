@@ -118,6 +118,56 @@ struct NativePageFocusTests {
         #expect(placed.to == CGPoint(x: -2387, y: -600))
     }
 
+    /// Safari remembers a zoom for each website and draws the page's CSS pixels
+    /// larger or smaller, so at 125% a point 180 pixels into the page is 225
+    /// points in. The extension says the page is 948 CSS pixels wide, and
+    /// Accessibility shows it 1185 points wide.
+    @Test func aZoomedPagesPointsAreScaledByItsZoom() throws {
+        var targets = Server.NativePointerTargets(
+            from: .zero, to: .zero, pageFrom: CGPoint(x: 180, y: 60), pageTo: CGPoint(x: 110, y: 220), target: Self.target
+        )
+        targets.pageWidth = 948
+        let placed = try Server.placedPointerTargets(targets, windows: [Self.lgWindow])
+        #expect(placed.from == CGPoint(x: -2497 + 225, y: -820 + 75))
+        #expect(placed.to == CGPoint(x: -2497 + 137.5, y: -820 + 275))
+
+        // Zoomed out to 50%, scrolled 1000 CSS pixels: the web area's origin moved up 500 points.
+        var scrolled = Self.lgWindow
+        scrolled.page = CGRect(x: -2497, y: -1320, width: 1185, height: 3855.5)
+        var zoomedOut = pointerTargets(page: CGPoint(x: 180, y: 1060))
+        zoomedOut.pageWidth = 2370
+        #expect(try Server.placedPointerTargets(zoomedOut, windows: [scrolled]).from == CGPoint(x: -2497 + 90, y: -1320 + 530))
+    }
+
+    /// At 100% the two widths can differ by a fraction of a pixel, since the
+    /// extension's is a whole number, and that mustn't move a point down a long page.
+    @Test func aPageAtFullSizeIsPlacedAsBefore() throws {
+        for width in [1185.0, 1184, 1186] {
+            var targets = pointerTargets(page: CGPoint(x: 180, y: 7000))
+            targets.pageWidth = width
+            #expect(try Server.placedPointerTargets(targets, windows: [Self.lgWindow]).from == CGPoint(x: -2317, y: 6180))
+        }
+    }
+
+    /// An extension older than this server sends no width, and its points are
+    /// placed as they were, at full size, whatever the zoom.
+    @Test func anExtensionThatSendsNoPageWidthIsPlacedAtFullSize() throws {
+        #expect(pointerTargets(page: CGPoint(x: 180, y: 60)).pageWidth == nil)
+        var zoomed = Self.lgWindow
+        zoomed.page = CGRect(x: -2497, y: -820, width: 1185, height: 15422)
+        let placed = try Server.placedPointerTargets(pointerTargets(page: CGPoint(x: 180, y: 60)), windows: [zoomed])
+        #expect(placed.from == CGPoint(x: -2317, y: -760))
+    }
+
+    @Test func thePagesWidthIsReadFromThePointsAndIsOptional() throws {
+        let points = #"{"from":{"x":1,"y":2,"pageX":180,"pageY":60},"nativeTarget":null"#
+        let current = try Server.nativePointerTargets(from: AnyCodable(points + #","pageWidth":948}"#))
+        #expect(current.pageWidth == 948)
+        let older = try Server.nativePointerTargets(from: AnyCodable(points + "}"))
+        #expect(older.pageWidth == nil)
+        #expect(older.pageFrom == CGPoint(x: 180, y: 60))
+    }
+
     @Test func anOlderExtensionsPointsAreUsedAsTheyCame() throws {
         let old = Server.NativePointerTargets(from: CGPoint(x: 160, y: 290), to: nil)
         let placed = try Server.placedPointerTargets(old, windows: [Self.lgWindow])

@@ -47,7 +47,7 @@ function el(rect, covering) {
     return node;
 }
 
-function loadContent({ target, toTarget, window: windowValues, hasFocus = true } = {}) {
+function loadContent({ target, toTarget, window: windowValues, hasFocus = true, scrollingElement } = {}) {
     let listener;
     vm.runInNewContext(source, {
         browser: { runtime: { onMessage: { addListener: (fn) => { listener = fn; } } } },
@@ -55,6 +55,7 @@ function loadContent({ target, toTarget, window: windowValues, hasFocus = true }
             body: null,
             documentElement: null,
             activeElement: null,
+            scrollingElement,
             hasFocus: () => hasFocus,
             querySelector: (selector) => {
                 if (selector === "#to") return toTarget || null;
@@ -98,6 +99,27 @@ test("native_pointer_points says where each point is on the page, scroll include
     const plain = JSON.parse(JSON.stringify(data));
     assert.deepEqual([plain.from.pageX, plain.from.pageY], [60 + 30, 65 + 500]);
     assert.deepEqual([plain.to.pageX, plain.to.pageY], [220 + 30, 310 + 500]);
+});
+
+// Safari zooms a page per website by drawing its CSS pixels larger, and the
+// page points are CSS pixels. The page's width in CSS pixels, against the width
+// Accessibility shows the page at on screen, is how the server tells the zoom.
+test("native_pointer_points says how wide the page is in CSS pixels", async () => {
+    const target = el({ left: 50, top: 60, width: 20, height: 10 });
+    const call = loadContent({ target, scrollingElement: { scrollWidth: 1185 } });
+
+    const { data } = await call("native_pointer_points", { selector: "#target" });
+
+    assert.equal(JSON.parse(JSON.stringify(data)).pageWidth, 1185);
+});
+
+test("native_pointer_points leaves the page's width out when nothing scrolls the page", async () => {
+    const target = el({ left: 50, top: 60, width: 20, height: 10 });
+    const call = loadContent({ target, scrollingElement: null });
+
+    const { data } = await call("native_pointer_points", { selector: "#target" });
+
+    assert.equal("pageWidth" in JSON.parse(JSON.stringify(data)), false);
 });
 
 test("native_pointer_points passes x/y through the same conversion", async () => {

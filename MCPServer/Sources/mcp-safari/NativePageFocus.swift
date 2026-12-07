@@ -171,9 +171,29 @@ extension SafariMCPServer {
         case .missing: throw NativeInputError(failure: pointerWindowFailure())
         case .found(let found, let foundPage): (window, page) = (found, foundPage)
         }
-        let place = { (point: CGPoint) in CGPoint(x: page.minX + point.x, y: page.minY + point.y) }
+        let zoom = pageZoom(page: page, cssWidth: targets.pageWidth)
+        let place = { (point: CGPoint) in CGPoint(x: page.minX + point.x * zoom, y: page.minY + point.y * zoom) }
         return PlacedPointerTargets(from: place(pageFrom), to: targets.pageTo.map(place), window: window.frame)
     }
+
+    /// How many screen points one of the page's CSS pixels covers. Safari
+    /// zooms a page, and remembers the zoom for each website, by drawing its
+    /// CSS pixels larger or smaller, while the page points are in CSS pixels:
+    /// at 200% a point 180 pixels into the page is 360 points in. The page's
+    /// frame in Accessibility covers the whole document, and so does the width
+    /// the extension measures, so the one over the other is the zoom. 1 when an
+    /// older extension sent no width, which places the points as before.
+    nonisolated static func pageZoom(page: CGRect, cssWidth: Double?) -> Double {
+        guard let cssWidth, cssWidth > 0, page.width > 0 else { return 1 }
+        let zoom = page.width / cssWidth
+        // The extension's width is a whole number of pixels, so at 100% the two
+        // can differ by a fraction of one, which would still move a point far
+        // down a long page. Safari zooms in much larger steps than this.
+        return abs(zoom - 1) < pageZoomTolerance ? 1 : zoom
+    }
+
+    /// How far from 1 the measured zoom may be and still be read as 100%.
+    nonisolated static let pageZoomTolerance = 0.01
 
     /// `placedPointerTargets(_:windows:)` with Safari's windows read through
     /// Accessibility, and read again while none of them is the agent's or the

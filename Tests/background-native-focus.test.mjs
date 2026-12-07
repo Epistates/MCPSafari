@@ -125,7 +125,7 @@ test("a native refusal for any other reason carries nothing for the server", asy
 // under them is this one, so every pointer result names the window as well.
 test("native pointer points come with the tab's window for the server to place them in", async () => {
     const request = loadBackground({
-        contentReply: () => ({ data: { from: { x: 160, y: 290, pageX: 60, pageY: 65 } }, error: null }),
+        contentReply: () => ({ data: { from: { x: 160, y: 290, pageX: 60, pageY: 65 }, pageWidth: 1185 }, error: null }),
     });
 
     const response = await request("native_pointer", { selector: "#q" });
@@ -133,6 +133,7 @@ test("native pointer points come with the tab's window for the server to place t
     assert.equal(response.success, true);
     assert.deepEqual(JSON.parse(response.data), {
         from: { x: 160, y: 290, pageX: 60, pageY: 65 },
+        pageWidth: 1185,
         nativeTarget: { left: 40, top: 60, width: 1200, height: 900, title: "Nominations", urlDigest: digest("https://forms.example/apply") },
     });
 });
