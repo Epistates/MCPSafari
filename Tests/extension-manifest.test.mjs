@@ -40,6 +40,28 @@ test("every script the manifest names exists", () => {
     }
 });
 
+// What the extension may reach is what Safari shows people when they allow it.
+// A change to any of this can make Safari ask everyone again, or quietly widen
+// what MCPSafari can touch, so it has to be made here on purpose and noted in
+// the CHANGELOG.
+test("the extension asks for the permissions it always has, and no others", () => {
+    const declared = manifest();
+    assert.deepEqual(declared.permissions,
+        ["tabs", "activeTab", "scripting", "webNavigation", "nativeMessaging", "alarms", "storage", "cookies"]);
+    assert.deepEqual(declared.host_permissions, ["<all_urls>"]);
+    for (const key of ["optional_permissions", "optional_host_permissions", "externally_connectable", "web_accessible_resources"]) {
+        assert.equal(declared[key], undefined, `${key} is new`);
+    }
+});
+
+test("the content scripts run where and when they always have", () => {
+    const placement = manifest().content_scripts.map(({ js: _, ...where }) => where);
+    assert.deepEqual(placement, [
+        { matches: ["<all_urls>"], all_frames: false, run_at: "document_start", world: "MAIN" },
+        { matches: ["<all_urls>"], all_frames: true, run_at: "document_start" },
+    ]);
+});
+
 test("the background is not declared as a module", () => {
     // The background files are classic scripts that share one global: a
     // function in any of them may call a function in any other, with no
