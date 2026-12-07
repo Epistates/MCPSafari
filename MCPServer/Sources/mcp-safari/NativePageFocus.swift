@@ -90,7 +90,9 @@ extension SafariMCPServer {
         let focusPage: @Sendable () -> Bool
         /// The element holding the keyboard, or nil when Accessibility can't say.
         let focusedElement: @Sendable () -> FocusedElementSummary?
-        /// A moment for Safari to move the focus before the page is asked again.
+        /// A moment for Safari to catch up before it is asked again: to move the
+        /// focus into the page, or to show Accessibility a window it has just
+        /// opened.
         let settle: @Sendable () async -> Void
 
         static let live = NativePageFocus(
@@ -171,6 +173,23 @@ extension SafariMCPServer {
         }
         let place = { (point: CGPoint) in CGPoint(x: page.minX + point.x, y: page.minY + point.y) }
         return PlacedPointerTargets(from: place(pageFrom), to: targets.pageTo.map(place), window: window.frame)
+    }
+
+    /// `placedPointerTargets(_:windows:)` with Safari's windows read through
+    /// Accessibility, and read again while none of them is the agent's or the
+    /// agent's shows no page, since a window Safari has just opened can reach
+    /// Accessibility after the extension sees it (see `readingWindows`).
+    /// Never read again when more than one could be the agent's: waiting
+    /// doesn't tell them apart.
+    nonisolated static func placedPointerTargets(
+        _ targets: NativePointerTargets,
+        pageFocus: NativePageFocus
+    ) async throws -> PlacedPointerTargets {
+        guard let target = targets.placementTarget else { return try placedPointerTargets(targets, windows: []) }
+        let windows = await readingWindows(pageFocus, until: { agentWindow(in: $0, target) != .missing }) {
+            pageFocus.windows(target)
+        }
+        return try placedPointerTargets(targets, windows: windows)
     }
 
     /// The agent's window among Safari's, as one read of Accessibility shows them.
@@ -328,12 +347,18 @@ extension SafariMCPServer {
         var last = try await prepare(false)
         guard !last.success, let target = nativeTarget(from: last) else { return last }
 
-        let front = await offActor { pageFocus.frontWindow(target) }
+        // Read again while it isn't the agent's, which may still be reaching
+        // Accessibility, but not when several are: waiting won't single one out.
+        let front = await readingWindows(pageFocus, until: { $0.map { windowIsTarget($0, target) } == true }) {
+            pageFocus.frontWindow(target)
+        }
         guard let front, windowIsTarget(front, target) else {
             throw NativeInputError(failure: wrongWindowFailure(front))
         }
-        let windows = await offActor { pageFocus.windows(target) }
-        guard windows.filter({ windowIsTarget($0, target) }).count == 1 else {
+        let matches = await readingWindows(pageFocus, until: { $0 > 0 }) {
+            pageFocus.windows(target).filter { windowIsTarget($0, target) }.count
+        }
+        guard matches == 1 else {
             throw NativeInputError(failure: ambiguousWindowFailure())
         }
 
@@ -364,6 +389,33 @@ extension SafariMCPServer {
     /// to the server, the read-only ones included.
     nonisolated static func offActor<Answer: Sendable>(_ work: @Sendable () -> Answer) async -> Answer {
         work()
+    }
+
+    /// How many more times Safari's windows are read when Accessibility doesn't
+    /// show the agent's yet, with `NativePageFocus.settle` between reads: about
+    /// a second in all.
+    nonisolated static let windowRereads = 6
+
+    /// Reads Safari's windows through `read`, off the actor, until `found`
+    /// accepts what it shows, reading again up to `windowRereads` times, and
+    /// returns the last read. A window Safari has just opened, or a page that
+    /// Accessibility hasn't been asked about before, can reach Accessibility a
+    /// moment after the extension reports it: the window not there yet, or
+    /// there without its page or the page's address. The first native click on
+    /// a new window failed about half the time, and the next one worked.
+    nonisolated static func readingWindows<Answer: Sendable>(
+        _ pageFocus: NativePageFocus,
+        until found: @Sendable (Answer) -> Bool,
+        _ read: @Sendable () -> Answer
+    ) async -> Answer {
+        var answer = read()
+        var rereads = 0
+        while !found(answer), rereads < windowRereads, !Task.isCancelled {
+            await pageFocus.settle()
+            rereads += 1
+            answer = read()
+        }
+        return answer
     }
 
     private nonisolated static func safariApplication() -> AXUIElement? {

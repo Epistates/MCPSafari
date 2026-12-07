@@ -951,9 +951,7 @@ actor SafariMCPServer {
 
     /// The extension's pointer points placed on screen through Accessibility.
     private static func placedPointerTargets(_ preparation: BridgeResponse) async throws -> PlacedPointerTargets {
-        let targets = try nativePointerTargets(from: preparation.data)
-        guard let target = targets.placementTarget else { return try placedPointerTargets(targets, windows: []) }
-        return try placedPointerTargets(targets, windows: await offActor { NativePageFocus.live.windows(target) })
+        try await placedPointerTargets(nativePointerTargets(from: preparation.data), pageFocus: .live)
     }
 
     private func handleHover(_ args: [String: Value]) async throws -> CallTool.Result {

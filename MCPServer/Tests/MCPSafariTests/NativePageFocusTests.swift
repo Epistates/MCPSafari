@@ -319,10 +319,54 @@ struct NativePageFocusTests {
         private let lock = NSLock()
         private var prepared: [Bool] = []
         private var focused = 0
+        private var settled = 0
         func prepare(_ verified: Bool) { lock.withLock { prepared.append(verified) } }
         func focus() { lock.withLock { focused += 1 } }
+        func settle() { lock.withLock { settled += 1 } }
         var preparations: [Bool] { lock.withLock { prepared } }
         var focusRequests: Int { lock.withLock { focused } }
+        var settles: Int { lock.withLock { settled } }
+    }
+
+    /// What Accessibility answers on each read, as it changes while a window
+    /// Safari has just opened reaches it; the last answer repeats.
+    private final class Reads<Answer: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var answers: [Answer]
+        private var reads = 0
+        init(_ answers: Answer...) { self.answers = answers }
+        func next() -> Answer {
+            lock.withLock {
+                reads += 1
+                return answers.count > 1 ? answers.removeFirst() : answers[0]
+            }
+        }
+        var count: Int { lock.withLock { reads } }
+    }
+
+    private static func focus(
+        _ calls: Calls,
+        fronts: Reads<Server.NativeWindowSummary?> = Reads(targetWindow),
+        windows: Reads<[Server.NativeWindowSummary]>
+    ) -> Server.NativePageFocus {
+        Server.NativePageFocus(
+            frontWindow: { _ in fronts.next() },
+            windows: { _ in windows.next() },
+            focusPage: { calls.focus(); return true },
+            focusedElement: { safari(description: "Smart Search Field") },
+            settle: { calls.settle() }
+        )
+    }
+
+    private static func failure(_ body: () async throws -> Void) async -> ToolFailure? {
+        do {
+            try await body()
+            return nil
+        } catch let error as Server.NativeInputError {
+            return error.failure
+        } catch {
+            return nil
+        }
     }
 
     private static func response(_ success: Bool, target: Server.NativeTarget? = Self.target, code: String = "native_input_focus_failed") -> BridgeResponse {
@@ -354,8 +398,101 @@ struct NativePageFocusTests {
             windows: { _ in (front.map { [$0] } ?? []) + others },
             focusPage: { calls.focus(); return moves },
             focusedElement: { holder },
-            settle: {}
+            settle: { calls.settle() }
         )
+    }
+
+    // MARK: A window that reaches Accessibility late
+
+    /// A window Safari has just opened, or a page Accessibility hasn't been
+    /// asked about before, can show there a moment after the extension sees it:
+    /// the first native click on a new window failed about half the time.
+    @Test func aPointerPointWaitsForTheAgentsWindowToReachAccessibility() async throws {
+        let calls = Calls()
+        let windows = Reads<[Server.NativeWindowSummary]>([], [], [Self.lgWindow])
+        let placed = try await Server.placedPointerTargets(
+            pointerTargets(page: CGPoint(x: 180, y: 60)),
+            pageFocus: Self.focus(calls, windows: windows)
+        )
+        #expect(placed.from == CGPoint(x: -2317, y: -760))
+        #expect(windows.count == 3)
+        #expect(calls.settles == 2)
+    }
+
+    @Test func aPointerPointWaitsForTheAgentsPageToReachAccessibility() async throws {
+        // No web area yet, so no address; then the address without the page's frame.
+        var unread = Self.lgWindow
+        unread.url = nil
+        unread.page = nil
+        var pageless = Self.lgWindow
+        pageless.page = nil
+        let calls = Calls()
+        let windows = Reads<[Server.NativeWindowSummary]>([unread], [pageless], [Self.lgWindow])
+        let placed = try await Server.placedPointerTargets(
+            pointerTargets(page: CGPoint(x: 180, y: 60)),
+            pageFocus: Self.focus(calls, windows: windows)
+        )
+        #expect(placed.from == CGPoint(x: -2317, y: -760))
+        #expect(windows.count == 3)
+    }
+
+    @Test func aPointerPointIsRefusedOnceTheAgentsWindowHasHadAboutASecondToShow() async {
+        let calls = Calls()
+        let windows = Reads<[Server.NativeWindowSummary]>([])
+        let failure = await Self.failure {
+            _ = try await Server.placedPointerTargets(
+                pointerTargets(page: CGPoint(x: 180, y: 60)),
+                pageFocus: Self.focus(calls, windows: windows)
+            )
+        }
+        #expect(failure?.message == Server.pointerWindowFailure().message)
+        #expect(windows.count == 1 + Server.windowRereads)
+        #expect(calls.settles == Server.windowRereads)
+    }
+
+    /// Waiting can't tell two windows apart, so that refusal comes at once.
+    @Test func twoWindowsThatCouldBeTheAgentsAreRefusedWithoutWaiting() async {
+        let calls = Calls()
+        let windows = Reads<[Server.NativeWindowSummary]>([Self.lgWindow, Self.lgWindow])
+        let failure = await Self.failure {
+            _ = try await Server.placedPointerTargets(
+                pointerTargets(page: CGPoint(x: 180, y: 60)),
+                pageFocus: Self.focus(calls, windows: windows)
+            )
+        }
+        #expect(failure?.message == Server.ambiguousWindowFailure().message)
+        #expect(windows.count == 1)
+        #expect(calls.settles == 0)
+    }
+
+    @Test func anOlderExtensionsPointsDontWaitOnAccessibility() async throws {
+        let calls = Calls()
+        let windows = Reads<[Server.NativeWindowSummary]>([])
+        let old = Server.NativePointerTargets(from: CGPoint(x: 160, y: 290), to: nil)
+        let placed = try await Server.placedPointerTargets(old, pageFocus: Self.focus(calls, windows: windows))
+        #expect(placed.from == CGPoint(x: 160, y: 290))
+        #expect(windows.count == 0)
+    }
+
+    /// The same holds for the window in front, which is checked before the
+    /// keyboard is moved into its page.
+    @Test func theWindowInFrontIsWaitedForUntilAccessibilityShowsItWhole() async throws {
+        var unread = Self.targetWindow
+        unread.url = nil
+        let calls = Calls()
+        let fronts = Reads<Server.NativeWindowSummary?>(nil, unread, Self.targetWindow)
+        let windows = Reads<[Server.NativeWindowSummary]>([], [Self.targetWindow])
+        let result = try await Server.prepareNativeInput(
+            pointer: false,
+            pageFocus: Self.focus(calls, fronts: fronts, windows: windows)
+        ) { verified in
+            calls.prepare(verified)
+            return Self.response(calls.preparations.count > 1)
+        }
+        #expect(result.success)
+        #expect(fronts.count == 3)
+        #expect(windows.count == 2)
+        #expect(calls.focusRequests == 1)
     }
 
     /// Accessibility can be slow to answer, and on the server's actor a slow
@@ -420,6 +557,8 @@ struct NativePageFocusTests {
             }
             #expect(calls.focusRequests == 0)
             #expect(calls.preparations == [false])
+            // Read again in case it was the agent's still reaching Accessibility.
+            #expect(calls.settles == Server.windowRereads)
         }
     }
 
@@ -441,6 +580,7 @@ struct NativePageFocusTests {
         }
         #expect(calls.focusRequests == 0)
         #expect(calls.preparations == [false])
+        #expect(calls.settles == 0)
     }
 
     @Test func keysAreRefusedWithWhereTheKeyboardIsWhenItWontMove() async throws {
