@@ -105,16 +105,17 @@ A Manifest V3 Safari Web Extension with:
   - `vendor/tldts.umd.min.js` — [tldts](https://github.com/remusao/tldts), the Public Suffix List, loaded just before the one file that uses it. It's pinned in the repository's top-level `vendor/package.json`; after changing the pin, `node .github/scripts/vendor_tldts.mjs` copies that release in, with characters past ASCII written as `\u` escapes because Safari doesn't read background scripts as UTF-8, and records its checksums, and the tests fail until it has
   - `background-cookies.js` — `clear_cookies`, removing one domain's cookies from the profile's store
   - `background.js` — event listeners, the keepalive, token loading, and startup
-- The content script, split across seven files that the manifest injects in order. Each is its own IIFE and they share one namespace on the isolated world, `window.__mcpSafari`, because the background script re-injects them by name and top-level declarations would collide on the second pass. A file reads only what the ones before it published, so the load order below is also the dependency order:
+- The content script, split across eight files that the manifest injects in order. Each is its own IIFE and they share one namespace on the isolated world, `window.__mcpSafari`, because the background script re-injects them by name and top-level declarations would collide on the second pass. A file reads only what the ones before it published, so the load order below is also the dependency order:
   - `content-core.js` — the namespace, element uid bookkeeping, tool errors, event primitives, the bridge to the MAIN-world interceptors
   - `content-snapshot.js` — page text, shadow-DOM traversal, the accessibility snapshot with its roles, names and redaction
   - `content-target.js` — turning a uid, selector or text into one element, and whether a real pointer could reach it
   - `content-input.js` — clicks, React-compatible value setting, typing, form fills, select options
   - `content-gesture.js` — scrolling, key presses, hover, drag, native-pointer measurement
+  - `dialog-interceptor.js` — the page world's dialog interceptor, loaded here too, for the dialogs that `javascript_tool` code opens in this world when a page's Content Security Policy forbids eval
   - `content-io.js` — file attachment, element measurement, waiting, interceptor delegates
   - `content.js` — loaded last, routes one bridge action to the handler that owns it
 - `trace-interceptor.js` — Captures action-window URL, history, console, network, and DOM mutation events
-- `dialog-interceptor.js` — Patches `window.alert/confirm/prompt` before page scripts run
+- `dialog-interceptor.js` — Patches `window.alert/confirm/prompt` before page scripts run. It runs in the isolated world too (above), and a dialog answered in either world uses up the arm in both
 - `console-interceptor.js` — Captures console messages for `read_console`
 - `network-interceptor.js` — Captures XHR/fetch requests for `read_network`
 - `file-drop.js` — Dispatches `drop_file`'s drag events from the page's own world, so page listeners see files they can read

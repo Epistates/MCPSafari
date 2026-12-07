@@ -84,7 +84,7 @@ A screenshot saved with `filePath` is written to a temporary file beside the des
 |-|-|
 | `javascript_tool` | Execute arbitrary JS in the page context and return expression results; multi-statement code must end in an explicit `return` to produce a value |
 
-If a site's Content Security Policy blocks string evaluation, the tool runs the code in the extension's isolated world instead and reports that in the result. It can still access the DOM there, but cannot read the page's JavaScript globals, such as framework instances on `window`. Which world the code runs in is settled before any of it runs, by compiling it without running it, and the code then runs exactly once; nothing it returns or throws can move it to the other world.
+If a site's Content Security Policy blocks string evaluation, the tool runs the code in the extension's isolated world instead and reports that in the result. It can still access the DOM there, but cannot read the page's JavaScript globals, such as framework instances on `window`. An alert, confirm or prompt the code opens there is covered by `handle_dialog` as one the page opens would be. Which world the code runs in is settled before any of it runs, by compiling it without running it, and the code then runs exactly once; nothing it returns or throws can move it to the other world.
 
 ### Debugging
 
@@ -418,10 +418,12 @@ Once any step has run, a failure of the batch, including its final trace or snap
 
 Call `handle_dialog` with `action` (`accept` or `dismiss`) before triggering an
 alert, confirm, or prompt. It arms one dialog for up to 30 seconds and says so;
-the next dialog consumes the policy and restores native APIs. A later call with
-`action` replaces the armed one and restarts the 30 seconds, so an agent that
-armed `accept` can still decide to dismiss. `promptText` is what an accepted
-prompt answers, and needs `action`.
+the next dialog consumes the policy and restores native APIs. It is the next one
+from the page or from `javascript_tool` code, whichever comes first, including
+code that ran in the extension's isolated world, and a read reports it the same
+way wherever it came from. A later call with `action` replaces the armed one and
+restarts the 30 seconds, so an agent that armed `accept` can still decide to
+dismiss. `promptText` is what an accepted prompt answers, and needs `action`.
 
 Call it again to read the captured result, which names the action that answered
 the dialog and, for a prompt, the text it answered with. A call that finds a

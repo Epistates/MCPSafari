@@ -176,11 +176,15 @@ The extension requests these permissions in `manifest.json`:
 
 The page-world scripts load on permitted pages even when no MCP client is connected.
 Dialog APIs remain native until `handle_dialog` explicitly arms a one-dialog policy.
-That policy expires after 30 seconds or the next dialog, whichever comes first;
-navigation also restores native APIs. A disconnect does not retract an already
-armed policy, but cannot extend its lifetime. Captured text is capped at 4,096
-UTF-16 code units per field and reports truncation. Console and network capture
-still run on permitted pages without an MCP client.
+The policy covers the page's world and the extension's isolated world, where
+`javascript_tool` runs code on a page whose Content Security Policy forbids eval.
+It expires after 30 seconds or the next dialog in either world, whichever comes
+first; navigation also restores native APIs. A dialog answered in the isolated
+world stays there: the page can learn only that a dialog was answered, and by
+saying so itself it can only return dialogs to native. A disconnect does not
+retract an already armed policy, but cannot extend its lifetime. Captured text
+is capped at 4,096 UTF-16 code units per field and reports truncation. Console
+and network capture still run on permitted pages without an MCP client.
 
 Page-world instrumentation is not a trusted audit log: a page can inspect, alter,
 or spoof the page-side APIs and messages. Because a page can also answer the
