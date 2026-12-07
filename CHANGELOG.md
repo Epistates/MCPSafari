@@ -38,6 +38,9 @@
 - A malformed screenshot measurement from the extension, or an impossible file size reported by a network drive, no longer stops the server.
 - With `--port 0`, `status` no longer reports a port range, and `mcp-safari doctor --port 0` finds the server's token.
 - Native input: `close_tab` waits while another agent types natively, so closing that tab can't send the rest of its text into another page. Native input is refused while the screen is locked. Native `press_key` is refused when the keyboard is in the address bar, find bar or a menu. `press_key` can press `+`, for example `Meta++` to zoom in, and a combination ending in `+` is refused instead of reporting success. A native click, hover or drag on an element that can't be scrolled into view reports `target_not_visible`. After the system clock is set back, native input still waits while you're typing.
+- The first native `click`, `hover` or `drag` on a window Safari has just opened no longer fails about half the time with `native_input_focus_failed`. Safari can take a moment to show a new window and its page to Accessibility, so MCPSafari looks again for up to about a second before giving up.
+- Native `click`, `hover` and `drag` land where they aim on a page you've zoomed in or out. They placed points as if the page were at 100%, so on a zoomed page they missed, and by more the further the target was from the page's top left corner.
+- A busy Safari no longer holds up a native `click`, `hover` or `drag` for seconds at a time, or other calls to the same server meanwhile. Finding the agent's window now looks only at windows that could be it, skips Safari's own lists such as the sidebar, stops after a bounded number of Safari's controls, and gives Safari a second to answer each question.
 
 ## [0.4.2] - 2026-11-28
 ### Added

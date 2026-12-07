@@ -941,7 +941,7 @@ actor SafariMCPServer {
         }
         let clickCount = args["doubleClick"]?.boolValue == true ? 2 : 1
         return try await runNativeAction("native_pointer", args) { preparation in
-            let targets = try Self.placedPointerTargets(preparation)
+            let targets = try await Self.placedPointerTargets(preparation)
             return try await Self.clickNativePointer(
                 at: targets.from, clickCount: clickCount, deadline: Self.numberValue(args["_batchDeadline"]),
                 agentWindow: targets.window
@@ -950,8 +950,8 @@ actor SafariMCPServer {
     }
 
     /// The extension's pointer points placed on screen through Accessibility.
-    private static func placedPointerTargets(_ preparation: BridgeResponse) throws -> PlacedPointerTargets {
-        try placedPointerTargets(nativePointerTargets(from: preparation.data), windows: NativePageFocus.live.windows())
+    private static func placedPointerTargets(_ preparation: BridgeResponse) async throws -> PlacedPointerTargets {
+        try await placedPointerTargets(nativePointerTargets(from: preparation.data), pageFocus: .live)
     }
 
     private func handleHover(_ args: [String: Value]) async throws -> CallTool.Result {
@@ -959,7 +959,7 @@ actor SafariMCPServer {
             return try await handleInteraction("hover", args)
         }
         return try await runNativeAction("native_pointer", args) { preparation in
-            let targets = try Self.placedPointerTargets(preparation)
+            let targets = try await Self.placedPointerTargets(preparation)
             _ = try await Self.moveNativePointer(
                 to: targets.from, deadline: Self.numberValue(args["_batchDeadline"]), agentWindow: targets.window
             )
@@ -972,7 +972,7 @@ actor SafariMCPServer {
             return try await handleInteraction("drag", args)
         }
         return try await runNativeAction("native_pointer", args) { preparation in
-            let targets = try Self.placedPointerTargets(preparation)
+            let targets = try await Self.placedPointerTargets(preparation)
             guard let to = targets.to else {
                 throw ToolInputError("drag requires toUid or toSelector")
             }

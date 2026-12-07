@@ -892,6 +892,10 @@ extension SafariMCPServer {
         }
         let from: Point
         let to: Point?
+        /// The page's whole width in CSS pixels, including any part scrolled
+        /// out of view, from which its zoom is worked out. An extension older
+        /// than 0.4.3 (52) sends none.
+        let pageWidth: Double?
         let nativeTarget: NativeTarget?
     }
 
@@ -905,6 +909,17 @@ extension SafariMCPServer {
         var pageFrom: CGPoint? = nil
         var pageTo: CGPoint? = nil
         var target: NativeTarget? = nil
+        /// The page's width in CSS pixels, against which its width on screen
+        /// gives its zoom (see `pageZoom`).
+        var pageWidth: Double? = nil
+
+        /// The window to place the page points in through Accessibility. Nil
+        /// when an older extension sent no window, or no page point for an end,
+        /// and the points are then used as they came.
+        var placementTarget: NativeTarget? {
+            guard pageFrom != nil, to == nil || pageTo != nil else { return nil }
+            return target
+        }
     }
 
     nonisolated static func nativePointerTargets(from data: AnyCodable?) throws -> NativePointerTargets {
@@ -918,7 +933,8 @@ extension SafariMCPServer {
             to: payload.to.map { CGPoint(x: $0.x, y: $0.y) },
             pageFrom: payload.from.page,
             pageTo: payload.to?.page,
-            target: payload.nativeTarget
+            target: payload.nativeTarget,
+            pageWidth: payload.pageWidth
         )
     }
 

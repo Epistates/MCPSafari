@@ -118,6 +118,56 @@ struct NativePageFocusTests {
         #expect(placed.to == CGPoint(x: -2387, y: -600))
     }
 
+    /// Safari remembers a zoom for each website and draws the page's CSS pixels
+    /// larger or smaller, so at 125% a point 180 pixels into the page is 225
+    /// points in. The extension says the page is 948 CSS pixels wide, and
+    /// Accessibility shows it 1185 points wide.
+    @Test func aZoomedPagesPointsAreScaledByItsZoom() throws {
+        var targets = Server.NativePointerTargets(
+            from: .zero, to: .zero, pageFrom: CGPoint(x: 180, y: 60), pageTo: CGPoint(x: 110, y: 220), target: Self.target
+        )
+        targets.pageWidth = 948
+        let placed = try Server.placedPointerTargets(targets, windows: [Self.lgWindow])
+        #expect(placed.from == CGPoint(x: -2497 + 225, y: -820 + 75))
+        #expect(placed.to == CGPoint(x: -2497 + 137.5, y: -820 + 275))
+
+        // Zoomed out to 50%, scrolled 1000 CSS pixels: the web area's origin moved up 500 points.
+        var scrolled = Self.lgWindow
+        scrolled.page = CGRect(x: -2497, y: -1320, width: 1185, height: 3855.5)
+        var zoomedOut = pointerTargets(page: CGPoint(x: 180, y: 1060))
+        zoomedOut.pageWidth = 2370
+        #expect(try Server.placedPointerTargets(zoomedOut, windows: [scrolled]).from == CGPoint(x: -2497 + 90, y: -1320 + 530))
+    }
+
+    /// At 100% the two widths can differ by a fraction of a pixel, since the
+    /// extension's is a whole number, and that mustn't move a point down a long page.
+    @Test func aPageAtFullSizeIsPlacedAsBefore() throws {
+        for width in [1185.0, 1184, 1186] {
+            var targets = pointerTargets(page: CGPoint(x: 180, y: 7000))
+            targets.pageWidth = width
+            #expect(try Server.placedPointerTargets(targets, windows: [Self.lgWindow]).from == CGPoint(x: -2317, y: 6180))
+        }
+    }
+
+    /// An extension older than this server sends no width, and its points are
+    /// placed as they were, at full size, whatever the zoom.
+    @Test func anExtensionThatSendsNoPageWidthIsPlacedAtFullSize() throws {
+        #expect(pointerTargets(page: CGPoint(x: 180, y: 60)).pageWidth == nil)
+        var zoomed = Self.lgWindow
+        zoomed.page = CGRect(x: -2497, y: -820, width: 1185, height: 15422)
+        let placed = try Server.placedPointerTargets(pointerTargets(page: CGPoint(x: 180, y: 60)), windows: [zoomed])
+        #expect(placed.from == CGPoint(x: -2317, y: -760))
+    }
+
+    @Test func thePagesWidthIsReadFromThePointsAndIsOptional() throws {
+        let points = #"{"from":{"x":1,"y":2,"pageX":180,"pageY":60},"nativeTarget":null"#
+        let current = try Server.nativePointerTargets(from: AnyCodable(points + #","pageWidth":948}"#))
+        #expect(current.pageWidth == 948)
+        let older = try Server.nativePointerTargets(from: AnyCodable(points + "}"))
+        #expect(older.pageWidth == nil)
+        #expect(older.pageFrom == CGPoint(x: 180, y: 60))
+    }
+
     @Test func anOlderExtensionsPointsAreUsedAsTheyCame() throws {
         let old = Server.NativePointerTargets(from: CGPoint(x: 160, y: 290), to: nil)
         let placed = try Server.placedPointerTargets(old, windows: [Self.lgWindow])
@@ -141,6 +191,116 @@ struct NativePageFocusTests {
         pageless.page = nil
         #expect(failure([pageless])?.code == "native_input_focus_failed")
         #expect(failure([Self.lgWindow, Self.lgWindow])?.message.contains("same") == true)
+    }
+
+    @Test func onlyTheOneWindowThatIsTheAgentsAndShowsItsPageIsFound() {
+        #expect(Server.agentWindow(in: [Self.lgWindow], Self.target) == .found(Self.lgWindow, page: Self.lgWindow.page!))
+        var pageless = Self.lgWindow
+        pageless.page = nil
+        #expect(Server.agentWindow(in: [pageless], Self.target) == .missing)
+        #expect(Server.agentWindow(in: [], Self.target) == .missing)
+        #expect(Server.agentWindow(in: [Self.lgWindow, pageless], Self.target) == .ambiguous)
+    }
+
+    // MARK: Finding a window's page
+
+    /// A made-up Accessibility tree: each node's role, the area of its frame,
+    /// and its children, with every role asked for counted.
+    private struct FakeTree {
+        var roles: [Int: String] = [:]
+        var areas: [Int: CGFloat] = [:]
+        var children: [Int: [Int]] = [:]
+
+        func largestWebArea() -> (page: Int?, asked: Int) {
+            var asked = 0
+            let page = Server.largestWebArea(
+                in: 0,
+                role: { asked += 1; return roles[$0] },
+                area: { areas[$0] ?? 0 },
+                children: { children[$0] ?? [] }
+            )
+            return (page, asked)
+        }
+    }
+
+    @Test func aWindowsPageIsItsLargestWebAreaAndAFrameInsideItIsNeverTaken() {
+        let tree = FakeTree(
+            // 2 is an extension's popover; 5 is a frame inside the page, 4.
+            roles: [2: "AXWebArea", 4: "AXWebArea", 5: "AXWebArea"],
+            areas: [2: 120_000, 4: 1_080_000, 5: 4_000_000],
+            children: [0: [1, 3], 1: [2], 3: [4], 4: [5]]
+        )
+        #expect(tree.largestWebArea().page == 4)
+    }
+
+    @Test func aCyclicTreeIsWalkedOnlySoDeep() {
+        let tree = FakeTree(children: [0: [0]])
+        let walk = tree.largestWebArea()
+        #expect(walk.page == nil)
+        #expect(walk.asked == Server.webAreaSearchDepth)
+    }
+
+    /// Ten thousand nodes, ten children each and five levels deep, with no page
+    /// anywhere: a depth bound alone walked every one of them.
+    private static func hugeTree() -> FakeTree {
+        var tree = FakeTree()
+        for node in 0..<1000 { tree.children[node] = Array((node * 10 + 1)...(node * 10 + 10)) }
+        return tree
+    }
+
+    @Test func theWalkStopsAtItsNodeLimitInAHugeTree() {
+        let walk = Self.hugeTree().largestWebArea()
+        #expect(walk.page == nil)
+        #expect(walk.asked == Server.webAreaSearchNodeLimit)
+    }
+
+    /// A sidebar of five thousand bookmarks sits level with the page. Its rows
+    /// are Safari's own controls and never hold a page, so they don't use up
+    /// the walk before it gets there.
+    @Test func aLongSidebarListDoesNotHideThePage() {
+        var tree = FakeTree(
+            roles: [1: "AXOutline", 4: "AXWebArea"],
+            areas: [4: 1_080_000],
+            children: [0: [1, 2], 2: [3], 3: [4]]
+        )
+        let rows = Array(100...5_099)
+        tree.children[1] = rows
+        for row in rows { tree.children[row] = [row + 10_000] }
+        let walk = tree.largestWebArea()
+        #expect(walk.page == 4)
+        #expect(walk.asked < 10)
+    }
+
+    @Test func aPageNearTheTopOfAHugeTreeIsStillFound() {
+        var tree = Self.hugeTree()
+        tree.roles[3] = "AXWebArea"
+        tree.areas[3] = 1_080_000
+        #expect(tree.largestWebArea().page == 3)
+    }
+
+    /// Walking a window for its page is the slow part of reading it, so only a
+    /// window that could be the agent's by its size and title is walked.
+    @Test func aWindowIsWalkedForItsPageOnlyWhenItsSizeAndTitleCouldBeTheAgents() {
+        var walked: [String] = []
+        func summary(_ frame: CGRect, _ title: String, lookingFor target: Server.NativeTarget? = Self.target) -> Server.NativeWindowSummary {
+            Server.windowSummary(frame: frame, title: title, lookingFor: target) {
+                walked.append(title)
+                return (url: Self.address, frame: CGRect(x: 40, y: 112, width: 1200, height: 848))
+            }
+        }
+        let narrower = summary(CGRect(x: 40, y: 60, width: 1000, height: 900), "Nominations")
+        let otherTab = summary(Self.targetWindow.frame, "Inbox")
+        let agents = summary(CGRect(x: 41, y: 59, width: 1201, height: 899), "Nominations")
+        #expect(walked == ["Nominations"])
+        #expect(narrower.page == nil && narrower.url == nil)
+        #expect(otherTab.page == nil && otherTab.url == nil)
+        #expect(agents.url == Self.address)
+        #expect(agents.page == CGRect(x: 40, y: 112, width: 1200, height: 848))
+        #expect(Server.windowIsTarget(agents, Self.target))
+
+        // With no target to compare against, every window is walked.
+        _ = summary(CGRect(x: 0, y: 0, width: 600, height: 400), "Mail", lookingFor: nil)
+        #expect(walked == ["Nominations", "Mail"])
     }
 
     @Test func theAddressDigestMatchesTheExtensionsAndIgnoresTheFragment() {
@@ -226,10 +386,54 @@ struct NativePageFocusTests {
         private let lock = NSLock()
         private var prepared: [Bool] = []
         private var focused = 0
+        private var settled = 0
         func prepare(_ verified: Bool) { lock.withLock { prepared.append(verified) } }
         func focus() { lock.withLock { focused += 1 } }
+        func settle() { lock.withLock { settled += 1 } }
         var preparations: [Bool] { lock.withLock { prepared } }
         var focusRequests: Int { lock.withLock { focused } }
+        var settles: Int { lock.withLock { settled } }
+    }
+
+    /// What Accessibility answers on each read, as it changes while a window
+    /// Safari has just opened reaches it; the last answer repeats.
+    private final class Reads<Answer: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var answers: [Answer]
+        private var reads = 0
+        init(_ answers: Answer...) { self.answers = answers }
+        func next() -> Answer {
+            lock.withLock {
+                reads += 1
+                return answers.count > 1 ? answers.removeFirst() : answers[0]
+            }
+        }
+        var count: Int { lock.withLock { reads } }
+    }
+
+    private static func focus(
+        _ calls: Calls,
+        fronts: Reads<Server.NativeWindowSummary?> = Reads(targetWindow),
+        windows: Reads<[Server.NativeWindowSummary]>
+    ) -> Server.NativePageFocus {
+        Server.NativePageFocus(
+            frontWindow: { _ in fronts.next() },
+            windows: { _ in windows.next() },
+            focusPage: { calls.focus(); return true },
+            focusedElement: { safari(description: "Smart Search Field") },
+            settle: { calls.settle() }
+        )
+    }
+
+    private static func failure(_ body: () async throws -> Void) async -> ToolFailure? {
+        do {
+            try await body()
+            return nil
+        } catch let error as Server.NativeInputError {
+            return error.failure
+        } catch {
+            return nil
+        }
     }
 
     private static func response(_ success: Bool, target: Server.NativeTarget? = Self.target, code: String = "native_input_focus_failed") -> BridgeResponse {
@@ -257,12 +461,129 @@ struct NativePageFocusTests {
         holder: Server.FocusedElementSummary? = safari(description: "Smart Search Field")
     ) -> Server.NativePageFocus {
         Server.NativePageFocus(
-            frontWindow: { front },
-            windows: { (front.map { [$0] } ?? []) + others },
+            frontWindow: { _ in front },
+            windows: { _ in (front.map { [$0] } ?? []) + others },
             focusPage: { calls.focus(); return moves },
             focusedElement: { holder },
+            settle: { calls.settle() }
+        )
+    }
+
+    // MARK: A window that reaches Accessibility late
+
+    /// A window Safari has just opened, or a page Accessibility hasn't been
+    /// asked about before, can show there a moment after the extension sees it:
+    /// the first native click on a new window failed about half the time.
+    @Test func aPointerPointWaitsForTheAgentsWindowToReachAccessibility() async throws {
+        let calls = Calls()
+        let windows = Reads<[Server.NativeWindowSummary]>([], [], [Self.lgWindow])
+        let placed = try await Server.placedPointerTargets(
+            pointerTargets(page: CGPoint(x: 180, y: 60)),
+            pageFocus: Self.focus(calls, windows: windows)
+        )
+        #expect(placed.from == CGPoint(x: -2317, y: -760))
+        #expect(windows.count == 3)
+        #expect(calls.settles == 2)
+    }
+
+    @Test func aPointerPointWaitsForTheAgentsPageToReachAccessibility() async throws {
+        // No web area yet, so no address; then the address without the page's frame.
+        var unread = Self.lgWindow
+        unread.url = nil
+        unread.page = nil
+        var pageless = Self.lgWindow
+        pageless.page = nil
+        let calls = Calls()
+        let windows = Reads<[Server.NativeWindowSummary]>([unread], [pageless], [Self.lgWindow])
+        let placed = try await Server.placedPointerTargets(
+            pointerTargets(page: CGPoint(x: 180, y: 60)),
+            pageFocus: Self.focus(calls, windows: windows)
+        )
+        #expect(placed.from == CGPoint(x: -2317, y: -760))
+        #expect(windows.count == 3)
+    }
+
+    @Test func aPointerPointIsRefusedOnceTheAgentsWindowHasHadAboutASecondToShow() async {
+        let calls = Calls()
+        let windows = Reads<[Server.NativeWindowSummary]>([])
+        let failure = await Self.failure {
+            _ = try await Server.placedPointerTargets(
+                pointerTargets(page: CGPoint(x: 180, y: 60)),
+                pageFocus: Self.focus(calls, windows: windows)
+            )
+        }
+        #expect(failure?.message == Server.pointerWindowFailure().message)
+        #expect(windows.count == 1 + Server.windowRereads)
+        #expect(calls.settles == Server.windowRereads)
+    }
+
+    /// Waiting can't tell two windows apart, so that refusal comes at once.
+    @Test func twoWindowsThatCouldBeTheAgentsAreRefusedWithoutWaiting() async {
+        let calls = Calls()
+        let windows = Reads<[Server.NativeWindowSummary]>([Self.lgWindow, Self.lgWindow])
+        let failure = await Self.failure {
+            _ = try await Server.placedPointerTargets(
+                pointerTargets(page: CGPoint(x: 180, y: 60)),
+                pageFocus: Self.focus(calls, windows: windows)
+            )
+        }
+        #expect(failure?.message == Server.ambiguousWindowFailure().message)
+        #expect(windows.count == 1)
+        #expect(calls.settles == 0)
+    }
+
+    @Test func anOlderExtensionsPointsDontWaitOnAccessibility() async throws {
+        let calls = Calls()
+        let windows = Reads<[Server.NativeWindowSummary]>([])
+        let old = Server.NativePointerTargets(from: CGPoint(x: 160, y: 290), to: nil)
+        let placed = try await Server.placedPointerTargets(old, pageFocus: Self.focus(calls, windows: windows))
+        #expect(placed.from == CGPoint(x: 160, y: 290))
+        #expect(windows.count == 0)
+    }
+
+    /// The same holds for the window in front, which is checked before the
+    /// keyboard is moved into its page.
+    @Test func theWindowInFrontIsWaitedForUntilAccessibilityShowsItWhole() async throws {
+        var unread = Self.targetWindow
+        unread.url = nil
+        let calls = Calls()
+        let fronts = Reads<Server.NativeWindowSummary?>(nil, unread, Self.targetWindow)
+        let windows = Reads<[Server.NativeWindowSummary]>([], [Self.targetWindow])
+        let result = try await Server.prepareNativeInput(
+            pointer: false,
+            pageFocus: Self.focus(calls, fronts: fronts, windows: windows)
+        ) { verified in
+            calls.prepare(verified)
+            return Self.response(calls.preparations.count > 1)
+        }
+        #expect(result.success)
+        #expect(fronts.count == 3)
+        #expect(windows.count == 2)
+        #expect(calls.focusRequests == 1)
+    }
+
+    /// Accessibility can be slow to answer, and on the server's actor a slow
+    /// answer would hold up every other call to the server.
+    @MainActor @Test func accessibilityIsAskedOffTheCallersActor() async throws {
+        final class Threads: @unchecked Sendable {
+            private let lock = NSLock()
+            private var main: [Bool] = []
+            func record() { lock.withLock { main.append(Thread.isMainThread) } }
+            var onMainThread: [Bool] { lock.withLock { main } }
+        }
+        let threads = Threads()
+        let focus = Server.NativePageFocus(
+            frontWindow: { _ in threads.record(); return Self.targetWindow },
+            windows: { _ in threads.record(); return [Self.targetWindow] },
+            focusPage: { threads.record(); return false },
+            focusedElement: { threads.record(); return Self.safari(description: "Smart Search Field") },
             settle: {}
         )
+        await #expect(throws: Server.NativeInputError.self) {
+            _ = try await Server.prepareNativeInput(pointer: false, pageFocus: focus) { _ in Self.response(false) }
+        }
+        // The window in front, every window, the page asked to take focus, and what has it instead.
+        #expect(threads.onMainThread == [false, false, false, false])
     }
 
     @Test func aPageThatHasTheKeyboardIsPreparedOnceAndAccessibilityIsntAsked() async throws {
@@ -303,6 +624,8 @@ struct NativePageFocusTests {
             }
             #expect(calls.focusRequests == 0)
             #expect(calls.preparations == [false])
+            // Read again in case it was the agent's still reaching Accessibility.
+            #expect(calls.settles == Server.windowRereads)
         }
     }
 
@@ -324,6 +647,7 @@ struct NativePageFocusTests {
         }
         #expect(calls.focusRequests == 0)
         #expect(calls.preparations == [false])
+        #expect(calls.settles == 0)
     }
 
     @Test func keysAreRefusedWithWhereTheKeyboardIsWhenItWontMove() async throws {

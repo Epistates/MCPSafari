@@ -269,7 +269,10 @@
     // on a second display that isn't level with the main one that guess is off
     // by the difference. pageX/pageY are the point on the page, and the server
     // places them from where Accessibility shows the page, which is right on
-    // every display. Assumes 100% page zoom.
+    // every display. They are CSS pixels, which Safari draws larger or smaller
+    // at the zoom it remembers for each website, so pageWidth, the page's width
+    // in CSS pixels, goes with them for the server to scale them by the zoom.
+    // The x/y guess assumes 100% zoom.
     function nativePointerPoints(params) {
         // The points are screen coordinates, so a Safari window that is not the
         // one in front would have them land on another application. The server
@@ -351,7 +354,12 @@
         }
 
         const to = toEl ? aimedAt(toEl) : undefined;
-        return to ? { from, to } : { from };
+        const points = to ? { from, to } : { from };
+        // The whole page's width, which the web area Accessibility shows
+        // covers too, so the server can tell the zoom from the two.
+        const scroller = document.scrollingElement;
+        if (scroller) points.pageWidth = scroller.scrollWidth;
+        return points;
     }
 
     // A native key reaches whatever Safari has focused; when the chrome (e.g.
