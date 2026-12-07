@@ -145,18 +145,35 @@ extension SafariMCPServer {
         _ targets: NativePointerTargets,
         windows: [NativeWindowSummary]
     ) throws -> PlacedPointerTargets {
-        guard let target = targets.target, let pageFrom = targets.pageFrom,
-              targets.to == nil || targets.pageTo != nil
-        else {
+        guard let target = targets.placementTarget, let pageFrom = targets.pageFrom else {
             return PlacedPointerTargets(from: targets.from, to: targets.to, window: nil)
         }
-        let matches = windows.filter { windowIsTarget($0, target) }
-        guard matches.count <= 1 else { throw NativeInputError(failure: ambiguousWindowFailure()) }
-        guard let window = matches.first, let page = window.page else {
-            throw NativeInputError(failure: pointerWindowFailure())
+        let window: NativeWindowSummary
+        let page: CGRect
+        switch agentWindow(in: windows, target) {
+        case .ambiguous: throw NativeInputError(failure: ambiguousWindowFailure())
+        case .missing: throw NativeInputError(failure: pointerWindowFailure())
+        case .found(let found, let foundPage): (window, page) = (found, foundPage)
         }
         let place = { (point: CGPoint) in CGPoint(x: page.minX + point.x, y: page.minY + point.y) }
         return PlacedPointerTargets(from: place(pageFrom), to: targets.pageTo.map(place), window: window.frame)
+    }
+
+    /// The agent's window among Safari's, as one read of Accessibility shows them.
+    enum AgentWindow: Equatable, Sendable {
+        /// The one window that is the agent's, and where its page is on screen.
+        case found(NativeWindowSummary, page: CGRect)
+        /// No window is the agent's, or the one that is shows no page.
+        case missing
+        /// More than one window could be the agent's.
+        case ambiguous
+    }
+
+    nonisolated static func agentWindow(in windows: [NativeWindowSummary], _ target: NativeTarget) -> AgentWindow {
+        let matches = windows.filter { windowIsTarget($0, target) }
+        guard matches.count <= 1 else { return .ambiguous }
+        guard let window = matches.first, let page = window.page else { return .missing }
+        return .found(window, page: page)
     }
 
     nonisolated static func pointerWindowFailure() -> ToolFailure {
@@ -377,14 +394,23 @@ extension SafariMCPServer {
     }
 
     nonisolated static func windowSummary(_ window: AXUIElement) -> NativeWindowSummary {
-        let page = largestWebArea(in: window)
-        let url = page.flatMap { attribute($0, kAXURLAttribute) as? URL }
-        return NativeWindowSummary(
-            frame: frame(of: window) ?? .null,
-            title: string(window, kAXTitleAttribute),
-            url: url?.absoluteString,
-            page: page.flatMap(frame(of:))
-        )
+        windowSummary(frame: frame(of: window) ?? .null, title: string(window, kAXTitleAttribute)) {
+            let page = largestWebArea(in: window)
+            let url = page.flatMap { attribute($0, kAXURLAttribute) as? URL }
+            return (url: url?.absoluteString, frame: page.flatMap(frame(of:)))
+        }
+    }
+
+    /// A window from its frame and title, and from `page`, which finds its
+    /// page and the address the page shows.
+    nonisolated static func windowSummary(
+        frame: CGRect,
+        title: String?,
+        page: () -> (url: String?, frame: CGRect?)
+    ) -> NativeWindowSummary {
+        var summary = NativeWindowSummary(frame: frame, title: title)
+        (summary.url, summary.page) = page()
+        return summary
     }
 
     /// Asks Safari to focus the page of its focused window.
@@ -393,24 +419,42 @@ extension SafariMCPServer {
         return AXUIElementSetAttributeValue(page, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
     }
 
-    /// A window's page: its largest web area, since the window can also hold
-    /// small ones, such as an extension's popover.
     private nonisolated static func largestWebArea(in window: AXUIElement) -> AXUIElement? {
-        var largest: (element: AXUIElement, area: CGFloat)?
+        largestWebArea(
+            in: window,
+            role: { string($0, kAXRoleAttribute) },
+            area: { frame(of: $0).map { $0.width * $0.height } ?? 0 },
+            children: { attribute($0, kAXChildrenAttribute) as? [AXUIElement] ?? [] }
+        )
+    }
+
+    /// How many levels below the window the walk for its page goes. The page
+    /// sits a few levels down; the bound keeps a cyclic or runaway tree from
+    /// looping.
+    nonisolated static let webAreaSearchDepth = 12
+
+    /// A window's page: its largest web area, since the window can also hold
+    /// small ones, such as an extension's popover. A web area's own contents
+    /// aren't walked, so a frame inside the page is never taken for it. The
+    /// tree is read through the three functions, so a made-up one can stand in
+    /// for Safari's.
+    nonisolated static func largestWebArea<Element>(
+        in window: Element,
+        role: (Element) -> String?,
+        area: (Element) -> CGFloat,
+        children: (Element) -> [Element]
+    ) -> Element? {
+        var largest: (element: Element, area: CGFloat)?
         var level = [window]
-        // The page sits a few levels below the window; a bound keeps a cyclic or
-        // runaway tree from looping.
-        for _ in 0..<12 where !level.isEmpty {
-            var next: [AXUIElement] = []
+        for _ in 0..<webAreaSearchDepth where !level.isEmpty {
+            var next: [Element] = []
             for node in level {
-                if string(node, kAXRoleAttribute) == "AXWebArea" {
-                    let size = frame(of: node).map { $0.width * $0.height } ?? 0
+                if role(node) == "AXWebArea" {
+                    let size = area(node)
                     if size > (largest?.area ?? -1) { largest = (node, size) }
                     continue
                 }
-                if let children = attribute(node, kAXChildrenAttribute) as? [AXUIElement] {
-                    next.append(contentsOf: children)
-                }
+                next.append(contentsOf: children(node))
             }
             level = next
         }

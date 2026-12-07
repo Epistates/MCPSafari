@@ -905,6 +905,14 @@ extension SafariMCPServer {
         var pageFrom: CGPoint? = nil
         var pageTo: CGPoint? = nil
         var target: NativeTarget? = nil
+
+        /// The window to place the page points in through Accessibility. Nil
+        /// when an older extension sent no window, or no page point for an end,
+        /// and the points are then used as they came.
+        var placementTarget: NativeTarget? {
+            guard pageFrom != nil, to == nil || pageTo != nil else { return nil }
+            return target
+        }
     }
 
     nonisolated static func nativePointerTargets(from data: AnyCodable?) throws -> NativePointerTargets {

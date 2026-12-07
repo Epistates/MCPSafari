@@ -143,6 +143,53 @@ struct NativePageFocusTests {
         #expect(failure([Self.lgWindow, Self.lgWindow])?.message.contains("same") == true)
     }
 
+    @Test func onlyTheOneWindowThatIsTheAgentsAndShowsItsPageIsFound() {
+        #expect(Server.agentWindow(in: [Self.lgWindow], Self.target) == .found(Self.lgWindow, page: Self.lgWindow.page!))
+        var pageless = Self.lgWindow
+        pageless.page = nil
+        #expect(Server.agentWindow(in: [pageless], Self.target) == .missing)
+        #expect(Server.agentWindow(in: [], Self.target) == .missing)
+        #expect(Server.agentWindow(in: [Self.lgWindow, pageless], Self.target) == .ambiguous)
+    }
+
+    // MARK: Finding a window's page
+
+    /// A made-up Accessibility tree: each node's role, the area of its frame,
+    /// and its children, with every role asked for counted.
+    private struct FakeTree {
+        var roles: [Int: String] = [:]
+        var areas: [Int: CGFloat] = [:]
+        var children: [Int: [Int]] = [:]
+
+        func largestWebArea() -> (page: Int?, asked: Int) {
+            var asked = 0
+            let page = Server.largestWebArea(
+                in: 0,
+                role: { asked += 1; return roles[$0] },
+                area: { areas[$0] ?? 0 },
+                children: { children[$0] ?? [] }
+            )
+            return (page, asked)
+        }
+    }
+
+    @Test func aWindowsPageIsItsLargestWebAreaAndAFrameInsideItIsNeverTaken() {
+        let tree = FakeTree(
+            // 2 is an extension's popover; 5 is a frame inside the page, 4.
+            roles: [2: "AXWebArea", 4: "AXWebArea", 5: "AXWebArea"],
+            areas: [2: 120_000, 4: 1_080_000, 5: 4_000_000],
+            children: [0: [1, 3], 1: [2], 3: [4], 4: [5]]
+        )
+        #expect(tree.largestWebArea().page == 4)
+    }
+
+    @Test func aCyclicTreeIsWalkedOnlySoDeep() {
+        let tree = FakeTree(children: [0: [0]])
+        let walk = tree.largestWebArea()
+        #expect(walk.page == nil)
+        #expect(walk.asked == Server.webAreaSearchDepth)
+    }
+
     @Test func theAddressDigestMatchesTheExtensionsAndIgnoresTheFragment() {
         #expect(Server.urlDigest(Self.address) == Self.addressDigest)
         #expect(Server.urlDigest(Self.address + "#section") == Self.addressDigest)
