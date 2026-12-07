@@ -254,6 +254,23 @@ struct NativePageFocusTests {
         #expect(walk.asked == Server.webAreaSearchNodeLimit)
     }
 
+    /// A sidebar of five thousand bookmarks sits level with the page. Its rows
+    /// are Safari's own controls and never hold a page, so they don't use up
+    /// the walk before it gets there.
+    @Test func aLongSidebarListDoesNotHideThePage() {
+        var tree = FakeTree(
+            roles: [1: "AXOutline", 4: "AXWebArea"],
+            areas: [4: 1_080_000],
+            children: [0: [1, 2], 2: [3], 3: [4]]
+        )
+        let rows = Array(100...5_099)
+        tree.children[1] = rows
+        for row in rows { tree.children[row] = [row + 10_000] }
+        let walk = tree.largestWebArea()
+        #expect(walk.page == 4)
+        #expect(walk.asked < 10)
+    }
+
     @Test func aPageNearTheTopOfAHugeTreeIsStillFound() {
         var tree = Self.hugeTree()
         tree.roles[3] = "AXWebArea"

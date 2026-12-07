@@ -546,11 +546,16 @@ extension SafariMCPServer {
     /// on them.
     nonisolated static let webAreaSearchNodeLimit = 2_000
 
+    /// Roles whose children are rows of Safari's own controls, such as the
+    /// sidebar's bookmarks or reading list, which can run to thousands and never
+    /// hold a page. The walk doesn't go into them, so they can't use it up.
+    nonisolated static let rowContainerRoles: Set<String> = ["AXOutline", "AXTable", "AXList", "AXBrowser", "AXGrid"]
+
     /// A window's page: its largest web area, since the window can also hold
     /// small ones, such as an extension's popover. A web area's own contents
-    /// aren't walked, so a frame inside the page is never taken for it. The
-    /// tree is read through the three functions, so a made-up one can stand in
-    /// for Safari's.
+    /// aren't walked, so a frame inside the page is never taken for it, and
+    /// neither are lists of Safari's controls. The tree is read through the
+    /// three functions, so a made-up one can stand in for Safari's.
     nonisolated static func largestWebArea<Element>(
         in window: Element,
         role: (Element) -> String?,
@@ -565,11 +570,13 @@ extension SafariMCPServer {
             for node in level {
                 guard asked < webAreaSearchNodeLimit else { break walk }
                 asked += 1
-                if role(node) == "AXWebArea" {
+                let nodeRole = role(node)
+                if nodeRole == "AXWebArea" {
                     let size = area(node)
                     if size > (largest?.area ?? -1) { largest = (node, size) }
                     continue
                 }
+                if let nodeRole, rowContainerRoles.contains(nodeRole) { continue }
                 next.append(contentsOf: children(node))
             }
             level = next
