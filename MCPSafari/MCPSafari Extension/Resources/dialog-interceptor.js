@@ -83,6 +83,15 @@
         ? { action: policy.action, expiresInMs: policy.expiresAt - Date.now() }
         : null);
 
+    // The oldest dialog answered and not yet read, as a read reports it, or null.
+    function takeAnswered() {
+        if (!capturedDialogs.length) return null;
+        const dialog = capturedDialogs.shift();
+        const dropped = droppedDialogs;
+        droppedDialogs = 0;
+        return { handled: true, ...dialog, alreadyHandled: true, droppedDialogs: dropped };
+    }
+
     // A dialog that has already come is the answer, and the call arms nothing,
     // whatever it says. `action` used to be required, so agents written then
     // pass one on every read, and arming on it would open a window in which
@@ -94,12 +103,8 @@
     // then decided to dismiss a delete confirmation could not say so. Arming
     // replaces whatever was armed and restarts the 30 seconds.
     window.__mcpHandleDialog = (params = {}) => {
-        if (capturedDialogs.length) {
-            const dialog = capturedDialogs.shift();
-            const dropped = droppedDialogs;
-            droppedDialogs = 0;
-            return { handled: true, ...dialog, alreadyHandled: true, droppedDialogs: dropped };
-        }
+        const answered = takeAnswered();
+        if (answered) return answered;
         if (params.action != null) arm(params);
         const next = armedNow();
         if (!next) return { handled: false, armed: false };

@@ -155,34 +155,71 @@ test("once an armed dialog has expired, a call arms afresh", () => {
 
 // ─── What handle_dialog tells the agent ──────────────────────────────
 
-// The content scripts and the interceptor share one window, as they do in a
-// page, so the reply is the one the agent would read.
-function page() {
+// A page has two worlds, each with a window of its own: the page's, where its
+// scripts and the interceptor run, and the content scripts' isolated world. Each
+// window has its own alert, confirm and prompt, and the two share the page: a
+// message posted to it reaches the listeners in both, and an event dispatched
+// on it reaches every listener, in either world, before the dispatch returns.
+// So the reply is the one the agent would read, and `shown` holds every dialog
+// the browser would have put on screen. `window` is the page's.
+//
+// `clock`, when given, is `Date.now()` in both worlds.
+function page({ clock } = {}) {
+    const shown = [];
+    const posted = [];
     const listeners = [];
-    const window = {
-        alert: () => undefined,
-        confirm: () => "native",
-        prompt: () => "native",
-        addEventListener: (type, fn) => { if (type === "message") listeners.push(fn); },
-        removeEventListener: (type, fn) => {
-            const at = listeners.indexOf(fn);
-            if (at >= 0) listeners.splice(at, 1);
-        },
-        postMessage: (data) => queueMicrotask(() => {
-            for (const fn of [...listeners]) fn({ source: window, data });
-        }),
+    const world = (name) => {
+        const window = {
+            alert: (message) => { shown.push({ world: name, type: "alert", message }); },
+            confirm: (message) => { shown.push({ world: name, type: "confirm", message }); return "native"; },
+            prompt: (message) => { shown.push({ world: name, type: "prompt", message }); return "native"; },
+            addEventListener: (type, fn, options) => {
+                listeners.push({ window, type, fn, capture: options === true || options?.capture === true });
+            },
+            removeEventListener: (type, fn) => {
+                const at = listeners.findIndex((entry) => entry.window === window && entry.type === type && entry.fn === fn);
+                if (at >= 0) listeners.splice(at, 1);
+            },
+            // Capture listeners first, then the rest, each in the order added.
+            dispatchEvent: (event) => {
+                const matching = listeners.filter((entry) => entry.type === event.type);
+                for (const entry of [...matching.filter((e) => e.capture), ...matching.filter((e) => !e.capture)]) {
+                    entry.fn.call(entry.window, event);
+                }
+                return true;
+            },
+            // Each world sees itself as the sender, and a copy of the data.
+            postMessage: (data) => {
+                posted.push(structuredClone(data));
+                queueMicrotask(() => {
+                    for (const entry of listeners.filter((e) => e.type === "message")) {
+                        entry.fn.call(entry.window, { source: entry.window, data: structuredClone(data) });
+                    }
+                });
+            },
+        };
+        return window;
     };
-    vm.runInNewContext(source, { window, Date, setTimeout, clearTimeout });
+    const window = world("page");
+    const isolated = world("isolated");
+    // An armed dialog's 30 second timer must not hold the test run open.
+    const timers = {
+        setTimeout: (fn, ms) => setTimeout(fn, ms).unref(),
+        clearTimeout,
+    };
+    const Clock = clock ? class extends Date { static now() { return clock.now; } } : Date;
+    vm.runInNewContext(source, { window, Date: Clock, Event, ...timers });
     let listener;
     vm.runInNewContext(contentScriptSource(), {
         browser: { runtime: { onMessage: { addListener: (fn) => { listener = fn; } } } },
         crypto: globalThis.crypto,
+        Date: Clock,
         document: { querySelectorAll: () => [], visibilityState: "visible" },
+        Event,
         Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
         WeakRef,
-        setTimeout,
-        clearTimeout,
-        window,
+        window: isolated,
+        ...timers,
     });
     const ask = async (action, params) => {
         const response = await new Promise((resolve) => listener({ action, params }, {}, resolve));
@@ -191,6 +228,9 @@ function page() {
     };
     return {
         window,
+        isolated,
+        shown,
+        posted,
         handleDialog: (params) => ask("handle_dialog", params),
         readDialog: (params = {}) => ask("read_dialog", params),
     };
