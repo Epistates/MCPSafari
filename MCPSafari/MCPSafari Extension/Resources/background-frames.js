@@ -477,13 +477,16 @@ function unpackReply(response, message) {
 
 // Must stay in step with `content_scripts` in the manifest, in this order:
 // each file reads what the ones before it published onto the namespace, and
-// the dispatcher goes last because it needs every handler.
+// the dispatcher goes last because it needs every handler. The dialog
+// interceptor is the page world's, loaded here too for the dialogs that
+// javascript_tool's code opens in this world.
 const CONTENT_SCRIPT_FILES = [
     "content-core.js",
     "content-snapshot.js",
     "content-target.js",
     "content-input.js",
     "content-gesture.js",
+    "dialog-interceptor.js",
     "content-io.js",
     "content.js",
 ];

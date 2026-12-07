@@ -284,8 +284,8 @@ test("console error stacks are cut on a code point", () => {
 
 test("dialog text is cut on a code point", () => {
     const native = { alert: () => undefined, confirm: () => "native", prompt: () => "native" };
-    const window = { ...native, addEventListener() {}, postMessage() {} };
-    vm.runInNewContext(extensionSource("dialog-interceptor.js"), { window, Date, setTimeout: () => 0, clearTimeout() {} });
+    const window = { ...native, addEventListener() {}, dispatchEvent() {}, postMessage() {} };
+    vm.runInNewContext(extensionSource("dialog-interceptor.js"), { window, Date, Event, setTimeout: () => 0, clearTimeout() {} });
 
     window.__mcpHandleDialog({ action: "accept", promptText: "ok" });
     window.prompt(straddling(4096), straddling(4096));

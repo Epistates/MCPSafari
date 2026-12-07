@@ -1,13 +1,14 @@
 /**
  * Files, measurement and waiting, plus the thin delegates to the
- * MAIN-world interceptors for dialogs, console and network.
+ * interceptors for dialogs, console and network. Those run in the page's
+ * world, and the dialog interceptor runs in this one as well.
  */
 
 (() => {
     const mcp = window.__mcpSafari;
     if (!mcp || mcp.loaded.has("io")) return;
     mcp.loaded.add("io");
-    const { currentFrameId, deepQueryFirst, dragEvent, eventInit, nextRequestId, pageShowsText, requestMainWorld, resolveElement, toolError } = mcp;
+    const { armIsolatedDialog, currentFrameId, deepQueryFirst, dragEvent, eventInit, nextRequestId, pageShowsText, requestMainWorld, resolveElement, takeIsolatedDialog, toolError } = mcp;
 
     // --- File Attachment ---------------------------------------------
 
@@ -293,15 +294,23 @@
         );
     }
 
-    // --- Dialog Handling (delegate to interceptor) --------------------
+    // --- Dialog Handling (delegate to the interceptors) ---------------
 
     // Arming used to come back as "No pending dialog found", which reads as a
     // failure, so an agent could not tell that the next dialog was taken care of.
     const armedFor = ({ action, expiresInMs }) =>
         `${action === "accept" ? "accept" : "dismiss"} the next dialog for ${Math.ceil(expiresInMs / 1000)} s`;
 
+    // The dialog interceptor runs in the page's world and in this one, where
+    // javascript_tool runs the agent's code when the page's CSP forbids eval,
+    // and which has an alert, confirm and prompt of its own. A dialog answered
+    // here is read first, so it comes back like one of the page's and the call
+    // arms nothing. An arm the page's world took is made here too, from this
+    // call's own arguments: the page can forge its world's reply, and must not
+    // choose what this world answers or for how long.
     async function handleDialog(params) {
-        const result = await requestMainWorld("handle_dialog", params);
+        const result = takeIsolatedDialog() ?? await requestMainWorld("handle_dialog", params);
+        if (params.action != null && result.armed) armIsolatedDialog(params);
         if (result.handled) {
             // The action that answered the page. The call reading the result
             // may carry an action too, which need not be the same one.

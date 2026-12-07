@@ -26,7 +26,7 @@ function contentHarness(document = {
         Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
         setTimeout,
         clearTimeout,
-        window: {},
+        window: { addEventListener() {} },
     });
     vm.runInContext(contentSource, context);
 

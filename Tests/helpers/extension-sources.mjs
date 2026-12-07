@@ -15,6 +15,7 @@ export const CONTENT_SCRIPT_FILES = [
     "content-target.js",
     "content-input.js",
     "content-gesture.js",
+    "dialog-interceptor.js",
     "content-io.js",
     "content.js",
 ];

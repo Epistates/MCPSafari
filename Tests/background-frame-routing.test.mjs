@@ -15,6 +15,7 @@ function loadBackground({ frames = [TOP, EMBED], respond, refuseAccess = false }
     const sent = [];
     const listings = [];
     const pings = [];
+    const scripts = [];
     const browser = {
         alarms: { create() {}, onAlarm: { addListener() {} } },
         runtime: {
@@ -27,6 +28,9 @@ function loadBackground({ frames = [TOP, EMBED], respond, refuseAccess = false }
                 // An ungranted origin refuses the access probe.
                 if (refuseAccess && options.func && options.func.name === "probeTabAccess") {
                     throw new Error("This extension does not have access to this tab");
+                }
+                if (options.func && options.func.name !== "probeTabAccess") {
+                    scripts.push({ name: options.func.name, target: { ...options.target }, world: options.world });
                 }
                 return [];
             },
@@ -88,6 +92,7 @@ function loadBackground({ frames = [TOP, EMBED], respond, refuseAccess = false }
         sent,
         listings,
         pings,
+        scripts,
         call: (expression) => vm.runInContext(expression, context),
     };
 }
@@ -556,6 +561,22 @@ test("the content script is told which frame it is answering for", async () => {
 
     // The uid counter in that frame depends on this arriving with the request.
     assert.equal(sent[0].frameId, 3);
+});
+
+// A dialog the agent's code opens is answered only where handle_dialog armed:
+// the top frame's two worlds, the page's and the content scripts' isolated one.
+// So the code has to run in the top frame, in either world.
+test("javascript_tool runs its code in the frame handle_dialog arms", async () => {
+    const { call, sent, scripts } = loadBackground({ respond: () => ok("Armed to accept the next dialog for 30 s") });
+
+    await call('routeAction("handle_dialog", { tabId: 1, action: "accept" })');
+    await call('handleJavaScript({ tabId: 1, code: "confirm(\'Delete everything?\')" })');
+
+    assert.deepEqual(sent.map((message) => [message.action, message.frameId]), [["handle_dialog", 0]]);
+    assert.ok(scripts.some((script) => script.name === "runUserCode"), "the code never ran");
+    for (const script of scripts) {
+        assert.deepEqual(script.target, { tabId: 1 }, `${script.name} must run in the top frame only`);
+    }
 });
 
 test("native input refuses a subframe target instead of clicking the wrong point", async () => {

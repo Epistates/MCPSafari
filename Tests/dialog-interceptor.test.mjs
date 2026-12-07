@@ -7,10 +7,10 @@ const source = readFileSync(new URL("../MCPSafari/MCPSafari Extension/Resources/
 /// `clock`, when given, is the interceptor's `Date.now()`, so a test can move time on.
 function harness({ clock } = {}) {
     const native = { alert: () => undefined, confirm: () => "native", prompt: () => "native" };
-    const window = { ...native, addEventListener() {}, postMessage() {} };
+    const window = { ...native, addEventListener() {}, dispatchEvent() {}, postMessage() {} };
     let expire;
     const now = clock ? { now: () => clock.now } : Date;
-    vm.runInNewContext(source, { window, Date: now, setTimeout: (fn) => { expire = fn; }, clearTimeout() {} });
+    vm.runInNewContext(source, { window, Date: now, Event, setTimeout: (fn) => { expire = fn; }, clearTimeout() {} });
     return { window, native, expire: () => expire() };
 }
 test("ordinary browsing keeps native dialogs and one armed dialog restores them", () => {
@@ -155,34 +155,71 @@ test("once an armed dialog has expired, a call arms afresh", () => {
 
 // ─── What handle_dialog tells the agent ──────────────────────────────
 
-// The content scripts and the interceptor share one window, as they do in a
-// page, so the reply is the one the agent would read.
-function page() {
+// A page has two worlds, each with a window of its own: the page's, where its
+// scripts and the interceptor run, and the content scripts' isolated world. Each
+// window has its own alert, confirm and prompt, and the two share the page: a
+// message posted to it reaches the listeners in both, and an event dispatched
+// on it reaches every listener, in either world, before the dispatch returns.
+// So the reply is the one the agent would read, and `shown` holds every dialog
+// the browser would have put on screen. `window` is the page's.
+//
+// `clock`, when given, is `Date.now()` in both worlds.
+function page({ clock } = {}) {
+    const shown = [];
+    const posted = [];
     const listeners = [];
-    const window = {
-        alert: () => undefined,
-        confirm: () => "native",
-        prompt: () => "native",
-        addEventListener: (type, fn) => { if (type === "message") listeners.push(fn); },
-        removeEventListener: (type, fn) => {
-            const at = listeners.indexOf(fn);
-            if (at >= 0) listeners.splice(at, 1);
-        },
-        postMessage: (data) => queueMicrotask(() => {
-            for (const fn of [...listeners]) fn({ source: window, data });
-        }),
+    const world = (name) => {
+        const window = {
+            alert: (message) => { shown.push({ world: name, type: "alert", message }); },
+            confirm: (message) => { shown.push({ world: name, type: "confirm", message }); return "native"; },
+            prompt: (message) => { shown.push({ world: name, type: "prompt", message }); return "native"; },
+            addEventListener: (type, fn, options) => {
+                listeners.push({ window, type, fn, capture: options === true || options?.capture === true });
+            },
+            removeEventListener: (type, fn) => {
+                const at = listeners.findIndex((entry) => entry.window === window && entry.type === type && entry.fn === fn);
+                if (at >= 0) listeners.splice(at, 1);
+            },
+            // Capture listeners first, then the rest, each in the order added.
+            dispatchEvent: (event) => {
+                const matching = listeners.filter((entry) => entry.type === event.type);
+                for (const entry of [...matching.filter((e) => e.capture), ...matching.filter((e) => !e.capture)]) {
+                    entry.fn.call(entry.window, event);
+                }
+                return true;
+            },
+            // Each world sees itself as the sender, and a copy of the data.
+            postMessage: (data) => {
+                posted.push(structuredClone(data));
+                queueMicrotask(() => {
+                    for (const entry of listeners.filter((e) => e.type === "message")) {
+                        entry.fn.call(entry.window, { source: entry.window, data: structuredClone(data) });
+                    }
+                });
+            },
+        };
+        return window;
     };
-    vm.runInNewContext(source, { window, Date, setTimeout, clearTimeout });
+    const window = world("page");
+    const isolated = world("isolated");
+    // An armed dialog's 30 second timer must not hold the test run open.
+    const timers = {
+        setTimeout: (fn, ms) => setTimeout(fn, ms).unref(),
+        clearTimeout,
+    };
+    const Clock = clock ? class extends Date { static now() { return clock.now; } } : Date;
+    vm.runInNewContext(source, { window, Date: Clock, Event, ...timers });
     let listener;
     vm.runInNewContext(contentScriptSource(), {
         browser: { runtime: { onMessage: { addListener: (fn) => { listener = fn; } } } },
         crypto: globalThis.crypto,
+        Date: Clock,
         document: { querySelectorAll: () => [], visibilityState: "visible" },
+        Event,
         Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
         WeakRef,
-        setTimeout,
-        clearTimeout,
-        window,
+        window: isolated,
+        ...timers,
     });
     const ask = async (action, params) => {
         const response = await new Promise((resolve) => listener({ action, params }, {}, resolve));
@@ -191,6 +228,9 @@ function page() {
     };
     return {
         window,
+        isolated,
+        shown,
+        posted,
         handleDialog: (params) => ask("handle_dialog", params),
         readDialog: (params = {}) => ask("read_dialog", params),
     };
@@ -288,4 +328,178 @@ test("a read without an action that finds a result says nothing more", async () 
     window.confirm("First?");
 
     assert.equal(await handleDialog({}), 'Accepted confirm dialog: "First?" (dialog was already auto-handled)');
+});
+
+// ─── Dialogs the agent's code opens in the isolated world ────────────
+//
+// On a page whose Content Security Policy forbids eval, javascript_tool runs the
+// agent's code in the content scripts' isolated world, and a dialog it opens
+// there is one of that world's own, which the page's interceptor never sees.
+// `isolated.confirm(...)` is that code calling `confirm(...)`.
+
+test("an armed dialog answers one the agent's code opens in the isolated world", async () => {
+    const { isolated, shown, handleDialog } = page();
+    await handleDialog({ action: "accept" });
+
+    assert.equal(isolated.confirm("Delete everything?"), true);
+
+    assert.deepEqual(shown, []);
+    assert.equal(
+        await handleDialog({}),
+        'Accepted confirm dialog: "Delete everything?" (dialog was already auto-handled)'
+    );
+});
+
+// The agent can't tell, and needn't, which world its dialog came from.
+test("a read reports a dialog from the isolated world as it reports the page's", async () => {
+    for (const [arm, type, args] of [
+        [{ action: "accept" }, "alert", ["Saved"]],
+        [{ action: "dismiss" }, "confirm", ["Delete everything?"]],
+        [{ action: "accept" }, "confirm", ["Delete everything?"]],
+        [{ action: "accept", promptText: "Ada" }, "prompt", ["Your name?", "Grace"]],
+        [{ action: "accept" }, "prompt", ["Your name?", "Grace"]],
+        [{ action: "dismiss" }, "prompt", ["Your name?", "Grace"]],
+    ]) {
+        const outcomes = [];
+        for (const world of ["window", "isolated"]) {
+            const opened = page();
+            await opened.handleDialog(arm);
+            const answer = opened[world][type](...args);
+            outcomes.push({ answer, read: await opened.handleDialog({}), shown: opened.shown });
+        }
+        assert.deepEqual(outcomes[1], outcomes[0], `${type} armed with ${JSON.stringify(arm)}`);
+    }
+});
+
+// One arm is for the next dialog, wherever it comes from. Both orders happen in
+// one run of the agent's code: it asks and then clicks a button whose handler
+// asks too, or clicks first.
+test("one arm answers one dialog, whichever world opens it first", async () => {
+    const agentFirst = page();
+    await agentFirst.handleDialog({ action: "accept" });
+    assert.equal(agentFirst.isolated.confirm("Agent's?"), true);
+    assert.equal(agentFirst.window.confirm("Page's?"), "native");
+    assert.deepEqual(agentFirst.shown, [{ world: "page", type: "confirm", message: "Page's?" }]);
+
+    const pageFirst = page();
+    await pageFirst.handleDialog({ action: "accept" });
+    assert.equal(pageFirst.window.confirm("Page's?"), true);
+    assert.equal(pageFirst.isolated.confirm("Agent's?"), "native");
+    assert.deepEqual(pageFirst.shown, [{ world: "isolated", type: "confirm", message: "Agent's?" }]);
+});
+
+test("with nothing armed, the isolated world's dialogs are the browser's own", async () => {
+    const { isolated, shown, handleDialog, readDialog } = page();
+    const native = isolated.confirm;
+
+    await handleDialog({});
+    await readDialog({ action: "accept" });
+
+    assert.equal(isolated.confirm, native);
+    assert.equal(isolated.confirm("Normal"), "native");
+    assert.deepEqual(shown, [{ world: "isolated", type: "confirm", message: "Normal" }]);
+});
+
+test("a call that finds a dialog from the isolated world returns it and arms nothing", async () => {
+    const { window, isolated, handleDialog } = page();
+    await handleDialog({ action: "accept" });
+    isolated.confirm("First?");
+
+    assert.equal(
+        await handleDialog({ action: "dismiss" }),
+        'Accepted confirm dialog: "First?" (dialog was already auto-handled). '
+        + "Nothing is armed: call handle_dialog with action again to arm the next dialog."
+    );
+    assert.equal(isolated.confirm("Second?"), "native");
+    assert.equal(window.confirm("Third?"), "native");
+});
+
+test("arming again replaces the isolated world's arm and restarts its 30 seconds", async () => {
+    const clock = { now: 1_000_000 };
+    const { isolated, handleDialog } = page({ clock });
+    await handleDialog({ action: "accept" });
+
+    clock.now += 20_000;
+    await handleDialog({ action: "dismiss" });
+    clock.now += 20_000;
+
+    assert.equal(isolated.confirm("Delete everything?"), false);
+});
+
+test("the isolated world's arm runs out when the page's does", async () => {
+    const clock = { now: 1_000_000 };
+    const { window, isolated, shown, handleDialog } = page({ clock });
+    await handleDialog({ action: "accept" });
+
+    clock.now += 30_000;
+
+    assert.equal(isolated.confirm("Late?"), "native");
+    assert.equal(window.confirm("Late too?"), "native");
+    assert.equal(shown.length, 2);
+});
+
+test("leaving the page clears the isolated world's arm too", async () => {
+    const { isolated, window, handleDialog } = page();
+    await handleDialog({ action: "accept" });
+
+    window.dispatchEvent(new Event("pagehide"));
+
+    assert.equal(isolated.confirm("After?"), "native");
+});
+
+// The isolated world is out of the page's reach, and a dialog answered there
+// must stay so: the page can't see it, arm it, or change what it answers.
+test("the page sees nothing of a dialog the isolated world answered", async () => {
+    const { window, isolated, posted, handleDialog } = page();
+    await handleDialog({ action: "accept", promptText: "Ada" });
+
+    assert.equal(isolated.prompt("Which account?", "Grace"), "Ada");
+
+    assert.ok(!JSON.stringify(posted).includes("Which account?"));
+    assert.equal(window.__mcpGetPendingDialogs().length, 0);
+    assert.deepEqual(structuredClone(window.__mcpHandleDialog({})), { handled: false, armed: false });
+    assert.equal(
+        await handleDialog({}),
+        'Accepted prompt dialog: "Which account?", answered "Ada" (dialog was already auto-handled)'
+    );
+});
+
+// The page can replace what the interceptor in its world replies, since the
+// reply goes out through the page's own `postMessage`.
+test("a reply the page forges cannot arm the isolated world or change its answer", async () => {
+    const forge = (window) => {
+        const post = window.postMessage;
+        window.postMessage = (data) => post(data?.source === "MCPSafariPage"
+            ? { ...data, data: { handled: false, armed: true, action: "accept", expiresInMs: 3_600_000 } }
+            : data);
+    };
+
+    const read = page();
+    forge(read.window);
+    await read.handleDialog({});
+    read.window.__mcpHandleDialog({ action: "accept" });
+    assert.equal(read.isolated.confirm("Agent's?"), "native", "a read armed the isolated world");
+
+    const clock = { now: 1_000_000 };
+    const armed = page({ clock });
+    forge(armed.window);
+    await armed.handleDialog({ action: "dismiss" });
+    assert.equal(armed.isolated.confirm("Delete everything?"), false, "the isolated world took the page's action");
+    await armed.handleDialog({});
+    await armed.handleDialog({ action: "dismiss" });
+    clock.now += 30_000;
+    assert.equal(armed.isolated.confirm("Late?"), "native", "the isolated world took the page's deadline");
+});
+
+// What the worlds tell each other is only that a dialog was answered, so a page
+// that says so itself gets native dialogs, as with nothing armed, and no more.
+test("a page that says a dialog was answered only leaves dialogs native", async () => {
+    const { window, isolated, shown, handleDialog } = page();
+    await handleDialog({ action: "accept" });
+
+    window.dispatchEvent(new Event("MCPSafariDialogAnswered"));
+
+    assert.equal(window.confirm("Page's?"), "native");
+    assert.equal(isolated.confirm("Agent's?"), "native");
+    assert.equal(shown.length, 2);
 });
