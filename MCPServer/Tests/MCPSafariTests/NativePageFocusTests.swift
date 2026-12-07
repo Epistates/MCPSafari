@@ -190,6 +190,52 @@ struct NativePageFocusTests {
         #expect(walk.asked == Server.webAreaSearchDepth)
     }
 
+    /// Ten thousand nodes, ten children each and five levels deep, with no page
+    /// anywhere: a depth bound alone walked every one of them.
+    private static func hugeTree() -> FakeTree {
+        var tree = FakeTree()
+        for node in 0..<1000 { tree.children[node] = Array((node * 10 + 1)...(node * 10 + 10)) }
+        return tree
+    }
+
+    @Test func theWalkStopsAtItsNodeLimitInAHugeTree() {
+        let walk = Self.hugeTree().largestWebArea()
+        #expect(walk.page == nil)
+        #expect(walk.asked == Server.webAreaSearchNodeLimit)
+    }
+
+    @Test func aPageNearTheTopOfAHugeTreeIsStillFound() {
+        var tree = Self.hugeTree()
+        tree.roles[3] = "AXWebArea"
+        tree.areas[3] = 1_080_000
+        #expect(tree.largestWebArea().page == 3)
+    }
+
+    /// Walking a window for its page is the slow part of reading it, so only a
+    /// window that could be the agent's by its size and title is walked.
+    @Test func aWindowIsWalkedForItsPageOnlyWhenItsSizeAndTitleCouldBeTheAgents() {
+        var walked: [String] = []
+        func summary(_ frame: CGRect, _ title: String, lookingFor target: Server.NativeTarget? = Self.target) -> Server.NativeWindowSummary {
+            Server.windowSummary(frame: frame, title: title, lookingFor: target) {
+                walked.append(title)
+                return (url: Self.address, frame: CGRect(x: 40, y: 112, width: 1200, height: 848))
+            }
+        }
+        let narrower = summary(CGRect(x: 40, y: 60, width: 1000, height: 900), "Nominations")
+        let otherTab = summary(Self.targetWindow.frame, "Inbox")
+        let agents = summary(CGRect(x: 41, y: 59, width: 1201, height: 899), "Nominations")
+        #expect(walked == ["Nominations"])
+        #expect(narrower.page == nil && narrower.url == nil)
+        #expect(otherTab.page == nil && otherTab.url == nil)
+        #expect(agents.url == Self.address)
+        #expect(agents.page == CGRect(x: 40, y: 112, width: 1200, height: 848))
+        #expect(Server.windowIsTarget(agents, Self.target))
+
+        // With no target to compare against, every window is walked.
+        _ = summary(CGRect(x: 0, y: 0, width: 600, height: 400), "Mail", lookingFor: nil)
+        #expect(walked == ["Nominations", "Mail"])
+    }
+
     @Test func theAddressDigestMatchesTheExtensionsAndIgnoresTheFragment() {
         #expect(Server.urlDigest(Self.address) == Self.addressDigest)
         #expect(Server.urlDigest(Self.address + "#section") == Self.addressDigest)
@@ -304,12 +350,36 @@ struct NativePageFocusTests {
         holder: Server.FocusedElementSummary? = safari(description: "Smart Search Field")
     ) -> Server.NativePageFocus {
         Server.NativePageFocus(
-            frontWindow: { front },
-            windows: { (front.map { [$0] } ?? []) + others },
+            frontWindow: { _ in front },
+            windows: { _ in (front.map { [$0] } ?? []) + others },
             focusPage: { calls.focus(); return moves },
             focusedElement: { holder },
             settle: {}
         )
+    }
+
+    /// Accessibility can be slow to answer, and on the server's actor a slow
+    /// answer would hold up every other call to the server.
+    @MainActor @Test func accessibilityIsAskedOffTheCallersActor() async throws {
+        final class Threads: @unchecked Sendable {
+            private let lock = NSLock()
+            private var main: [Bool] = []
+            func record() { lock.withLock { main.append(Thread.isMainThread) } }
+            var onMainThread: [Bool] { lock.withLock { main } }
+        }
+        let threads = Threads()
+        let focus = Server.NativePageFocus(
+            frontWindow: { _ in threads.record(); return Self.targetWindow },
+            windows: { _ in threads.record(); return [Self.targetWindow] },
+            focusPage: { threads.record(); return false },
+            focusedElement: { threads.record(); return Self.safari(description: "Smart Search Field") },
+            settle: {}
+        )
+        await #expect(throws: Server.NativeInputError.self) {
+            _ = try await Server.prepareNativeInput(pointer: false, pageFocus: focus) { _ in Self.response(false) }
+        }
+        // The window in front, every window, the page asked to take focus, and what has it instead.
+        #expect(threads.onMainThread == [false, false, false, false])
     }
 
     @Test func aPageThatHasTheKeyboardIsPreparedOnceAndAccessibilityIsntAsked() async throws {

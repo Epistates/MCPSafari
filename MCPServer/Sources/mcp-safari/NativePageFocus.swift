@@ -78,10 +78,13 @@ extension SafariMCPServer {
 
     /// The machine side, so the decisions below can be tested with fakes.
     struct NativePageFocus: Sendable {
-        /// Safari's focused window, or nil when Accessibility can't say.
-        let frontWindow: @Sendable () -> NativeWindowSummary?
-        /// Every Safari window, to make sure only one of them is the agent's.
-        let windows: @Sendable () -> [NativeWindowSummary]
+        /// Safari's focused window, or nil when Accessibility can't say. Its
+        /// page and address are read only if it could be the target's window
+        /// (see `windowSummary(frame:title:lookingFor:page:)`).
+        let frontWindow: @Sendable (NativeTarget) -> NativeWindowSummary?
+        /// Every Safari window, to make sure only one of them is the target's,
+        /// with the page and address read only for those that could be.
+        let windows: @Sendable (NativeTarget) -> [NativeWindowSummary]
         /// Asks Safari to focus the web area of its focused window. False when
         /// there was no web area to ask, or Safari refused.
         let focusPage: @Sendable () -> Bool
@@ -91,8 +94,12 @@ extension SafariMCPServer {
         let settle: @Sendable () async -> Void
 
         static let live = NativePageFocus(
-            frontWindow: { SafariMCPServer.safariFocusedWindow().map(SafariMCPServer.windowSummary) },
-            windows: { SafariMCPServer.safariWindows().map(SafariMCPServer.windowSummary) },
+            frontWindow: { target in
+                SafariMCPServer.safariFocusedWindow().map { SafariMCPServer.windowSummary($0, lookingFor: target) }
+            },
+            windows: { target in
+                SafariMCPServer.safariWindows().map { SafariMCPServer.windowSummary($0, lookingFor: target) }
+            },
             focusPage: { SafariMCPServer.focusSafariWebArea() },
             focusedElement: { SafariMCPServer.focusedElementSummary() },
             settle: { try? await Task.sleep(nanoseconds: 150_000_000) }
@@ -113,14 +120,21 @@ extension SafariMCPServer {
     /// of the display it's on, so on a second display that isn't level with the
     /// main one the extension's position and Accessibility's never agree.
     nonisolated static func windowIsTarget(_ window: NativeWindowSummary, _ target: NativeTarget) -> Bool {
+        guard windowMayBeTarget(window, target) else { return false }
+        if let digest = target.urlDigest, !digest.isEmpty {
+            guard let url = window.url, urlDigest(url) == digest else { return false }
+        }
+        return true
+    }
+
+    /// Whether a window could be the agent's by what Accessibility gives without
+    /// walking its tree: the same size, and the same title when the tab has one.
+    nonisolated static func windowMayBeTarget(_ window: NativeWindowSummary, _ target: NativeTarget) -> Bool {
         let frame = window.frame
         let sameSize = abs(frame.width - target.width) <= windowFrameTolerance
             && abs(frame.height - target.height) <= windowFrameTolerance
         guard sameSize else { return false }
         if let title = target.title, !title.isEmpty, !windowTitle(window.title, shows: title) { return false }
-        if let digest = target.urlDigest, !digest.isEmpty {
-            guard let url = window.url, urlDigest(url) == digest else { return false }
-        }
         return true
     }
 
@@ -314,15 +328,16 @@ extension SafariMCPServer {
         var last = try await prepare(false)
         guard !last.success, let target = nativeTarget(from: last) else { return last }
 
-        let front = pageFocus.frontWindow()
+        let front = await offActor { pageFocus.frontWindow(target) }
         guard let front, windowIsTarget(front, target) else {
             throw NativeInputError(failure: wrongWindowFailure(front))
         }
-        guard pageFocus.windows().filter({ windowIsTarget($0, target) }).count == 1 else {
+        let windows = await offActor { pageFocus.windows(target) }
+        guard windows.filter({ windowIsTarget($0, target) }).count == 1 else {
             throw NativeInputError(failure: ambiguousWindowFailure())
         }
 
-        if pageFocus.focusPage() {
+        if await offActor({ pageFocus.focusPage() }) {
             await pageFocus.settle()
             last = try await prepare(false)
             if last.success || nativeTarget(from: last) == nil { return last }
@@ -334,7 +349,7 @@ extension SafariMCPServer {
             if last.success || nativeTarget(from: last) == nil { return last }
         }
 
-        let holder = keyboardHolder(pageFocus.focusedElement(), target: target)
+        let holder = keyboardHolder(await offActor { pageFocus.focusedElement() }, target: target)
         // The page holds the keyboard, so the extension refused for its own
         // reason, and that refusal says it better.
         if holder == .page { return last }
@@ -343,14 +358,25 @@ extension SafariMCPServer {
 
     // MARK: Accessibility
 
+    /// Runs Accessibility work off the actor, as the pointer paths run theirs.
+    /// Every message to Safari can wait out the timeout, and finding a page
+    /// takes many, so on the actor a busy Safari would hold up every other call
+    /// to the server, the read-only ones included.
+    nonisolated static func offActor<Answer: Sendable>(_ work: @Sendable () -> Answer) async -> Answer {
+        work()
+    }
+
     private nonisolated static func safariApplication() -> AXUIElement? {
         guard AXIsProcessTrusted(),
               let safari = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Safari").first
         else { return nil }
-        let app = AXUIElementCreateApplication(safari.processIdentifier)
         // A busy Safari must not hold up the call for the default six seconds.
-        AXUIElementSetMessagingTimeout(app, 1)
-        return app
+        // Set on the system-wide element, the timeout holds for every element
+        // this process asks (AXUIElement.h). Set on the application, it held
+        // for that element alone, and every window and page found below it
+        // still waited six seconds.
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1)
+        return AXUIElementCreateApplication(safari.processIdentifier)
     }
 
     private nonisolated static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -393,8 +419,8 @@ extension SafariMCPServer {
         return windows
     }
 
-    nonisolated static func windowSummary(_ window: AXUIElement) -> NativeWindowSummary {
-        windowSummary(frame: frame(of: window) ?? .null, title: string(window, kAXTitleAttribute)) {
+    nonisolated static func windowSummary(_ window: AXUIElement, lookingFor target: NativeTarget? = nil) -> NativeWindowSummary {
+        windowSummary(frame: frame(of: window) ?? .null, title: string(window, kAXTitleAttribute), lookingFor: target) {
             let page = largestWebArea(in: window)
             let url = page.flatMap { attribute($0, kAXURLAttribute) as? URL }
             return (url: url?.absoluteString, frame: page.flatMap(frame(of:)))
@@ -402,13 +428,19 @@ extension SafariMCPServer {
     }
 
     /// A window from its frame and title, and from `page`, which finds its
-    /// page and the address the page shows.
+    /// page and the address the page shows. Finding the page means walking the
+    /// window's tree, which is most of the cost of reading a window, so when
+    /// the window is wanted only to find `target`'s, a window whose size or
+    /// title already rules it out isn't walked: the address could no longer
+    /// make it the target's.
     nonisolated static func windowSummary(
         frame: CGRect,
         title: String?,
+        lookingFor target: NativeTarget? = nil,
         page: () -> (url: String?, frame: CGRect?)
     ) -> NativeWindowSummary {
         var summary = NativeWindowSummary(frame: frame, title: title)
+        if let target, !windowMayBeTarget(summary, target) { return summary }
         (summary.url, summary.page) = page()
         return summary
     }
@@ -433,6 +465,15 @@ extension SafariMCPServer {
     /// looping.
     nonisolated static let webAreaSearchDepth = 12
 
+    /// How many elements the walk for a window's page asks about at most, each
+    /// a message to Safari. The depth alone let it go through every element of
+    /// Safari's toolbar, tab bar, sidebar and favourites down to that depth.
+    /// The walk goes a level at a time and the page sits a few levels down, so
+    /// only controls running to thousands of elements above the page's level
+    /// would keep it from the page, and then the call fails rather than wait
+    /// on them.
+    nonisolated static let webAreaSearchNodeLimit = 2_000
+
     /// A window's page: its largest web area, since the window can also hold
     /// small ones, such as an extension's popover. A web area's own contents
     /// aren't walked, so a frame inside the page is never taken for it. The
@@ -446,9 +487,12 @@ extension SafariMCPServer {
     ) -> Element? {
         var largest: (element: Element, area: CGFloat)?
         var level = [window]
-        for _ in 0..<webAreaSearchDepth where !level.isEmpty {
+        var asked = 0
+        walk: for _ in 0..<webAreaSearchDepth where !level.isEmpty {
             var next: [Element] = []
             for node in level {
+                guard asked < webAreaSearchNodeLimit else { break walk }
+                asked += 1
                 if role(node) == "AXWebArea" {
                     let size = area(node)
                     if size > (largest?.area ?? -1) { largest = (node, size) }
@@ -480,7 +524,7 @@ extension SafariMCPServer {
         summary.identifier = string(focused, kAXIdentifierAttribute)
         summary.placeholder = string(focused, kAXPlaceholderValueAttribute)
         summary.title = string(focused, kAXTitleAttribute)
-        summary.window = element(attribute(focused, kAXWindowAttribute)).map(windowSummary)
+        summary.window = element(attribute(focused, kAXWindowAttribute)).map { windowSummary($0) }
         summary.inPage = focusedElementIsInWebArea() == true
         return summary
     }
