@@ -214,7 +214,7 @@ If Safari cannot list the page's frames at all, the snapshot still reads the top
 
 `find` says the same thing when it could not search every frame. Its structured result always carries the list as `matches`. A search that left frames out adds `unreachableFrames` beside it, in the entries above, so a short list is not mistaken for a complete one.
 
-Three limits are worth knowing. Native input (`native: true`) reaches the top frame only, because a subframe measures elements in its own viewport and cannot read a cross-origin parent's offset; it fails with `invalid_input` rather than clicking the wrong point, and a native `drag` does so whichever of its ends is in an iframe. `screenshot` refuses a `uid` or `selector` inside an iframe for the same reason. `read_console` and `read_network` report the top frame only.
+Three limits are worth knowing. A native `click`, `hover` or `drag` (`native: true`) reaches the top frame only, because a subframe measures elements in its own viewport and cannot read a cross-origin parent's offset; it fails with `invalid_input` rather than clicking the wrong point, and a native `drag` does so whichever of its ends is in an iframe. Native `type_text` needs no position, so it focuses a field named by UID or selector in any frame, and with no target it types into the field holding the keyboard, in whichever frame that is. When the keyboard may be inside an iframe MCPSafari can't reach, it fails with `unsupported_native_target` naming that iframe's site, and types nothing. `screenshot` refuses a `uid` or `selector` inside an iframe for the same reason. `read_console` and `read_network` report the top frame only.
 
 ### Website access
 

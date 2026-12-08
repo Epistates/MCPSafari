@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+### Fixed
+- Native `type_text` reaches fields inside iframes, such as embedded payment and sign-in forms. A field named by UID or selector is focused in its own frame, and with no target the call types into the field holding the keyboard in whichever frame has it. It used to refuse every iframe field: by UID or selector as top-frame only, and with no target as `<iframe>`, not a text control. When the keyboard may be in an iframe MCPSafari can't reach, the call fails with `unsupported_native_target` naming the iframe's site.
+
 ## [0.4.3] - 2026-11-29
 ### Security
 - `navigate` and `tabs_create` accept a `file:` URL only as `file:///` (or `file://localhost/`) followed by an absolute path, and send Safari the path they checked rather than the string they were given. A `file:` URL with no slashes was read as a path relative to the server's folder by the check and as an absolute path by Safari, so it could point Safari at MCPSafari's token. A hard link to the token is refused as the token itself.
