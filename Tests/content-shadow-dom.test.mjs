@@ -436,6 +436,20 @@ test("native typing with no target treats a focused body as nothing focused, unl
     }
 });
 
+test("the top frame says the page lacks the keyboard, even with the focus on an iframe", async () => {
+    // Safari's address bar or find bar holds the keyboard, and the page's own
+    // focus was last in an iframe. No frame can answer for it, and an iframe
+    // MCPSafari can't reach must not turn this into a question about that
+    // site: the server's retry needs this refusal to move the keyboard back.
+    const frame = el("iframe");
+    const call = loadContent(el("body", {}, [frame]), { hasFocus: false });
+    frame.focus();
+
+    const response = await call("prepare_native_input", {});
+
+    assert.equal(response.errorCode, "native_input_focus_failed");
+});
+
 test("a subframe takes native typing with no target only while it holds the keyboard", async () => {
     // A frame keeps its active element after the keyboard leaves it.
     for (const [hasFocus, expected] of [[true, undefined], [false, "focus_elsewhere"]]) {

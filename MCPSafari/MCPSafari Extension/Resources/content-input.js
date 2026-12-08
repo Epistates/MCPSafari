@@ -210,7 +210,10 @@
         let el = named ? resolveElement(params) : deepActiveElement();
         // With no field named, typing goes to whatever holds the keyboard, and
         // the background asks each frame in turn which one that is. A frame
-        // answers only when the keyboard is on one of its own elements.
+        // answers only when the keyboard is on one of its own elements. The top
+        // document has focus while any frame in the page does, so without it
+        // the keyboard is outside the page, and no frame should be asked.
+        if (!named && window === window.top) assertPageFocused("native typing");
         if (!named && el && (FRAME_HOSTS.has(el.tagName.toLowerCase())
             || (window !== window.top && !document.hasFocus()))) {
             throw toolError("focus_elsewhere", "The keyboard is not in this frame", false, "retry");
