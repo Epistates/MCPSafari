@@ -123,13 +123,16 @@
     // does, so it goes first. It acts on whatever holds focus, so it runs only
     // once the field does. Returns whether the page heard the edit: a page
     // that refused or undid it has answered, so the setter runs only when the
-    // command never reached it.
+    // command never reached it. A page can stop beforeinput before the field's
+    // own listener hears it and still let the edit through, so a changed value
+    // counts as heard too; the setter would otherwise append the text again.
     function insertAsTyped(el, value, append) {
         const tag = el.tagName.toLowerCase();
         const typed = tag === "textarea" || (tag === "input" && TYPED_INPUT_TYPES.has(el.type));
         if (!typed || el.disabled || el.readOnly || deepActiveElement() !== el) return false;
         if (!selectForInsert(el, append)) return false;
 
+        const before = el.value;
         let heard = false;
         const hear = () => { heard = true; };
         el.addEventListener("beforeinput", hear, true);
@@ -139,7 +142,7 @@
         } finally {
             el.removeEventListener("beforeinput", hear, true);
         }
-        return heard;
+        return heard || el.value !== before;
     }
 
     // Selects what the insertion replaces: everything, or nothing at the end

@@ -480,7 +480,9 @@ test("type_text accepts clearFirst retyping the identical value", async () => {
 // A text field that keeps a selection, and a document whose execCommand edits
 // the focused field at it, as the browser's does. `onEvent` is the page: it
 // hears every event the content script dispatches, all of them untrusted.
-function textFieldHarness({ type = "text", value = "", takesFocus = true, refuseCommand = false, undoTyped = false, onEvent } = {}) {
+// `stopsBeforeinput` is a page that stops beforeinput on its way down, so the
+// edit happens but no listener on the field hears it.
+function textFieldHarness({ type = "text", value = "", takesFocus = true, refuseCommand = false, undoTyped = false, stopsBeforeinput = false, onEvent } = {}) {
     const listeners = new Set();
     const selectable = type !== "email" && type !== "number";
     const field = el("input", {
@@ -516,7 +518,7 @@ function textFieldHarness({ type = "text", value = "", takesFocus = true, refuse
         execCommand: (command, _ui, text) => {
             commands.push(text === undefined ? command : `${command} ${text}`);
             if (refuseCommand || !takesFocus) return false;
-            for (const listener of listeners) listener({ type: "beforeinput", isTrusted: true });
+            if (!stopsBeforeinput) for (const listener of listeners) listener({ type: "beforeinput", isTrusted: true });
             if (undoTyped) return true;
             const insert = command === "insertText" ? text : "";
             const start = field.selectionStart ?? field.value.length;
@@ -596,6 +598,23 @@ test("type_text replaces the text with clearFirst, and appends without it", asyn
     await append.call("type_text", { selector: "#f", text: "er" });
     assert.equal(append.field.value, "older");
     assert.deepEqual(append.commands, ["insertText er"]);
+});
+
+test("type_text types the text once when the page stops beforeinput before the field hears it", async () => {
+    // The edit went in, so setting the value as well would append it again.
+    const events = [];
+    const { field, commands, call } = textFieldHarness({
+        value: "old",
+        stopsBeforeinput: true,
+        onEvent: (_target, event) => events.push(event.type),
+    });
+
+    const response = await call("type_text", { selector: "#f", text: "er" });
+
+    assert.equal(response.error, null);
+    assert.equal(field.value, "older");
+    assert.deepEqual(commands, ["insertText er"]);
+    assert.deepEqual(events, ["change"]);
 });
 
 test("type_text appends to an email field it cannot place a caret in by setting its value", async () => {
