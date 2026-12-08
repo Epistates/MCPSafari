@@ -198,10 +198,25 @@
 
     // --- Type Text ---------------------------------------------------
 
+    // Elements that hold a nested document. When the keyboard is inside one,
+    // this document's focus stops at the element.
+    const FRAME_HOSTS = new Set(["iframe", "frame", "object", "embed"]);
+
     function prepareNativeInput(params) {
-        const el = (params.uid || params.selector)
-            ? resolveElement(params)
-            : deepActiveElement();
+        const named = Boolean(params.uid || params.selector);
+        let el = named ? resolveElement(params) : deepActiveElement();
+        // With no field named, typing goes to whatever holds the keyboard, and
+        // the background asks each frame in turn which one that is. A frame
+        // answers only when the keyboard is on one of its own elements.
+        if (!named && el && (FRAME_HOSTS.has(el.tagName.toLowerCase())
+            || (window !== window.top && !document.hasFocus()))) {
+            throw toolError("focus_elsewhere", "The keyboard is not in this frame", false, "retry");
+        }
+        // With nothing focused, a document's active element is its body.
+        if (!named && el && !el.isContentEditable
+            && (el === document.body || el === document.documentElement)) {
+            el = null;
+        }
         if (!el) {
             throw toolError(
                 "target_not_found",

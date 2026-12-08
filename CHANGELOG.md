@@ -3,6 +3,7 @@
 ## [Unreleased]
 ### Fixed
 - `type_text` and `form_input` enter text into a text field the way typing does, through the browser's `insertText` edit, so the page receives trusted `beforeinput` and `input` events. They set the value and sent an untrusted `input` event, which a page that ignores untrusted input dropped, or put back on its next render, while the call reported success. `type_text` now also reads the field once the page has had its turn, and fails with `input_not_applied` if it is back to what it held.
+- Native `type_text` reaches fields inside iframes, such as embedded payment and sign-in forms. A field named by UID or selector is focused in its own frame, and with no target the call types into the field holding the keyboard in whichever frame has it. It used to refuse every iframe field: by UID or selector as top-frame only, and with no target as `<iframe>`, not a text control. When the keyboard may be in an iframe MCPSafari can't reach, the call fails with `unsupported_native_target` naming the iframe's site.
 
 ## [0.4.3] - 2026-11-29
 ### Security
