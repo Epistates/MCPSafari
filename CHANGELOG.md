@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+### Fixed
+- Iframes with no address of their own are readable and reachable: `srcdoc`, `data:` and `blob:` frames, and an `about:blank` frame a page writes into, as rich-text editors such as TinyMCE and CKEditor 4 do. The content script didn't run in them, so `snapshot` listed them in `unreachableFrames` and `find`, `type_text` and the other tools couldn't see inside. The content script now runs there too, matched by the address of the page that made the frame (`match_about_blank` and `match_origin_as_fallback`). A snapshot also hangs each frame on its own `<iframe>` by the frame id Safari gives the element. Safari lists these frames with no URL, or with their parent's, so matching by `src` attached them at the root.
+
 ## [0.4.3] - 2026-11-29
 ### Security
 - `navigate` and `tabs_create` accept a `file:` URL only as `file:///` (or `file://localhost/`) followed by an absolute path, and send Safari the path they checked rather than the string they were given. A `file:` URL with no slashes was read as a path relative to the server's folder by the check and as an absolute path by Safari, so it could point Safari at MCPSafari's token. A hard link to the token is refused as the token itself.

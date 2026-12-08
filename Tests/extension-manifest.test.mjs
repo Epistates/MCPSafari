@@ -58,7 +58,10 @@ test("the content scripts run where and when they always have", () => {
     const placement = manifest().content_scripts.map(({ js: _, ...where }) => where);
     assert.deepEqual(placement, [
         { matches: ["<all_urls>"], all_frames: false, run_at: "document_start", world: "MAIN" },
-        { matches: ["<all_urls>"], all_frames: true, run_at: "document_start" },
+        // An iframe with no URL of its own (about:blank, srcdoc, data:, blob:)
+        // is matched by the page that made it, or a rich-text editor built in
+        // one is out of reach.
+        { matches: ["<all_urls>"], all_frames: true, run_at: "document_start", match_about_blank: true, match_origin_as_fallback: true },
     ]);
 });
 

@@ -223,10 +223,11 @@ function collectFrameHosts(node, hosts = []) {
     return hosts;
 }
 
-// getAllFrames reports each frame's URL but not which element hosts it, so the
-// two are matched on the resolved src. Identical srcs are matched in document
-// order, and a frame whose host cannot be identified is attached to the parent
-// tree rather than dropped.
+// getAllFrames reports each frame's URL but not which element hosts it. A host
+// that carries its frame's id is matched on that; one without, from a Safari
+// that can't say, on the resolved src, identical srcs in document order. A
+// frame whose host cannot be identified is attached to the parent tree rather
+// than dropped.
 function spliceFrames(tree, frameId, childFrames, trees) {
     const children = childFrames.get(frameId) || [];
     const hosts = collectFrameHosts(tree);
@@ -238,7 +239,8 @@ function spliceFrames(tree, frameId, childFrames, trees) {
         if (!subtree) continue;
         spliceFrames(subtree, frame.frameId, childFrames, trees);
 
-        const host = hosts.find((h) => !claimed.has(h) && h.frameSrc === frame.url);
+        const host = hosts.find((h) => !claimed.has(h) && h.frameId === frame.frameId)
+            || hosts.find((h) => !claimed.has(h) && h.frameId === undefined && h.frameSrc === frame.url);
         if (host) {
             claimed.add(host);
             host.children = [subtree];
@@ -251,7 +253,10 @@ function spliceFrames(tree, frameId, childFrames, trees) {
         tree.children = (tree.children || []).concat(orphans);
         tree.unmatchedFrames = orphans.length;
     }
-    for (const host of hosts) delete host.frameSrc;
+    for (const host of hosts) {
+        delete host.frameSrc;
+        delete host.frameId;
+    }
 }
 
 // Routes one content action. Frames are an implementation detail here: a uid
