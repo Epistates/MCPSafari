@@ -324,7 +324,7 @@ Use `form_input` to fill multiple fields at once:
 }
 ```
 
-This uses React-compatible value setting (`nativeInputValueSetter`) so it works with controlled inputs in React, Next.js, and similar frameworks.
+`form_input` and `type_text` enter text the way typing does. The field is focused and the text inserted with the browser's own `insertText` edit, which the page receives as trusted `beforeinput` and `input` events, so controlled inputs in React, Next.js and similar frameworks keep it, and so do pages that ignore untrusted input or render the field again from their own state. Where that edit can't be made, the value is set through the native setter (`nativeInputValueSetter`) with an untrusted `input` event: for a field that would not take focus, a type that isn't typed into such as a date, or an email or number field that already holds text, since those have no caret to place. `type_text` reads the field again once the page's own handlers have run, and fails with `input_not_applied` if the field is back to what it held before.
 
 A `<select>` takes the option it names, by value or else by label, the same way `select_option` does. A field that cannot take its value, such as an option that does not exist or an element that is not a form control, is reported in that field's line of the result and does not stop the fields after it or undo the ones before it. The call fails only when no field could be filled.
 

@@ -88,7 +88,11 @@
             setEditableText(el, value, append);
             return;
         }
+        if (!insertAsTyped(el, value, append)) setValueAndAnnounce(el, value, append);
+        el.dispatchEvent(new Event("change", eventInit("change")));
+    }
 
+    function setValueAndAnnounce(el, value, append) {
         // Use the native setter to bypass React's synthetic event system.
         // React overrides the `value` property on inputs; setting it directly
         // doesn't trigger React's onChange. The native setter does.
@@ -107,7 +111,52 @@
 
         // Dispatch events that React and other frameworks listen for
         el.dispatchEvent(new Event("input", eventInit("input")));
-        el.dispatchEvent(new Event("change", eventInit("change")));
+    }
+
+    // The text controls whose value a keyboard edits.
+    const TYPED_INPUT_TYPES = new Set(["text", "search", "url", "tel", "email", "password", "number"]);
+
+    // Typing reaches a text control as trusted beforeinput and input events.
+    // The setter above dispatches an untrusted `input` instead, and a page that
+    // ignores untrusted input, or renders the field again from its own model,
+    // drops the value. execCommand edits the focused control the way typing
+    // does, so it goes first. It acts on whatever holds focus, so it runs only
+    // once the field does. Returns whether the page heard the edit: a page
+    // that refused or undid it has answered, so the setter runs only when the
+    // command never reached it.
+    function insertAsTyped(el, value, append) {
+        const tag = el.tagName.toLowerCase();
+        const typed = tag === "textarea" || (tag === "input" && TYPED_INPUT_TYPES.has(el.type));
+        if (!typed || el.disabled || el.readOnly || deepActiveElement() !== el) return false;
+        if (!selectForInsert(el, append)) return false;
+
+        let heard = false;
+        const hear = () => { heard = true; };
+        el.addEventListener("beforeinput", hear, true);
+        try {
+            if (value === "") document.execCommand("delete", false);
+            else document.execCommand("insertText", false, value);
+        } finally {
+            el.removeEventListener("beforeinput", hear, true);
+        }
+        return heard;
+    }
+
+    // Selects what the insertion replaces: everything, or nothing at the end
+    // for an append. email and number report no selection, so in a field that
+    // already holds text there is no telling where an insertion would go.
+    function selectForInsert(el, append) {
+        if (!append || el.value === "") {
+            el.select();
+            if (el.value === "") return true;
+            return el.selectionStart === 0 && el.selectionEnd === el.value.length;
+        }
+        try {
+            el.setSelectionRange(el.value.length, el.value.length);
+            return true;
+        } catch (_) {
+            return false;
+        }
     }
 
     // Model-backed editors (ProseMirror, Lexical, Slate) apply edits from the
@@ -163,11 +212,8 @@
         }
 
         const tag = el.tagName.toLowerCase();
-        const textInputTypes = new Set([
-            "text", "search", "url", "tel", "email", "password", "number",
-        ]);
         const isTextInput = tag === "textarea"
-            || (tag === "input" && textInputTypes.has(el.type));
+            || (tag === "input" && TYPED_INPUT_TYPES.has(el.type));
         if ((!isTextInput && !el.isContentEditable) || el.disabled || el.readOnly) {
             throw toolError(
                 "unsupported_native_target",
@@ -194,7 +240,7 @@
         return `Focused <${tag}> for native typing`;
     }
 
-    function typeText(params) {
+    async function typeText(params) {
         const el = (params.uid || params.selector)
             ? resolveElement(params)
             : deepActiveElement();
@@ -218,6 +264,9 @@
 
         const text = params.text || "";
         setInputValue(el, text, !params.clearFirst);
+        // A page that renders the field again from its own model does so after
+        // the event that changed it, so the field is read once that has run.
+        await new Promise((resolve) => setTimeout(resolve, 0));
 
         // An editor that re-renders from its own model can discard the edit
         // after reporting nothing; success must mean the content changed.
