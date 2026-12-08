@@ -116,6 +116,18 @@
     // The text controls whose value a keyboard edits.
     const TYPED_INPUT_TYPES = new Set(["text", "search", "url", "tel", "email", "password", "number"]);
 
+    // How many of `text`'s characters a text control kept when its maxlength
+    // cut the edit short, as it cuts typing short, or null when it took them
+    // all. `before` is what it held, and `append` whether the text went after it.
+    function keptUnderMaxLength(el, before, text, append) {
+        const tag = el.tagName.toLowerCase();
+        const typed = tag === "textarea" || (tag === "input" && TYPED_INPUT_TYPES.has(el.type));
+        if (!typed || !(el.maxLength >= 0)) return null;
+        const asked = (append ? before : "") + text;
+        if (asked.length <= el.maxLength || el.value === asked) return null;
+        return Math.max(0, Array.from(el.value).length - (append ? Array.from(before).length : 0));
+    }
+
     // Typing reaches a text control as trusted beforeinput and input events.
     // The setter above dispatches an untrusted `input` instead, and a page that
     // ignores untrusted input, or renders the field again from its own model,
@@ -297,6 +309,15 @@
             && el.isConnected !== false
             && readBack() === before
             && !(params.clearFirst && text === before);
+        const kept = keptUnderMaxLength(el, before, text, !params.clearFirst);
+        if (unchanged && kept === 0 && before.length >= el.maxLength) {
+            throw toolError(
+                "input_not_applied",
+                `<${el.tagName.toLowerCase()}> is full: it takes at most ${el.maxLength} characters. Use clearFirst to replace its text`,
+                false,
+                "fix_input"
+            );
+        }
         if (unchanged) {
             throw toolError(
                 "input_not_applied",
@@ -328,8 +349,12 @@
         // a password, in a result that is kept and shown to the model.
         // Counted by code point, which is the server's count of characters for
         // most text; a character built from several, such as a flag, counts more.
+        // A maxlength that cut the text short is said, as typing would have
+        // stopped there too.
         const typed = Array.from(text).length;
-        return `Typed ${typed} character(s) into <${el.tagName.toLowerCase()}>${params.submitKey ? ` then pressed ${params.submitKey}` : ""}`;
+        const count = kept === null ? `${typed}` : `${kept} of ${typed}`;
+        const limit = kept === null ? "" : `, which takes at most ${el.maxLength}`;
+        return `Typed ${count} character(s) into <${el.tagName.toLowerCase()}>${limit}${params.submitKey ? ` then pressed ${params.submitKey}` : ""}`;
     }
 
     // Enter in a text field submits its form, by the HTML implicit submission
@@ -372,7 +397,7 @@
 
     // --- Form Input --------------------------------------------------
 
-    function formInput(params) {
+    async function formInput(params) {
         const entries = Object.entries(params.fields || {});
         if (entries.length === 0) {
             throw toolError(
@@ -386,6 +411,7 @@
         const results = [];
         const missing = [];
         const failed = [];
+        const filled = [];
 
         for (const [selector, value] of entries) {
             const el = deepQueryFirst(selector);
@@ -398,8 +424,10 @@
             // not thrown: the fields before it are already filled, and an error
             // would hide that.
             try {
+                const before = el.isContentEditable ? null : el.value;
                 el.focus();
                 fillField(el, value);
+                filled.push({ selector, el, before, value: String(value), line: results.length });
                 results.push(`${selector}: filled`);
             } catch (error) {
                 failed.push(selector);
@@ -407,9 +435,38 @@
             }
         }
 
+        // As in type_text: a field whose page refused a value, or put the old
+        // one back on its next render, or that can't hold it (a date in the
+        // wrong form), has kept its old value, and a maxlength cuts a value
+        // short as it cuts typing short. Each is said on its field's line.
+        const refused = [];
+        if (filled.some(({ before }) => typeof before === "string")) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+        for (const { selector, el, before, value, line } of filled) {
+            if (typeof before !== "string" || el.tagName.toLowerCase() === "select" || el.isConnected === false) continue;
+            if (el.value === before && value !== before) {
+                refused.push(selector);
+                results[line] = `${selector}: not applied, the field kept its old value`;
+                continue;
+            }
+            const kept = keptUnderMaxLength(el, before, value, false);
+            if (kept !== null) {
+                results[line] = `${selector}: filled with ${kept} of ${Array.from(value).length} characters, the field takes at most ${el.maxLength}`;
+            }
+        }
+
         // A partial fill still reports per-field results, but filling nothing is a
         // failure rather than a success whose body happens to say "not found".
-        if (missing.length + failed.length === entries.length) {
+        if (missing.length + failed.length + refused.length === entries.length) {
+            if (failed.length === 0 && refused.length > 0) {
+                throw toolError(
+                    "input_not_applied",
+                    `No form field took its value: ${results.join("; ")}`,
+                    false,
+                    "use_native_input"
+                );
+            }
             if (failed.length > 0) {
                 throw toolError(
                     "invalid_input",

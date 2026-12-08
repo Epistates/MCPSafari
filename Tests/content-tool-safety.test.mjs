@@ -482,7 +482,9 @@ test("type_text accepts clearFirst retyping the identical value", async () => {
 // hears every event the content script dispatches, all of them untrusted.
 // `stopsBeforeinput` is a page that stops beforeinput on its way down, so the
 // edit happens but no listener on the field hears it.
-function textFieldHarness({ type = "text", value = "", takesFocus = true, refuseCommand = false, undoTyped = false, stopsBeforeinput = false, onEvent } = {}) {
+// `maxLength` cuts an edit short as the browser does for typing, which the
+// value setter doesn't.
+function textFieldHarness({ type = "text", value = "", maxLength = -1, takesFocus = true, refuseCommand = false, undoTyped = false, stopsBeforeinput = false, onEvent } = {}) {
     const listeners = new Set();
     const selectable = type !== "email" && type !== "number";
     const field = el("input", {
@@ -490,6 +492,7 @@ function textFieldHarness({ type = "text", value = "", takesFocus = true, refuse
         extra: {
             type,
             value,
+            maxLength,
             disabled: false,
             readOnly: false,
             selectionStart: selectable ? value.length : null,
@@ -520,9 +523,11 @@ function textFieldHarness({ type = "text", value = "", takesFocus = true, refuse
             if (refuseCommand || !takesFocus) return false;
             if (!stopsBeforeinput) for (const listener of listeners) listener({ type: "beforeinput", isTrusted: true });
             if (undoTyped) return true;
-            const insert = command === "insertText" ? text : "";
+            let insert = command === "insertText" ? text : "";
             const start = field.selectionStart ?? field.value.length;
-            field.value = field.value.slice(0, start) + insert + field.value.slice(field.selectionEnd ?? start);
+            const end = field.selectionEnd ?? start;
+            if (maxLength >= 0) insert = insert.slice(0, Math.max(0, maxLength - (field.value.length - (end - start))));
+            field.value = field.value.slice(0, start) + insert + field.value.slice(end);
             field.selectionStart = field.selectionEnd = start + insert.length;
             return true;
         },
@@ -615,6 +620,53 @@ test("type_text types the text once when the page stops beforeinput before the f
     assert.equal(field.value, "older");
     assert.deepEqual(commands, ["insertText er"]);
     assert.deepEqual(events, ["change"]);
+});
+
+test("type_text says how much of the text a field's maxlength let in", async () => {
+    // Typing stops at maxlength, and the edit does too; the count says so
+    // rather than claiming all ten.
+    const { field, call } = textFieldHarness({ maxLength: 5 });
+
+    const response = await call("type_text", { selector: "#f", text: "1234567890" });
+
+    assert.equal(response.error, null);
+    assert.equal(field.value, "12345");
+    assert.equal(response.data, "Typed 5 of 10 character(s) into <input>, which takes at most 5");
+});
+
+test("type_text into a field that is already full says it is full, and a refusal says the page refused", async () => {
+    const { field, call } = textFieldHarness({ value: "12345", maxLength: 5 });
+
+    const response = await call("type_text", { selector: "#f", text: "6" });
+
+    assert.equal(response.errorCode, "input_not_applied");
+    assert.match(response.error, /at most 5 characters/);
+    assert.equal(field.value, "12345");
+
+    // Too long for the field, but refused by the page before maxlength mattered.
+    const refused = textFieldHarness({ maxLength: 5, undoTyped: true });
+    const refusal = await refused.call("type_text", { selector: "#f", text: "1234567890" });
+    assert.equal(refusal.errorCode, "input_not_applied");
+    assert.match(refusal.error, /the page discarded or blocked the input/);
+});
+
+test("form_input reports a field whose page refused the value", async () => {
+    const refused = textFieldHarness({ value: "old", undoTyped: true });
+    const response = await refused.call("form_input", { fields: { "#f": "new" } });
+
+    assert.equal(response.errorCode, "input_not_applied");
+    assert.match(response.error, /#f: not applied/);
+    assert.equal(refused.field.value, "old");
+});
+
+test("form_input says how much of a value a field's maxlength let in", async () => {
+    const { field, call } = textFieldHarness({ maxLength: 5 });
+
+    const response = await call("form_input", { fields: { "#f": "1234567890" } });
+
+    assert.equal(response.error, null);
+    assert.equal(field.value, "12345");
+    assert.equal(response.data, "#f: filled with 5 of 10 characters, the field takes at most 5");
 });
 
 test("type_text appends to an email field it cannot place a caret in by setting its value", async () => {
