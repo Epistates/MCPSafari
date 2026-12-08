@@ -190,6 +190,30 @@ test("a frame whose host cannot be identified is attached, not dropped", async (
     );
 });
 
+test("frames with no URL of their own are hung on the hosts their ids name", async () => {
+    // Safari lists a srcdoc, data: or blob: frame with no URL, and one written
+    // into with document.write under its parent's, so no src can match them.
+    const written = { frameId: 6, parentFrameId: 0, url: TOP.url };
+    const srcdoc = { frameId: 5, parentFrameId: 0, url: "" };
+    const blob = { frameId: 4, parentFrameId: 0, url: "" };
+    const top = {
+        uid: "f0e1",
+        tag: "body",
+        children: [5, 4, 6].map((frameId, i) => ({ uid: `f0e${i + 2}`, tag: "iframe", frameSrc: "", frameId })),
+    };
+    const inner = (frameId) => ({ uid: `f${frameId}e1`, tag: "body", children: [] });
+    const { call } = loadBackground({
+        frames: [TOP, written, blob, srcdoc],
+        respond: (frameId) => ok(frameId === 0 ? top : inner(frameId)),
+    });
+
+    const tree = await call('dispatchToContent("snapshot", { tabId: 1 })');
+
+    assert.deepEqual(Array.from(tree.children, (host) => host.children?.[0]?.uid), ["f5e1", "f4e1", "f6e1"]);
+    assert.equal(tree.unmatchedFrames, undefined);
+    assert.equal("frameId" in tree.children[0], false);
+});
+
 test("a frame that will not answer is named rather than left as a hole", async () => {
     const { call } = loadBackground({
         respond: (frameId) => {

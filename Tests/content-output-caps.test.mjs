@@ -28,10 +28,10 @@ function el(tag, id) {
     return node;
 }
 
-function loadContent(body, documentOverrides = {}) {
+function loadContent(body, documentOverrides = {}, runtime = {}) {
     let listener;
     vm.runInNewContext(source, {
-        browser: { runtime: { onMessage: { addListener: (fn) => { listener = fn; } } } },
+        browser: { runtime: { onMessage: { addListener: (fn) => { listener = fn; } }, ...runtime } },
         document: {
             body,
             documentElement: body,
@@ -228,6 +228,23 @@ test("every string a snapshot node carries is capped", async () => {
     assert.equal(iframe.frameSrc.length, 2048);
     assert.equal(byReference.name.length, 500);
     assert.ok(JSON.stringify(data).length < 10000);
+});
+
+test("a snapshot marks each iframe with the id Safari lists its frame under", async () => {
+    const ids = new Map();
+    const frames = [pageEl("iframe", { src: "" }), pageEl("iframe", { src: "" }), pageEl("iframe", { src: "" })];
+    ids.set(frames[0], 7).set(frames[1], 4);
+    const body = el("body");
+    body.childNodes = frames;
+    const getFrameId = (element) => {
+        if (!ids.has(element)) throw new Error("Invalid target");
+        return ids.get(element);
+    };
+    const { call } = loadContent(body, {}, { getFrameId });
+
+    const { data } = await call("snapshot", {});
+
+    assert.deepEqual(Array.from(data.children, (node) => node.frameId), [7, 4, undefined]);
 });
 
 test("find caps the strings it describes", async () => {

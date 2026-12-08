@@ -191,6 +191,16 @@
     // that reaches it stops there and says so, as it does for the node limit.
     const MAX_SNAPSHOT_CHARS = 2000000;
 
+    // The id webNavigation lists the frame under, or null where Safari can't say.
+    function frameIdOf(element) {
+        try {
+            const id = browser.runtime.getFrameId?.(element);
+            return Number.isInteger(id) && id >= 0 ? id : null;
+        } catch (_) {
+            return null;
+        }
+    }
+
     function truncateText(text, max = MAX_TEXT_CHARS) {
         return text.length <= max ? text : `${clipText(text, max - 3)}...`;
     }
@@ -275,10 +285,15 @@
         }
 
         // A frame's document belongs to a different content script, so the
-        // background splices it in here. It matches on the resolved src and
-        // drops this marker afterwards.
+        // background splices it in here, by the frame's id where Safari gives
+        // it and else by the resolved src, and drops these markers afterwards.
+        // A frame made from markup, such as srcdoc, data:, blob: or a written
+        // about:blank, is listed with no URL or its parent's, so only the id
+        // finds its host.
         if (tag === "iframe" || tag === "frame") {
             node.frameSrc = charge(budget, truncateText(element.src || "", MAX_URL_CHARS));
+            const frameId = frameIdOf(element);
+            if (frameId !== null) node.frameId = frameId;
         }
 
         // Children
