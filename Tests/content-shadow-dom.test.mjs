@@ -64,11 +64,16 @@ function el(tag, options = {}, children = []) {
         closest: () => null,
         contains: (other) => other === node,
         focus() { focused = node; },
+        select() { node.setSelectionRange(0, (node.value ?? "").length); },
+        setSelectionRange(start, end) { node.selectionStart = start; node.selectionEnd = end; },
         dispatchEvent(event) {
             node.clicked += 1;
             node.events.push(event.type);
             return true;
         },
+        listeners: new Set(),
+        addEventListener(type, listener) { if (type === "beforeinput") node.listeners.add(listener); },
+        removeEventListener(_type, listener) { node.listeners.delete(listener); },
         events: [],
         ...options.props,
     };
@@ -183,6 +188,17 @@ function loadContent(body) {
         documentElement: body,
         get activeElement() { return retarget(focused, documentRef); },
         hasFocus: () => true,
+        // Edits the focused control at its selection, as the browser does.
+        execCommand(command, _ui, value) {
+            const field = focused;
+            if (!field || typeof field.value !== "string") return false;
+            for (const heard of field.listeners) heard({ type: "beforeinput", isTrusted: true });
+            const insert = command === "insertText" ? value : "";
+            const start = field.selectionStart ?? field.value.length;
+            field.value = field.value.slice(0, start) + insert + field.value.slice(field.selectionEnd ?? start);
+            field.setSelectionRange(start + insert.length, start + insert.length);
+            return true;
+        },
         elementFromPoint: () => null,
         getElementById: () => null,
         createTreeWalker(root, _show, filter) {

@@ -477,6 +477,150 @@ test("type_text accepts clearFirst retyping the identical value", async () => {
     assert.equal(response.error, null);
     assert.equal(field.value, "abc");
 });
+// A text field that keeps a selection, and a document whose execCommand edits
+// the focused field at it, as the browser's does. `onEvent` is the page: it
+// hears every event the content script dispatches, all of them untrusted.
+function textFieldHarness({ type = "text", value = "", takesFocus = true, refuseCommand = false, undoTyped = false, onEvent } = {}) {
+    const listeners = new Set();
+    const selectable = type !== "email" && type !== "number";
+    const field = el("input", {
+        id: "f",
+        extra: {
+            type,
+            value,
+            disabled: false,
+            readOnly: false,
+            selectionStart: selectable ? value.length : null,
+            selectionEnd: selectable ? value.length : null,
+            select() {
+                if (selectable) this.setSelectionRange(0, this.value.length);
+            },
+            setSelectionRange(start, end) {
+                if (!selectable) throw new Error("InvalidStateError");
+                this.selectionStart = start;
+                this.selectionEnd = end;
+            },
+            dispatchEvent(event) {
+                onEvent?.(field, event);
+                return true;
+            },
+            addEventListener(type, listener) { if (type === "beforeinput") listeners.add(listener); },
+            removeEventListener(type, listener) { listeners.delete(listener); },
+        },
+    });
+    const elsewhere = el("button");
+    const commands = [];
+    const call = loadContent(el("body", {}, [field, elsewhere]), {
+        querySelector: () => field,
+        activeElement: takesFocus ? field : elsewhere,
+        execCommand: (command, _ui, text) => {
+            commands.push(text === undefined ? command : `${command} ${text}`);
+            if (refuseCommand || !takesFocus) return false;
+            for (const listener of listeners) listener({ type: "beforeinput", isTrusted: true });
+            if (undoTyped) return true;
+            const insert = command === "insertText" ? text : "";
+            const start = field.selectionStart ?? field.value.length;
+            field.value = field.value.slice(0, start) + insert + field.value.slice(field.selectionEnd ?? start);
+            field.selectionStart = field.selectionEnd = start + insert.length;
+            return true;
+        },
+    });
+    return { field, commands, call };
+}
+
+test("type_text enters a text field as typing does, which a page that drops untrusted input keeps", async () => {
+    const { field, commands, call } = textFieldHarness({
+        onEvent: (target, event) => { if (event.type === "input") target.value = ""; },
+    });
+
+    const response = await call("type_text", { selector: "#f", text: "hello" });
+
+    assert.equal(response.error, null);
+    assert.equal(field.value, "hello");
+    assert.deepEqual(commands, ["insertText hello"]);
+});
+
+test("type_text reports a typed edit the page undid, rather than forcing the value in", async () => {
+    const { field, call } = textFieldHarness({ undoTyped: true });
+
+    const response = await call("type_text", { selector: "#f", text: "hello" });
+
+    assert.equal(response.errorCode, "input_not_applied");
+    assert.equal(field.value, "");
+});
+
+test("type_text and form_input end with a change event on the typed path too", async () => {
+    for (const [tool, params] of [["type_text", { selector: "#f", text: "hi" }], ["form_input", { fields: { "#f": "hi" } }]]) {
+        const events = [];
+        const { field, call } = textFieldHarness({ onEvent: (_target, event) => events.push(event.type) });
+
+        const response = await call(tool, params);
+
+        assert.equal(response.error, null, tool);
+        assert.equal(field.value, "hi", tool);
+        assert.deepEqual(events, ["change"], tool);
+    }
+});
+
+test("type_text fails when the page puts the field back after the event", async () => {
+    const { call } = textFieldHarness({
+        refuseCommand: true,
+        onEvent: (target, event) => {
+            if (event.type === "input") setTimeout(() => { target.value = ""; }, 0);
+        },
+    });
+
+    const response = await call("type_text", { selector: "#f", text: "hello" });
+
+    assert.equal(response.errorCode, "input_not_applied");
+});
+
+test("type_text does not edit through execCommand when the field did not take focus", async () => {
+    // execCommand edits whatever holds focus, which here is another element.
+    const { field, commands, call } = textFieldHarness({ takesFocus: false });
+
+    const response = await call("type_text", { selector: "#f", text: "hi" });
+
+    assert.equal(response.error, null);
+    assert.deepEqual(commands, []);
+    assert.equal(field.value, "hi");
+});
+
+test("type_text replaces the text with clearFirst, and appends without it", async () => {
+    const replace = textFieldHarness({ value: "old" });
+    await replace.call("type_text", { selector: "#f", text: "new", clearFirst: true });
+    assert.equal(replace.field.value, "new");
+    assert.deepEqual(replace.commands, ["delete", "insertText new"]);
+
+    const append = textFieldHarness({ value: "old" });
+    await append.call("type_text", { selector: "#f", text: "er" });
+    assert.equal(append.field.value, "older");
+    assert.deepEqual(append.commands, ["insertText er"]);
+});
+
+test("type_text appends to an email field it cannot place a caret in by setting its value", async () => {
+    const { field, commands, call } = textFieldHarness({ type: "email", value: "a@b" });
+
+    const response = await call("type_text", { selector: "#f", text: ".c" });
+
+    assert.equal(response.error, null);
+    assert.equal(field.value, "a@b.c");
+    assert.deepEqual(commands, []);
+});
+
+test("form_input fills a text field as typing does", async () => {
+    const { field, commands, call } = textFieldHarness({
+        value: "old",
+        onEvent: (target, event) => { if (event.type === "input") target.value = "old"; },
+    });
+
+    const response = await call("form_input", { fields: { "#f": "new" } });
+
+    assert.equal(response.error, null);
+    assert.equal(field.value, "new");
+    assert.deepEqual(commands, ["insertText new"]);
+});
+
 
 test("scroll treats amount 0 as an explicit no-op distance", async () => {
     const call = loadContent(el("body", {}, []));

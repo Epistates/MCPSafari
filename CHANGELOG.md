@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+### Fixed
+- `type_text` and `form_input` enter text into a text field the way typing does, through the browser's `insertText` edit, so the page receives trusted `beforeinput` and `input` events. They set the value and sent an untrusted `input` event, which a page that ignores untrusted input dropped, or put back on its next render, while the call reported success. `type_text` now also reads the field once the page has had its turn, and fails with `input_not_applied` if it is back to what it held.
+
 ## [0.4.3] - 2026-11-29
 ### Security
 - `navigate` and `tabs_create` accept a `file:` URL only as `file:///` (or `file://localhost/`) followed by an absolute path, and send Safari the path they checked rather than the string they were given. A `file:` URL with no slashes was read as a path relative to the server's folder by the check and as an absolute path by Safari, so it could point Safari at MCPSafari's token. A hard link to the token is refused as the token itself.
