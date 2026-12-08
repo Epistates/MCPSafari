@@ -53,7 +53,7 @@ The extension carries one piece of third-party code: [tldts](https://github.com/
 the Public Suffix List that `clear_cookies` checks a domain against, in
 `MCPSafari/MCPSafari Extension/Resources/vendor/`. Its version is pinned in
 the repository's top-level `vendor/package.json`, and Dependabot proposes each new release once it has been public
-for seven days. `.github/scripts/vendor_tldts.mjs` copies a release in only after checking it
+for three days. `.github/scripts/vendor_tldts.mjs` copies a release in only after checking it
 against the integrity npm publishes, and the tests fail if the copy and the pin disagree. Safari
 doesn't read the extension's background scripts as UTF-8, so the script writes each character past
 ASCII as a `\u` escape, and the shipped file differs from npm's only in those escapes. A
