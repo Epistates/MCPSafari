@@ -116,6 +116,18 @@
     // The text controls whose value a keyboard edits.
     const TYPED_INPUT_TYPES = new Set(["text", "search", "url", "tel", "email", "password", "number"]);
 
+    // How many of `text`'s characters a text control kept when its maxlength
+    // cut the edit short, as it cuts typing short, or null when it took them
+    // all. `before` is what it held, and `append` whether the text went after it.
+    function keptUnderMaxLength(el, before, text, append) {
+        const tag = el.tagName.toLowerCase();
+        const typed = tag === "textarea" || (tag === "input" && TYPED_INPUT_TYPES.has(el.type));
+        if (!typed || !(el.maxLength >= 0)) return null;
+        const asked = (append ? before : "") + text;
+        if (asked.length <= el.maxLength || el.value === asked) return null;
+        return Math.max(0, Array.from(el.value).length - (append ? Array.from(before).length : 0));
+    }
+
     // Typing reaches a text control as trusted beforeinput and input events.
     // The setter above dispatches an untrusted `input` instead, and a page that
     // ignores untrusted input, or renders the field again from its own model,
@@ -123,13 +135,16 @@
     // does, so it goes first. It acts on whatever holds focus, so it runs only
     // once the field does. Returns whether the page heard the edit: a page
     // that refused or undid it has answered, so the setter runs only when the
-    // command never reached it.
+    // command never reached it. A page can stop beforeinput before the field's
+    // own listener hears it and still let the edit through, so a changed value
+    // counts as heard too; the setter would otherwise append the text again.
     function insertAsTyped(el, value, append) {
         const tag = el.tagName.toLowerCase();
         const typed = tag === "textarea" || (tag === "input" && TYPED_INPUT_TYPES.has(el.type));
         if (!typed || el.disabled || el.readOnly || deepActiveElement() !== el) return false;
         if (!selectForInsert(el, append)) return false;
 
+        const before = el.value;
         let heard = false;
         const hear = () => { heard = true; };
         el.addEventListener("beforeinput", hear, true);
@@ -139,7 +154,7 @@
         } finally {
             el.removeEventListener("beforeinput", hear, true);
         }
-        return heard;
+        return heard || el.value !== before;
     }
 
     // Selects what the insertion replaces: everything, or nothing at the end
@@ -198,10 +213,28 @@
 
     // --- Type Text ---------------------------------------------------
 
+    // Elements that hold a nested document. When the keyboard is inside one,
+    // this document's focus stops at the element.
+    const FRAME_HOSTS = new Set(["iframe", "frame", "object", "embed"]);
+
     function prepareNativeInput(params) {
-        const el = (params.uid || params.selector)
-            ? resolveElement(params)
-            : deepActiveElement();
+        const named = Boolean(params.uid || params.selector);
+        let el = named ? resolveElement(params) : deepActiveElement();
+        // With no field named, typing goes to whatever holds the keyboard, and
+        // the background asks each frame in turn which one that is. A frame
+        // answers only when the keyboard is on one of its own elements. The top
+        // document has focus while any frame in the page does, so without it
+        // the keyboard is outside the page, and no frame should be asked.
+        if (!named && window === window.top) assertPageFocused("native typing");
+        if (!named && el && (FRAME_HOSTS.has(el.tagName.toLowerCase())
+            || (window !== window.top && !document.hasFocus()))) {
+            throw toolError("focus_elsewhere", "The keyboard is not in this frame", false, "retry");
+        }
+        // With nothing focused, a document's active element is its body.
+        if (!named && el && !el.isContentEditable
+            && (el === document.body || el === document.documentElement)) {
+            el = null;
+        }
         if (!el) {
             throw toolError(
                 "target_not_found",
@@ -276,6 +309,15 @@
             && el.isConnected !== false
             && readBack() === before
             && !(params.clearFirst && text === before);
+        const kept = keptUnderMaxLength(el, before, text, !params.clearFirst);
+        if (unchanged && kept === 0 && before.length >= el.maxLength) {
+            throw toolError(
+                "input_not_applied",
+                `<${el.tagName.toLowerCase()}> is full: it takes at most ${el.maxLength} characters. Use clearFirst to replace its text`,
+                false,
+                "fix_input"
+            );
+        }
         if (unchanged) {
             throw toolError(
                 "input_not_applied",
@@ -307,8 +349,12 @@
         // a password, in a result that is kept and shown to the model.
         // Counted by code point, which is the server's count of characters for
         // most text; a character built from several, such as a flag, counts more.
+        // A maxlength that cut the text short is said, as typing would have
+        // stopped there too.
         const typed = Array.from(text).length;
-        return `Typed ${typed} character(s) into <${el.tagName.toLowerCase()}>${params.submitKey ? ` then pressed ${params.submitKey}` : ""}`;
+        const count = kept === null ? `${typed}` : `${kept} of ${typed}`;
+        const limit = kept === null ? "" : `, which takes at most ${el.maxLength}`;
+        return `Typed ${count} character(s) into <${el.tagName.toLowerCase()}>${limit}${params.submitKey ? ` then pressed ${params.submitKey}` : ""}`;
     }
 
     // Enter in a text field submits its form, by the HTML implicit submission
@@ -351,7 +397,7 @@
 
     // --- Form Input --------------------------------------------------
 
-    function formInput(params) {
+    async function formInput(params) {
         const entries = Object.entries(params.fields || {});
         if (entries.length === 0) {
             throw toolError(
@@ -365,6 +411,7 @@
         const results = [];
         const missing = [];
         const failed = [];
+        const filled = [];
 
         for (const [selector, value] of entries) {
             const el = deepQueryFirst(selector);
@@ -377,8 +424,10 @@
             // not thrown: the fields before it are already filled, and an error
             // would hide that.
             try {
+                const before = el.isContentEditable ? null : el.value;
                 el.focus();
                 fillField(el, value);
+                filled.push({ selector, el, before, value: String(value), line: results.length });
                 results.push(`${selector}: filled`);
             } catch (error) {
                 failed.push(selector);
@@ -386,9 +435,38 @@
             }
         }
 
+        // As in type_text: a field whose page refused a value, or put the old
+        // one back on its next render, or that can't hold it (a date in the
+        // wrong form), has kept its old value, and a maxlength cuts a value
+        // short as it cuts typing short. Each is said on its field's line.
+        const refused = [];
+        if (filled.some(({ before }) => typeof before === "string")) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+        for (const { selector, el, before, value, line } of filled) {
+            if (typeof before !== "string" || el.tagName.toLowerCase() === "select" || el.isConnected === false) continue;
+            if (el.value === before && value !== before) {
+                refused.push(selector);
+                results[line] = `${selector}: not applied, the field kept its old value`;
+                continue;
+            }
+            const kept = keptUnderMaxLength(el, before, value, false);
+            if (kept !== null) {
+                results[line] = `${selector}: filled with ${kept} of ${Array.from(value).length} characters, the field takes at most ${el.maxLength}`;
+            }
+        }
+
         // A partial fill still reports per-field results, but filling nothing is a
         // failure rather than a success whose body happens to say "not found".
-        if (missing.length + failed.length === entries.length) {
+        if (missing.length + failed.length + refused.length === entries.length) {
+            if (failed.length === 0 && refused.length > 0) {
+                throw toolError(
+                    "input_not_applied",
+                    `No form field took its value: ${results.join("; ")}`,
+                    false,
+                    "use_native_input"
+                );
+            }
             if (failed.length > 0) {
                 throw toolError(
                     "invalid_input",

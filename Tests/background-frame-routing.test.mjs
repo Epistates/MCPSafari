@@ -190,6 +190,30 @@ test("a frame whose host cannot be identified is attached, not dropped", async (
     );
 });
 
+test("frames with no URL of their own are hung on the hosts their ids name", async () => {
+    // Safari lists a srcdoc, data: or blob: frame with no URL, and one written
+    // into with document.write under its parent's, so no src can match them.
+    const written = { frameId: 6, parentFrameId: 0, url: TOP.url };
+    const srcdoc = { frameId: 5, parentFrameId: 0, url: "" };
+    const blob = { frameId: 4, parentFrameId: 0, url: "" };
+    const top = {
+        uid: "f0e1",
+        tag: "body",
+        children: [5, 4, 6].map((frameId, i) => ({ uid: `f0e${i + 2}`, tag: "iframe", frameSrc: "", frameId })),
+    };
+    const inner = (frameId) => ({ uid: `f${frameId}e1`, tag: "body", children: [] });
+    const { call } = loadBackground({
+        frames: [TOP, written, blob, srcdoc],
+        respond: (frameId) => ok(frameId === 0 ? top : inner(frameId)),
+    });
+
+    const tree = await call('dispatchToContent("snapshot", { tabId: 1 })');
+
+    assert.deepEqual(Array.from(tree.children, (host) => host.children?.[0]?.uid), ["f5e1", "f4e1", "f6e1"]);
+    assert.equal(tree.unmatchedFrames, undefined);
+    assert.equal("frameId" in tree.children[0], false);
+});
+
 test("a frame that will not answer is named rather than left as a hole", async () => {
     const { call } = loadBackground({
         respond: (frameId) => {
@@ -589,6 +613,104 @@ test("native input refuses a subframe target instead of clicking the wrong point
 
     // A top-frame uid is still allowed through.
     await call('handleNativePointer({ tabId: 1, uid: "f0e7" })');
+});
+
+// The frame each prepare_native_input went to, and what native typing returned
+// or threw. `answers` maps a frame to its reply; a frame not in it has no
+// content script.
+async function nativeTyping(params, answers) {
+    const { call, sent, listings } = loadBackground({
+        respond: (frameId) => answers[frameId] ?? Promise.reject(new Error("Could not establish connection. Receiving end does not exist.")),
+    });
+    const outcome = await call(`handleNativeTypeText(${JSON.stringify({ tabId: 1, ...params })})`)
+        .then((data) => ({ data }), (error) => ({ error }));
+    const asked = sent.filter((message) => message.action === "prepare_native_input").map((message) => message.frameId);
+    return { ...outcome, asked, listings };
+}
+
+const elsewhere = { data: null, error: "The keyboard is not in this frame", errorCode: "focus_elsewhere" };
+const focused = ok("Focused <input> for native typing");
+
+test("native typing focuses a field named by a subframe uid in that frame", async () => {
+    // Typing needs no position, so the reason the pointer is held to the top frame does not apply.
+    const { data, asked } = await nativeTyping({ uid: "f3e2", text: "x" }, { 3: focused });
+
+    assert.equal(data, "Safari is ready for native input");
+    assert.deepEqual(asked, [3]);
+});
+
+test("native typing finds a field named by selector in whichever frame holds it", async () => {
+    const missing = { data: null, error: "No element matches", errorCode: "target_not_found" };
+    const { data, asked } = await nativeTyping({ selector: "#card", text: "x" }, { 0: missing, 3: focused });
+
+    assert.equal(data, "Safari is ready for native input");
+    assert.deepEqual(asked, [0, 3]);
+});
+
+test("native typing with no target goes to the frame that holds the keyboard", async () => {
+    const { data, asked } = await nativeTyping({ text: "x" }, { 0: elsewhere, 3: focused });
+
+    assert.equal(data, "Safari is ready for native input");
+    assert.deepEqual(asked, [0, 3]);
+});
+
+test("native typing with no target lists no frames when the top frame holds the keyboard", async () => {
+    const { data, asked, listings } = await nativeTyping({ text: "x" }, { 0: focused });
+
+    assert.equal(data, "Safari is ready for native input");
+    assert.deepEqual(asked, [0]);
+    assert.deepEqual(listings, []);
+});
+
+test("native typing names the iframe it cannot reach when the keyboard may be there", async () => {
+    const { error } = await nativeTyping({ text: "x" }, { 0: elsewhere });
+
+    assert.equal(error.code, "unsupported_native_target");
+    assert.equal(error.recoveryAction, "ask_user");
+    assert.match(error.message, /https:\/\/embed\.example/);
+});
+
+test("native typing says the page lacks the keyboard when no frame holds it", async () => {
+    // Every frame answered, and none has the keyboard: the address bar or another window does.
+    const { error } = await nativeTyping({ text: "x" }, { 0: elsewhere, 3: elsewhere });
+
+    assert.equal(error.code, "native_input_focus_failed");
+});
+
+test("native typing keeps the top frame's refusal when no frame holds the keyboard instead", async () => {
+    // The top frame's focus is on something it cannot type into, such as the
+    // host of a closed shadow root, which may hold an iframe the keyboard is in.
+    const refusal = { data: null, error: "Native typing requires an editable text control; received <x-pay>", errorCode: "unsupported_native_target" };
+
+    const inFrame = await nativeTyping({ text: "x" }, { 0: refusal, 3: focused });
+    assert.equal(inFrame.data, "Safari is ready for native input");
+
+    const nowhere = await nativeTyping({ text: "x" }, { 0: refusal, 3: elsewhere });
+    assert.equal(nowhere.error.code, "unsupported_native_target");
+    assert.match(nowhere.error.message, /<x-pay>/);
+});
+
+test("native typing does not blame the page for the keyboard when the frames could not be listed", async () => {
+    const { call } = loadBackground({ frames: new Error("getAllFrames failed"), respond: (frameId) => (frameId === 0 ? elsewhere : focused) });
+
+    const error = await call(`handleNativeTypeText(${JSON.stringify({ tabId: 1, text: "x" })})`).then(() => null, (err) => err);
+
+    assert.equal(error.code, "unsupported_native_target");
+    assert.equal(error.recoveryAction, "ask_user");
+});
+
+test("native typing stops at a frame that has the keyboard but nothing focused", async () => {
+    const nothing = { data: null, error: "No element to type into", errorCode: "target_not_found" };
+    const { error } = await nativeTyping({ text: "x" }, { 0: elsewhere, 3: nothing });
+
+    assert.equal(error.code, "target_not_found");
+});
+
+test("native typing stops at a frame that holds the keyboard on something it cannot type into", async () => {
+    const refusal = { data: null, error: "Native typing requires an editable text control; received <button>", errorCode: "unsupported_native_target" };
+    const { error } = await nativeTyping({ text: "x" }, { 0: elsewhere, 3: refusal });
+
+    assert.match(error.message, /<button>/);
 });
 
 test("a native drag into an iframe is refused up front, whichever end names it", async () => {

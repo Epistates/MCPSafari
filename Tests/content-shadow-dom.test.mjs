@@ -180,14 +180,16 @@ function mutateIn(root) {
     }
 }
 
-function loadContent(body) {
+// `subframe` loads the script as an iframe's; `hasFocus` is whether the
+// document holds the keyboard.
+function loadContent(body, { subframe = false, hasFocus = true } = {}) {
     let listener;
     focused = null;
     const document = {
         body,
         documentElement: body,
         get activeElement() { return retarget(focused, documentRef); },
-        hasFocus: () => true,
+        hasFocus: () => hasFocus,
         // Edits the focused control at its selection, as the browser does.
         execCommand(command, _ui, value) {
             const field = focused;
@@ -224,6 +226,15 @@ function loadContent(body) {
     document.elementFromPoint = () => lastScrolled;
     documentRef = document;
 
+    const windowRef = {
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        postMessage: () => {},
+        innerWidth: 1200,
+        innerHeight: 800,
+        getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+    };
+    windowRef.top = subframe ? {} : windowRef;
     vm.runInNewContext(source, {
         browser: { runtime: { onMessage: { addListener: (fn) => { listener = fn; } } } },
         document,
@@ -241,14 +252,7 @@ function loadContent(body) {
         WeakRef,
         setTimeout,
         clearTimeout,
-        window: {
-            addEventListener: () => {},
-            removeEventListener: () => {},
-            postMessage: () => {},
-            innerWidth: 1200,
-            innerHeight: 800,
-            getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
-        },
+        window: windowRef,
     });
 
     return (action, params) => new Promise((r) => listener({ action, params }, {}, r));
@@ -408,6 +412,65 @@ test("typing with no target reaches the field inside a shadow root that has focu
     assert.equal(synthetic.data, "Typed 2 character(s) into <input>");
     assert.equal(input.value, "hi");
     assert.equal(host.value, undefined);
+});
+
+test("native typing with no target leaves it to the frames when the focus is on an iframe", async () => {
+    const frame = el("iframe");
+    const call = loadContent(el("body", {}, [frame]));
+    frame.focus();
+
+    const response = await call("prepare_native_input", {});
+
+    assert.equal(response.errorCode, "focus_elsewhere");
+});
+
+test("native typing with no target treats a focused body as nothing focused, unless the body is the editor", async () => {
+    for (const [editable, expected] of [[false, "target_not_found"], [true, undefined]]) {
+        const body = el("body", { props: { isContentEditable: editable } }, [el("p")]);
+        const call = loadContent(body);
+        body.focus();
+
+        const response = await call("prepare_native_input", {});
+
+        assert.equal(response.errorCode, expected, `editable ${editable}`);
+    }
+});
+
+test("the top frame says the page lacks the keyboard, even with the focus on an iframe", async () => {
+    // Safari's address bar or find bar holds the keyboard, and the page's own
+    // focus was last in an iframe. No frame can answer for it, and an iframe
+    // MCPSafari can't reach must not turn this into a question about that
+    // site: the server's retry needs this refusal to move the keyboard back.
+    const frame = el("iframe");
+    const call = loadContent(el("body", {}, [frame]), { hasFocus: false });
+    frame.focus();
+
+    const response = await call("prepare_native_input", {});
+
+    assert.equal(response.errorCode, "native_input_focus_failed");
+});
+
+test("a subframe takes native typing with no target only while it holds the keyboard", async () => {
+    // A frame keeps its active element after the keyboard leaves it.
+    for (const [hasFocus, expected] of [[true, undefined], [false, "focus_elsewhere"]]) {
+        const { body, input } = fieldFixture();
+        const call = loadContent(body, { subframe: true, hasFocus });
+        input.focus();
+
+        const response = await call("prepare_native_input", {});
+
+        assert.equal(response.errorCode, expected, `hasFocus ${hasFocus}`);
+    }
+});
+
+test("the top frame without the keyboard still says the page lacks it", async () => {
+    const { body, input } = fieldFixture();
+    const call = loadContent(body, { hasFocus: false });
+    input.focus();
+
+    const response = await call("prepare_native_input", {});
+
+    assert.equal(response.errorCode, "native_input_focus_failed");
 });
 
 test("press_key goes to the field inside a shadow root that has focus", async () => {

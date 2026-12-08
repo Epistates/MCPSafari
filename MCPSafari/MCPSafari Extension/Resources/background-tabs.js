@@ -537,7 +537,7 @@ async function focusTabForNativeInput(tabIdParam) {
 // cannot reach a cross-origin parent's offset, so a subframe target would
 // produce a confidently wrong click or crop. Refusing beats guessing.
 const NATIVE_INPUT_TOP_FRAME_ONLY =
-    "Native input reaches the top frame only, and this element is inside an iframe. " +
+    "A native click, hover or drag reaches the top frame only, and this element is inside an iframe. " +
     "Omit native to use the synthetic path, which works in every frame.";
 
 const SCREENSHOT_TOP_FRAME_ONLY =
@@ -598,13 +598,11 @@ async function withNativeTarget(tabId, prepare) {
     }
 }
 
+// Typing needs no position, only the keyboard on the field, so unlike the
+// pointer it reaches a field in any frame.
 async function handleNativeTypeText(params) {
-    requireTopFrameTarget(params);
     const tabId = await focusTabForNativeInput(params.tabId);
-    await withNativeTarget(tabId, () => sendToContentScript(tabId, {
-        action: "prepare_native_input",
-        params,
-    }));
+    await withNativeTarget(tabId, () => prepareNativeTyping(tabId, params));
     return "Safari is ready for native input";
 }
 

@@ -223,10 +223,11 @@ function collectFrameHosts(node, hosts = []) {
     return hosts;
 }
 
-// getAllFrames reports each frame's URL but not which element hosts it, so the
-// two are matched on the resolved src. Identical srcs are matched in document
-// order, and a frame whose host cannot be identified is attached to the parent
-// tree rather than dropped.
+// getAllFrames reports each frame's URL but not which element hosts it. A host
+// that carries its frame's id is matched on that; one without, from a Safari
+// that can't say, on the resolved src, identical srcs in document order. A
+// frame whose host cannot be identified is attached to the parent tree rather
+// than dropped.
 function spliceFrames(tree, frameId, childFrames, trees) {
     const children = childFrames.get(frameId) || [];
     const hosts = collectFrameHosts(tree);
@@ -238,7 +239,8 @@ function spliceFrames(tree, frameId, childFrames, trees) {
         if (!subtree) continue;
         spliceFrames(subtree, frame.frameId, childFrames, trees);
 
-        const host = hosts.find((h) => !claimed.has(h) && h.frameSrc === frame.url);
+        const host = hosts.find((h) => !claimed.has(h) && h.frameId === frame.frameId)
+            || hosts.find((h) => !claimed.has(h) && h.frameId === undefined && h.frameSrc === frame.url);
         if (host) {
             claimed.add(host);
             host.children = [subtree];
@@ -251,7 +253,10 @@ function spliceFrames(tree, frameId, childFrames, trees) {
         tree.children = (tree.children || []).concat(orphans);
         tree.unmatchedFrames = orphans.length;
     }
-    for (const host of hosts) delete host.frameSrc;
+    for (const host of hosts) {
+        delete host.frameSrc;
+        delete host.frameId;
+    }
 }
 
 // Routes one content action. Frames are an implementation detail here: a uid
@@ -285,6 +290,67 @@ async function dispatchToContent(action, params, message) {
     }
 
     return sendToContentScript(params.tabId, payload, 0);
+}
+
+// Native typing focuses the field it names in the frame that holds it. With
+// none named it types into whatever holds the keyboard; when that is inside an
+// iframe, the top frame sees only the iframe, or, behind a closed shadow root,
+// only the element hosting it. The frames are then asked in turn, and the one
+// whose own document holds the keyboard answers for it.
+async function prepareNativeTyping(tabId, params) {
+    const message = { action: "prepare_native_input", params };
+    const frame = frameOfTarget(params);
+    if (frame !== null) return sendToContentScript(tabId, message, frame);
+    if (params.selector) return sendToFirstMatchingFrame(tabId, message);
+
+    let topRefusal;
+    try {
+        return await sendToContentScript(tabId, message, 0);
+    } catch (err) {
+        if (err.code !== "focus_elsewhere" && err.code !== "unsupported_native_target") throw err;
+        topRefusal = err;
+    }
+
+    const { frames, enumerated } = await listFrames(tabId);
+    const unreachable = enumerated ? [] : [{ ...FRAME_ENUMERATION_FAILED }];
+    for (const child of frames) {
+        if (child.frameId === 0) continue;
+        try {
+            return await sendToContentScript(tabId, message, child.frameId);
+        } catch (err) {
+            if (err.code === "focus_elsewhere") continue;
+            if (["unsupported_native_target", "native_input_focus_failed", "target_not_found"].includes(err.code)) throw err;
+            unreachable.push(unreachableFrame(child));
+        }
+    }
+    if (topRefusal.code !== "focus_elsewhere") throw topRefusal;
+    throw focusedFrameUnknownError(unreachable);
+}
+
+// The top frame's focus is on a frame, and no frame that answered holds the
+// keyboard: it is in one that cannot be asked, or nowhere in the page.
+function focusedFrameUnknownError(unreachable) {
+    if (unreachable.length > 0) {
+        const origins = [...new Set(unreachable.map((frame) => frame.origin).filter(Boolean))];
+        const error = new Error(
+            "The keyboard is inside an iframe MCPSafari cannot reach"
+            + (origins.length > 0 ? ` (${origins.join(", ")})` : "")
+            + ", so it cannot tell whether a text field there holds it, and typed nothing. "
+            + "MCPSafari reaches such an iframe once the user allows it on that website."
+        );
+        error.code = "unsupported_native_target";
+        error.retryable = false;
+        error.recoveryAction = "ask_user";
+        return error;
+    }
+    const error = new Error(
+        "The page's focus is on an iframe, but no frame in it holds the keyboard, so typing would go to "
+        + "whatever does: Safari's address bar or find bar, or another window. Click the field, then retry."
+    );
+    error.code = "native_input_focus_failed";
+    error.retryable = true;
+    error.recoveryAction = "retry";
+    return error;
 }
 
 // The frame a call's uids name, or null when it names none. A drag names two
