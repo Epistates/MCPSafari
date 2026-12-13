@@ -61,15 +61,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # Validate the exact download set and every checksum byte before
+          # passing any name from the downloaded manifest to another tool.
+          python3 .github/scripts/prepare_release.py verify-published published
           cd published
-          shasum -a 256 -c SHA256SUMS
-          [ "$(wc -l < SHA256SUMS)" -eq 5 ] || { echo "::error::SHA256SUMS should list five files"; exit 1; }
           while read -r _ name; do
             gh attestation verify "$name" --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
               --source-digest "$COMMIT" > /dev/null
             echo "✓ $name attested"
           done < SHA256SUMS
+          # Open archives only after every attestation passes. Check both
+          # embedded helpers against the corresponding standalone binaries.
+          python3 ../.github/scripts/prepare_release.py verify-bundles .
           for binary in MCPSafari-Server-*-apple-darwin; do
             codesign --verify --strict -R=notarized --check-notarization "$binary"
           done

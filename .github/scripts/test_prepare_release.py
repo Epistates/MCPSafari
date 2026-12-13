@@ -1,9 +1,12 @@
 import hashlib
+import io
+import plistlib
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 
-from prepare_release import ARTIFACTS, prepare_artifacts, release_notes
+from prepare_release import ARTIFACTS, prepare_artifacts, release_notes, verify_bundle, verify_bundles, verify_published
 
 
 class ReleasePreparationTests(unittest.TestCase):
@@ -37,6 +40,40 @@ class ReleasePreparationTests(unittest.TestCase):
         self.assertIn("brew upgrade epistates/tap/mcp-safari-server\nbrew upgrade --cask epistates/tap/mcp-safari\n", notes)
         self.assertNotIn("Old notes", notes)
         self.assertNotIn("Not shipped", notes)
+        self.assertIn("/Applications/MCPSafari.app/Contents/Helpers/mcp-safari", notes)
+
+    def create_archive(self, archive, *, mode=0o755, copies=1, version="0.3.2", helper=b"cli", link=False):
+        contents = "MCPSafari.app/Contents"
+        with tarfile.open(archive, "w:gz") as app:
+            for base in (contents, contents + "/PlugIns/MCPSafari Extension.appex/Contents"):
+                info = tarfile.TarInfo(base + "/Info.plist")
+                payload = plistlib.dumps({"CFBundleShortVersionString": version})
+                info.size = len(payload)
+                app.addfile(info, io.BytesIO(payload))
+            for _ in range(copies):
+                info = tarfile.TarInfo(contents + "/Helpers/mcp-safari")
+                info.mode = mode
+                if link:
+                    info.type = tarfile.SYMTYPE
+                    info.linkname = "somewhere"
+                    app.addfile(info)
+                else:
+                    info.size = len(helper)
+                    app.addfile(info, io.BytesIO(helper))
+
+    def check_archive(self, **options):
+        binary = self.root / "server"
+        binary.write_bytes(b"cli")
+        archive = self.root / "app.tar.gz"
+        self.create_archive(archive, **options)
+        verify_bundle(archive, binary, self.root)
+
+    def test_embedded_server_matches_the_standalone_asset_and_both_bundles(self):
+        self.check_archive()
+        for options in (dict(copies=0), dict(copies=2), dict(version="0.3.1"), dict(mode=0o644),
+                        dict(mode=0o4755), dict(helper=b"old"), dict(link=True)):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                self.check_archive(**options)
 
     def test_tag_and_product_versions_must_match(self):
         for tag in ("v0.4.0", "v0.3.2-rc1", "v0.3.2\n", "$(command)"):
@@ -109,6 +146,77 @@ class ReleasePreparationTests(unittest.TestCase):
             with self.subTest(empty=empty), self.assertRaises(ValueError):
                 prepare_artifacts(self.root)
             self.assertFalse((self.root / "SHA256SUMS").exists())
+
+    def published(self):
+        directory = self.root / "published"
+        directory.mkdir()
+        for arch in ("arm64", "x86_64"):
+            binary = arch.encode("ascii")
+            (directory / f"MCPSafari-Server-{arch}-apple-darwin").write_bytes(binary)
+            self.create_archive(directory / f"MCPSafari-Extension-{arch}.tar.gz", helper=binary)
+        (directory / "MCPSafari-Server-universal-apple-darwin").write_bytes(b"universal")
+        prepare_artifacts(directory)
+        return directory
+
+    def test_published_verification_is_read_only(self):
+        directory = self.published()
+
+        def snapshot():
+            return {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in directory.iterdir()}
+
+        before = snapshot()
+        self.assertEqual(len(before), 11)
+        verify_published(directory)
+        verify_bundles(directory, self.root)
+        self.assertEqual(snapshot(), before)
+
+    def test_published_manifest_rejects_five_lines_with_wrong_names_or_order(self):
+        directory = self.published()
+        manifest = directory / "SHA256SUMS"
+        lines = manifest.read_bytes().splitlines(keepends=True)
+        for bad in (lines[1:] + [lines[1]], lines[::-1],
+                    [lines[0].replace(b"  ", b"  ../")] + lines[1:],
+                    [lines[0].replace(b"  ", b" *")] + lines[1:]):
+            with self.subTest(first=bad[0]):
+                manifest.write_bytes(b"".join(bad))
+                with self.assertRaisesRegex(ValueError, "SHA256SUMS"):
+                    verify_published(directory)
+                self.assertEqual(manifest.read_bytes(), b"".join(bad))
+
+    def test_published_download_rejects_extra_missing_and_substituted_assets(self):
+        directory = self.published()
+        extra = directory / ".unexpected"
+        extra.write_bytes(b"extra")
+        with self.assertRaisesRegex(ValueError, "unexpected"):
+            verify_published(directory)
+        extra.unlink()
+        for name in [*ARTIFACTS, *(name + ".sha256" for name in ARTIFACTS), "SHA256SUMS"]:
+            with self.subTest(name=name):
+                path = directory / name
+                saved = path.rename(self.root / name)
+                with self.assertRaises(ValueError):
+                    verify_published(directory)
+                path.symlink_to(saved)
+                with self.assertRaises(ValueError):
+                    verify_published(directory)
+                path.unlink()
+                path.write_bytes(b"x" * saved.stat().st_size)
+                with self.assertRaises(ValueError):
+                    verify_published(directory)
+                saved.replace(path)
+
+    def test_published_bundles_are_checked_even_with_fresh_checksums(self):
+        directory = self.published()
+        for arch in ("arm64", "x86_64"):
+            with self.subTest(arch=arch):
+                archive = directory / f"MCPSafari-Extension-{arch}.tar.gz"
+                other = "arm64" if arch == "x86_64" else "x86_64"
+                self.create_archive(archive, helper=other.encode("ascii"))
+                prepare_artifacts(directory)
+                verify_published(directory)
+                with self.assertRaisesRegex(ValueError, "Embedded CLI differs"):
+                    verify_bundles(directory, self.root)
+                self.create_archive(archive, helper=arch.encode("ascii"))
 
 
 if __name__ == "__main__":
