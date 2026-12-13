@@ -26,7 +26,7 @@ html {
 body {
     margin: 0;
     height: 100%;
-    overflow: hidden;
+    overflow: auto;
     background: Canvas;
     color: CanvasText;
     font: -apple-system-body;
@@ -34,15 +34,15 @@ body {
 
 main {
     box-sizing: border-box;
-    width: min(100%, 460px);
+    width: min(100%, 620px);
     margin: 0 auto;
-    padding: 24px;
+    padding: 22px 26px;
 }
 
 header {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 10px;
     padding-bottom: 18px;
 }
 
@@ -73,19 +73,6 @@ h2 {
     min-height: 58px;
     padding: 16px 0;
     border-top: 1px solid var(--border);
-}
-
-.setting-copy p {
-    max-width: 260px;
-    margin-top: 4px;
-    color: var(--muted);
-    line-height: 1.35;
-}
-
-.setting-actions {
-    display: grid;
-    justify-items: end;
-    gap: 8px;
 }
 
 .status {
@@ -129,4 +116,76 @@ button {
     padding: 3px 12px;
     font: -apple-system-body;
     cursor: default;
+}
+
+[hidden] { display: none !important; }
+.health { margin-left: auto; }
+#version, p { color: var(--muted); }
+p { margin-top: 5px; line-height: 1.4; }
+nav {
+    display: flex;
+    gap: 3px;
+    padding: 3px;
+    margin-bottom: 14px;
+    border-radius: 9px;
+    background: var(--surface);
+}
+nav button {
+    flex: 1;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: inherit;
+}
+nav button[aria-pressed=true] {
+    background: Canvas;
+    font-weight: 600;
+    box-shadow: 0 1px 3px #0002;
+}
+button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-visible {
+    outline: 2px solid -apple-system-control-accent;
+    outline-offset: 2px;
+}
+article { border-top: 1px solid var(--border); padding: 16px 0; }
+article p + p { margin-top: 10px; }
+aside, #decision {
+    padding: 14px;
+    background: var(--surface);
+    border-radius: 10px;
+    margin-top: 10px;
+}
+aside h2, label { font-weight: 600; font-size: 13px; }
+#profiles { display: grid; gap: 10px; }
+#profiles p { margin: 0; font-size: 12px; }
+.line { display: flex; gap: 8px; align-items: center; }
+.line select { margin-right: auto; max-width: 58%; }
+.fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+label { display: grid; gap: 6px; min-width: 0; }
+input, select, textarea {
+    min-width: 0;
+    box-sizing: border-box;
+    font: inherit;
+    font-weight: 400;
+    min-height: 28px;
+}
+input, textarea {
+    -webkit-user-select: text;
+    user-select: text;
+    width: 100%;
+    cursor: text;
+    background: Field;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    padding: 6px 8px;
+}
+textarea { font: 12px/1.4 ui-monospace, monospace; resize: vertical; }
+#preview { background: var(--surface); }
+#profiles #feedback, [role=alert] { font-weight: 600; color: CanvasText; }
+#decision { margin: 0; }
+@media (max-width: 470px) {
+    main { padding: 16px; }
+    .fields, .setting { grid-template-columns: 1fr; }
+    .line, header { flex-wrap: wrap; }
+    .line select { max-width: 100%; }
+    .setting button { justify-self: start; }
 }
