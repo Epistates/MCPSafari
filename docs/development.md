@@ -15,14 +15,13 @@ cd MCPSafari
 (cd MCPServer && swift build && swift test)
 node --test Tests/*.mjs
 
-(cd MCPSafari && xcodebuild -project MCPSafari.xcodeproj \
-  -scheme MCPSafari -configuration Debug build \
-  CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO)
+.github/scripts/build_app.sh DerivedData/local Debug \
+  CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO
 
 swift test --package-path MCPSafari/TokenReader
 ```
 
-The extension build above matches CI and checks compilation. Xcode registers every app it builds with Launch Services, and with MCPSafari also installed, Safari can then run both copies of the extension. Each numbers tabs its own way and both connect as the same profile, so tab handles change between calls. `.github/scripts/build_app.sh <derived-data-path> [Debug|Release] [xcodebuild arguments...]` builds the app and unregisters it again, even when the build fails. After any other build, unregister it yourself:
+Xcode can register a second copy of the extension alongside your installed app. Safari may run both, which can change tab handles between calls. Avoid local builds during automation. The wrapper resolves relative paths from your working directory and tries to unregister the build even when compilation fails. If cleanup fails, check the reported path and keep Safari automation paused until the duplicate is gone. To unregister a build manually, use the path of the generated app.
 
 ```sh
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u <path to the built MCPSafari.app>
@@ -37,6 +36,21 @@ Point your MCP client at `MCPServer/.build/debug/MCPSafari` using an absolute pa
 ```
 
 The binary is `MCPServer/.build/release/MCPSafari`.
+
+### Build a local app with the CLI
+
+An ordinary Xcode build contains the host and Safari extension. To also package a matching server, configure Apple Development signing in Xcode, pause browser automation and run the wrapper from the repository root with a fresh output directory.
+
+```sh
+mkdir -p DerivedData
+candidate=$(mktemp -d "$PWD/DerivedData/candidate.XXXXXXXX")
+.github/scripts/build_app.sh "$candidate" Release --with-cli
+"$candidate/Build/Products/Release/MCPSafari.app/Contents/Helpers/mcp-safari" --version
+```
+
+The wrapper builds for the current Mac, isolates the server build from running MCP clients, checks all four versions and signs the helper and host using Xcode's selected development certificate. It verifies the completed bundle and leaves the installed app untouched. Only install a candidate after the wrapper succeeds.
+
+After installing the candidate in `/Applications`, point the MCP client at `/Applications/MCPSafari.app/Contents/Helpers/mcp-safari` and restart the client. A bare `mcp-safari` command may still launch an older Homebrew binary. Local development bundles are not Developer ID signed or notarized.
 
 ### Tests that start the server
 
@@ -123,7 +137,7 @@ A Manifest V3 Safari Web Extension with:
 
 ### macOS host app
 
-A minimal macOS app (`AppDelegate.swift`, `ViewController.swift`) that registers the Safari extension, and the extension's native messaging handler (`SafariWebExtensionHandler.swift`) that serves the auth tokens. The token reading and the reply to the background script live in `TokenStore.swift`, in the `MCPSafari/TokenReader` package that the extension links. It imports only Foundation, so `swift test` covers it without building the app: Xcode registers every app it builds, and a registered build beside the installed app lets Safari run a second copy of the extension. The two `.entitlements` files are the only source of the sandbox grants; keep build settings from adding to them.
+A minimal macOS app (`AppDelegate.swift`, `ViewController.swift`) that registers the Safari extension, and the extension's native messaging handler (`SafariWebExtensionHandler.swift`) that serves the auth tokens. The extension compiles `TokenReader/Sources/TokenReader/TokenStore.swift` directly. The standalone `MCPSafari/TokenReader` package tests the same source with `swift test` without building the app. Xcode registers every app it builds, and a registered build beside the installed app lets Safari run a second copy of the extension. The two `.entitlements` files are the only source of the sandbox grants; keep build settings from adding to them.
 
 ## Releasing
 

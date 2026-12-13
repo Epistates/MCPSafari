@@ -69,9 +69,29 @@ sit in a protected `release` environment that needs a reviewer's approval; see
 
 ## Browser access and data
 
+The optional [Apple developer session](docs/apple-session.md) launches a separate driver process. Its tools have independent permissions and can return unredacted developer data to the MCP client. Review the Apple tool allowlist and client retention settings before enabling it.
+
+Review [launch policies](docs/deployment.md#launch-policies) for read-only
+access, origin and tool restrictions, tab leases and file roots. The trusted
+launcher selects these settings. Managed and private tab listings suppress
+titles and URLs and report unknown access. The historical grant behavior
+described below applies to ordinary personal listings. A tab lease protects
+tab-targeted tool calls. Shared browser state, arbitrary scripts, and processes
+running under the same macOS account remain in the trust boundary.
+
 MCPSafari runs locally, but your MCP client receives tool results and may send them to its model provider. The extension can read and act on sites where you grant it access, using your existing Safari session.
 
 The details below describe `main`; installed releases may differ.
+
+### Optional access in the release candidate
+
+Protect the optional [workspace UUID](docs/deployment.md#resume-owned-tabs-after-a-restart) as a credential. Reuse transfers ownership of the workspace’s still-leased tabs to the next server process, including permission to close them.
+
+The [QA tools](docs/qa.md) act in owned tabs on a single configured test origin. Storage can span tabs and a test cookie can span ports. An approved IndexedDB store grants access to multiple records. Clearing and importing can change every approved key in an area. Never approve keys holding credentials. A download can make an authenticated request and persist untrusted content. Page fixtures can change application behavior and are observable by the page. Keep QA data and artifact directories separate from personal accounts and production files.
+
+[Clipboard access](docs/deployment.md#local-clipboard-approval) needs local approval per operation. [Approved scripts](docs/deployment.md#approved-scripts-and-test-fixtures) can be selected individually or from a configured directory. Review the code and control the source paths. Clients with both batch and JavaScript privileges can run scripts in `run_steps`. Never treat a client-side batch approval as read-only. The compact catalog groups actions, so a client-level grant of one tool can cover several operations. Use the canonical launch allowlist to restrict them separately.
+
+[Worker maintenance](docs/deployment.md#operator-maintenance) can disrupt sessions and invalidate state. Its confirmation argument records caller intent. Restrict this launch mode to trusted operators. Avoid concurrent clients.
 
 ### WebSocket authentication
 
@@ -87,7 +107,7 @@ The two proofs carry different labels and take the nonces in opposite orders, so
 
 The proofs authenticate the handshake, not the stream that follows: later frames are neither signed nor encrypted. The listener is loopback-only, and a process that can sit between the two ends of a loopback connection is a process running as the user or as root, which the threat model above treats as out of scope.
 
-Bridge protocol 2 does not interoperate with 0.3.x: a 0.3.x extension is told to update, and its token, which it sends in the clear, is only compared. A 0.4 extension dialling a 0.3.x server is closed without a message, because that server cannot parse the new hello. Install matching app and `mcp-safari` versions together.
+Bridge protocol 3 requires a matching server and extension. Earlier versions fail the handshake. Install the CLI and app together and reload previously opened tabs.
 
 The extension is sandboxed, and its only file grant is read access to that `tokens/` directory. It passes a file on to the background script only if the file is a regular file of at most 256 bytes holding a UUID, opened without following a symlink, and only if its name is a canonical port number. Anything else in the directory is skipped. The host app holds no file grants at all. An unknown native message gets a fixed error rather than an echo, and a missing token is reported as a code with no paths in it.
 

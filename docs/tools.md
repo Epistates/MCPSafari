@@ -4,7 +4,11 @@
 
 This reference describes `main`, which may include tools and options not yet in a published release. See [Releases](https://github.com/Epistates/MCPSafari/releases) for the documentation at your installed version.
 
-## Tools (28)
+## Standard tools
+
+The default personal catalog has 28 names. [Compact discovery](deployment.md#compact-tool-discovery) exposes 21 names for the same underlying operations. This reference uses canonical names. Launch policies can narrow both discovery and execution.
+
+Additional tools are opt-in. [Single-origin QA](qa.md) offers `page_fixture`, `site_storage` and `download`. Separate policies enable [clipboard access](deployment.md#local-clipboard-approval), [maintenance](deployment.md#operator-maintenance) or [Apple developer tools](apple-session.md).
 
 ### Diagnostics
 
@@ -18,20 +22,22 @@ This reference describes `main`, which may include tools and options not yet in 
 |-|-|
 | `tabs_context` | List open tabs across every connected Safari profile, with handles, state, and for sites MCPSafari has reached, URLs and titles (see [Website access](#website-access)) |
 | `tabs_create` | Open a new tab, optionally with a URL, in the window of `tabId`, else of the tab pinned with `select_tab`, else in the window in front. With a URL it answers once the page has loaded, as `navigate` does. With `newWindow: true` the tab opens in a new window of its own, offset from the window in front |
-| `close_tab` | Close a tab an agent opened, with `tabs_create` or from a page in such a tab; any other tab is left open and refused with `tab_not_owned` (see [Tab handles](#tab-handles)) |
+| `close_tab` | Close a tab opened by this server run or its [workspace](deployment.md#resume-owned-tabs-after-a-restart) with `tabs_create`. Adopted tabs and popup tabs stay open. |
 | `select_tab` | Pin a tab, and its Safari profile, as the default context for future calls. With `bringToFront`, the default, it also shows the tab in its window and focuses that window within Safari; it doesn't bring Safari in front of another app |
+
+Use `tabs_create` with `background: true` to request an inactive tab. Check `tab.background` in the result. See [inactive tabs](deployment.md#inactive-tabs) for restricted operation and failure handling.
 
 ### Navigation
 
 | Tool | Description |
 |-|-|
-| `navigate` | Go to a URL, or use `back` / `forward` / `reload` actions |
+| `navigate` | Open a URL, go back or forward, or reload. On reload, `bypassCache: true` requests a cache bypass from Safari. |
 
 ### Page reading
 
 | Tool | Description |
 |-|-|
-| `read_page` | Get page content as `text`, `html`, or `snapshot` |
+| `read_page` | Read text, HTML, a snapshot or a [structured report](#scoped-reads-and-revisions). |
 | `snapshot` | Accessibility tree with element UIDs for interaction |
 | `find` | Find elements by CSS selector, visible text or accessible name, or ARIA role (up to 50 matches) |
 
@@ -39,30 +45,36 @@ This reference describes `main`, which may include tools and options not yet in 
 
 | Tool | Description |
 |-|-|
-| `click` | Click by UID, CSS selector, text, or coordinates; `native: true` moves the real macOS pointer there and presses the button |
-| `type_text` | Type into an element with optional `clearFirst` and `submitKey`; `native: true` sends macOS key events |
-| `form_input` | Batch fill form fields (CSS selector → value map) |
-| `select_option` | Select a dropdown option by value or label |
-| `scroll` | Scroll page or element in any direction; the scroll has finished when the call returns |
-| `press_key` | Press key combinations (e.g., `Enter`, `Meta+a`, `Control+c`, or `Meta++` for Command and the `+` key); `native: true` sends a real macOS key event |
+| `click` | Click by UID, CSS selector, text or coordinates. Native mode moves the pointer unless you choose a [direct Accessibility press](native.md). |
+| `type_text` | Type into a control or [verify and replace editor text](assertions.md). Use `perKey` for synthetic key sequences, `native` for macOS key events or `native` with [`axSetValue`](native.md#replace-or-append-plain-text) for replacement, append or a verified selection edit. |
+| `form_input` | Fill fields by CSS selector and optionally submit the verified form. |
+| `select_option` | Select a dropdown option by value or label. Use [`reactSelect`](assertions.md#react-select-model-access) for v5, or `aria` and `open` to inspect or choose rendered options. |
+| `scroll` | Scroll by direction and amount, to `x` and `y`, into view, or through a list. Check [measured results](viewport.md). |
+| `press_key` | Press key combinations (e.g., `Enter`, `Meta+a`, `Control+c`, or `Meta++` for Command and the `+` key). Use `native: true` for foreground key events or add [`axSetValue`](ax-keys.md) for guarded background text edits. |
 | `hover` | Hover to trigger tooltips, menus, or hover handlers (pointer + mouse events); `native: true` moves the real OS pointer for true `:hover` |
-| `drag` | Drag and drop between elements along an interpolated pointer path; `native: true` performs a real macOS mouse drag |
-| `upload_file` | Attach local files to an `<input type="file">` |
+| `drag` | Drag between elements or viewport points. Native mode performs a real macOS mouse drag. |
+| `upload_file` | Attach local files to an `<input type="file">` and [verify previews](assertions.md) with `verifyPreview` or `previewSelector`. Use [`userPicker`](assertions.md#assisted-file-selection) for manual selection or [`nativePicker`](assertions.md#experimental-native-file-selection) for experimental unattended selection. |
 | `drop_file` | Drop local files onto an element |
 
 ### Synthetic and native input
 
 By default, interaction tools send synthetic DOM events. These reach page event handlers, but they do not trigger browser shortcuts, clipboard actions, or CSS `:hover`. Text entry uses setters and editing events that update application state.
 
-Use `native: true` with `type_text`, `press_key`, `hover`, or `drag` when the page needs real macOS input. Safari must already be in front, and the app running the server needs Accessibility permission. While the screen is locked, native input is refused with the retryable `native_input_focus_lost` and nothing sent, because its events could go to the lock screen instead of the page. Native input takes over your keyboard and mouse, so tool descriptions and errors tell agents to ask you before bringing Safari to the front. If you want agents to do that on their own, say so in your agent instructions. Native input checks that the page itself holds focus first, since the keys or pointer would otherwise go to whatever does. Safari's own controls often keep the keyboard while its window is in front, the address bar especially after a new window or a navigation, and nothing a page does can take it back. So when the extension finds the page without focus, the server checks through Accessibility that the window in front is the one holding the agent's tab: the same size, and the title and page address of that tab, which must be the one showing. In a Safari profile other than the default one, the window's title starts with the profile's name, which is allowed for. The window's position isn't compared, because Safari measures it from the top of the window's own display, which on a second display doesn't match the rest of the screen. Then it moves the keyboard into its page the way Tab or VoiceOver does, with no mouse or page events. If the window in front is another one, or another window matches just as well, such as a second maximized window on the same page, it moves nothing and fails. The address goes from the extension to the server only as a SHA-256 digest. A native `click` goes ahead in the agent's window even if the keyboard didn't move, because clicking the page is how a person gives it the keyboard; to type into a particular field, click it with `native: true` first. When the keyboard can't be moved, the retryable `native_input_focus_failed` says where it is (the address bar, the find bar, another Safari window or another application) so the user can be asked to click in the page. Native `type_text` types one character at a time and is not paste, so it is for short input: text over 1,000 characters is refused with `invalid_input`, and `type_text` without `native` is the tool for anything longer. Two checks guard this, and they report differently. The extension's check, made while it prepares the input, is the `native_input_focus_failed` above. The server then checks for itself, before the extension is asked to focus anything and again before typing or pressing a key: that Safari is the frontmost application, and, through Accessibility, that the element holding keyboard focus is inside the page rather than in the address bar or find bar. Either failing is `native_input_focus_lost`, retryable with nothing sent. A native `press_key` asks where the keyboard is only before its key, because a key such as Tab or Command+L can move it out of the page on purpose. Both are checked again before typing, every 16 characters, before a submit key, and after the last character; if focus is lost partway, for instance by Command+L, the call stops and the error says how many characters were delivered, and it is not retryable. Until the submit key, the keyboard must also stay in the page where the typing began. A click in another tab or window mid-text moves it into that page, and the call stops at the next check in the same way. The page after a submit key isn't compared, because a submitted form can load a new one. If Accessibility cannot say where focus is, only the frontmost check applies. A cancelled call stops typing too, and a cancelled drag still releases the mouse button. None of the native tools stalls the server while it waits between events, so calls that are not queued behind it, the read-only ones, are answered in the meantime.
+See [assertions and editors](assertions.md) for verified editor replacement, visible ARIA menus, synthetic context clicks and file paste.
+
+A selected tab supports [direct Accessibility actions](native.md) with `native: true`. Use `click` with `axPress: true` on a visible button, checkbox, radio or eligible same-origin HTTPS link. Identify it by top-frame UID, unique CSS selector or viewport point. For a visible plain text field on HTTPS, use `type_text` with `axSetValue: true` and `clearFirst: true` for replacement. To append, set `clearFirst: false` and supply `axExpectedValue`. These actions have their own checks and never fall back to ordinary pointer or keyboard input. The following requirements apply to ordinary native input.
+
+Use `native: true` with `click`, `type_text`, `press_key`, `hover`, or `drag` when the page needs real macOS input. Safari must already be in front, and the app running the server needs Accessibility permission. While the screen is locked, native input is refused with the retryable `native_input_focus_lost` and nothing sent, because its events could go to the lock screen instead of the page. Native input takes over your keyboard and mouse, so tool descriptions and errors tell agents to ask you before bringing Safari to the front. If you want agents to do that on their own, say so in your agent instructions. Native input checks that the page itself holds focus first, since the keys or pointer would otherwise go to whatever does. Safari's own controls often keep the keyboard while its window is in front, the address bar especially after a new window or a navigation, and nothing a page does can take it back. So when the extension finds the page without focus, the server checks through Accessibility that the window in front is the one holding the agent's tab: the same size, and the title and page address of that tab, which must be the one showing. In a Safari profile other than the default one, the window's title starts with the profile's name, which is allowed for. The window's position isn't compared, because Safari measures it from the top of the window's own display, which on a second display doesn't match the rest of the screen. Then it moves the keyboard into its page the way Tab or VoiceOver does, with no mouse or page events. If the window in front is another one, or another window matches just as well, such as a second maximized window on the same page, it moves nothing and fails. The address goes from the extension to the server only as a SHA-256 digest. A native `click` goes ahead in the agent's window even if the keyboard didn't move, because clicking the page is how a person gives it the keyboard; to type into a particular field, click it with `native: true` first. When the keyboard can't be moved, the retryable `native_input_focus_failed` says where it is (the address bar, the find bar, another Safari window or another application) so the user can be asked to click in the page. Native `type_text` types one character at a time and is not paste, so it is for short input: text over 1,000 characters is refused with `invalid_input`, and `type_text` without `native` is the tool for anything longer. Two checks guard this, and they report differently. The extension's check, made while it prepares the input, is the `native_input_focus_failed` above. The server then checks for itself, before the extension is asked to focus anything and again before typing or pressing a key: that Safari is the frontmost application, and, through Accessibility, that the element holding keyboard focus is inside the page rather than in the address bar or find bar. Either failing is `native_input_focus_lost`, retryable with nothing sent. A native `press_key` asks where the keyboard is only before its key, because a key such as Tab or Command+L can move it out of the page on purpose. Both are checked again before each character, between Select All and Delete, before a submit key, and after the last character. If focus is lost partway, for instance by Command+L, the call stops and the error says how many characters were delivered, and it is not retryable. Until the submit key, the keyboard must also stay in the page where the typing began. A click in another tab or window mid-text moves it into that page, and the call stops at the next check in the same way. The page after a submit key isn't compared, because a submitted form can load a new one. Native keys require verified page focus. Typing also requires a stable page identity and refuses fields identified as sensitive. Use synthetic input in those fields. A cancelled call stops typing too, and a cancelled drag still releases the mouse button. None of the native tools stalls the server while it waits between events, so calls that are not queued behind it, the read-only ones, are answered in the meantime.
 
 Native `press_key` refuses shortcuts that quit, close, hide, or leave Safari, that switch windows or Spaces, go full screen or show the desktop, that take a screenshot or open a file or print sheet or Settings, that move the keyboard into the menus, the toolbar or another window, that turn Dock hiding, full keyboard access, VoiceOver or Zoom on or off or change how Tab moves focus, or that lock, log out, or empty the Trash, with `invalid_input` and nothing sent. A real key event cannot be told apart from yours, so there is no page to contain it. A combination is refused when it holds Command plus Q, W, H, M, O, S, P, Tab, Space, `` ` `` or a comma; Command plus F5; Control plus Space, an arrow key, F1, F2, F4, F5, F6, F7, or F8; Command and Option plus Escape, D or 8; Control and Command plus F; Command and Shift plus Delete, Backspace, 3, 4, 5, or /; or the F3 or F11 key. Extra modifiers do not get around it, so Command+Shift+Q and Control+Command+Q are refused too. The check is made twice, on the key you named and on the key that will be posted. A Command shortcut is read from the ASCII-capable keyboard layout, as macOS does, so `Meta+c` is Copy on a Russian layout; it is the key that layout calls `c` that is posted, and the refusal list applies to what that key means. Use `close_tab` to close a tab, or omit `native` to send the key to the page only. Native click, hover and drag move your real pointer. The server places each point from where Accessibility shows the agent's page, scaled by the zoom Safari shows that page at, so it lands where it aims on every display and at any page zoom. Safari's own idea of a window's position is measured from the top of the display the window is on, which is wrong for a second display that isn't level with the main one. A window Safari has just opened can take a moment to show up in Accessibility with its page, so when the server can't find the agent's window or its page there, or the window in front isn't the agent's yet, it looks again for about a second before refusing. It doesn't wait when another window matches the agent's just as well. Before the first pointer event, the server finds the topmost window at each target point, including the Dock and the menu bar, and refuses with `native_input_focus_lost` and nothing sent unless it's the window holding the agent's tab, so neither another app's window nor another Safari window over the page can receive the click. A native `click` moves the pointer to the target the way native hover does, checks the point again, then presses and releases the left button there (twice, numbered as one double click, with `doubleClick`). Running JavaScript does not make an event trusted.
 
 Every tool that is not read-only runs one at a time, in the order the calls arrive: that is all of them except `status`, `tabs_context`, `snapshot`, `read_page`, `find` and `wait`. The extension focuses a tab or element and the server then acts on it, and a parallel call that moved focus in between would send the keystrokes or the click somewhere else. `tabs_create` activates the new tab, `close_tab` hands focus to another, and a click can raise a window, so the rule is the tool's annotation rather than a list of the ones known to matter. `read_console` and `read_network` are in it too, because `clear` empties what they read. The read-only tools run alongside everything. A `run_steps` batch holds its place once for all its steps, so another call waits for the whole batch rather than slipping in between two steps.
 
+A server run accepts up to 64 queued calls behind its active action. Excess actions return retryable `server_busy` before dispatch. The `run_steps` timeout includes queue time. A retryable `batch_timeout` while waiting means no step was sent. After dispatch, inspect completed steps before deciding how to recover.
+
 Native input also waits for you. A native call made within 5 seconds of your last key press, click, pointer move or scroll fails with the retryable `native_input_user_active` and sends nothing, because it would bring Safari to the front and mix its keys with yours. Events the servers posted themselves don't count, so an agent can click a field and type into it straight after. Native typing also stops if you move the mouse, click or scroll partway through, before your click can move the keyboard, and the error, which isn't retryable, says how many characters went out. Your key presses during the typing can't be told apart from the agent's, so it's the pointer that stops it.
 
-Several servers can run at once, one per MCP client, and they share your one keyboard and pointer. Native input therefore also takes a lock that is shared between servers, so two of them never type or move the pointer at the same time. A call that cannot get it within 30 seconds fails with the retryable `native_input_busy` and nothing sent. Calls that can move the keyboard to another page wait for that lock too: `tabs_create`, `select_tab`, `close_tab` and `screenshot`, from any server. Otherwise another agent opening a window, switching tabs or closing the tab being typed into mid-text would move the keyboard, and the rest of the text would go into another page. Such a call that cannot get in within 30 seconds fails with the same `native_input_busy` and does nothing. They don't wait for each other.
+All servers share the keyboard and pointer. Native input takes an exclusive lock. Other calls that can change a page, window or focus take a shared lock. A busy lock can result in `native_input_busy` before dispatch. Reads can continue. A batch locks each native step separately. Avoid concurrent writes to the same user tab.
 
 ### Dialogs
 
@@ -74,9 +86,9 @@ Several servers can run at once, one per MCP client, and they share your one key
 
 | Tool | Description |
 |-|-|
-| `screenshot` | Capture the visible tab area as a PNG image, with viewport, scale, page visibility, and window focus; `uid`/`selector` crop to one element plus `padding` CSS px, `scale` shrinks the PNG, and `filePath` saves it to disk and returns the path instead of inline image data; the path must end in `.png` and may replace only a file that is already a PNG |
+| `screenshot` | Capture the viewport, crop to a `uid` or `selector` with optional CSS pixel `padding`, or request `fullPage`. Use `scale` to reduce resolution. PNG is the default and accepts an optional `.png` file path. [Visual PDF](full-page.md#save-a-visual-pdf) requires `format: "pdf"` and a new `.pdf` file path. |
 
-A screenshot saved with `filePath` is written to a temporary file beside the destination and renamed into place, so a failure leaves the previous file untouched. A new file is created readable by its owner only (`0600`), and an existing PNG keeps its mode. A destination that exists and is not a regular file that begins with the PNG signature, such as `~/.zshrc` renamed to end in `.png` or a symlink, is refused rather than replaced, as is anything inside MCPSafari's token directories.
+A PNG saved with `filePath` is written to a temporary file beside the destination and renamed into place, so a failure leaves the previous file untouched. A new file is created readable by its owner only (`0600`), and an existing PNG keeps its mode. A destination that exists and is not a regular file that begins with the PNG signature, such as `~/.zshrc` renamed to end in `.png` or a symlink, is refused rather than replaced, as is anything inside MCPSafari's token directories.
 
 ### JavaScript
 
@@ -91,34 +103,36 @@ If a site's Content Security Policy blocks string evaluation, the tool runs the 
 | Tool | Description |
 |-|-|
 | `read_console` | Read console messages with level and regex filtering |
-| `read_network` | Read captured XHR/fetch requests or opt-in resource timings with type, URL-regex, and count filtering |
+| `read_network` | Read captured XHR/fetch requests or resource timings. Use [header checks and cursors](events.md) for detail. |
 
 Console and network capture run in the page's JavaScript context. Pages can observe or change this data, so it is not an independent record of browser activity.
 
 `read_network` with `type: "resource"` reports PerformanceObserver timings. Entries have no HTTP status or request/response headers. Capture does not include WebSocket traffic or redirect chains. For cross-origin resources without `Timing-Allow-Origin`, byte counts and connection timings are zeroed and marked `timingRestricted: true`; `startTime` and `duration` remain available.
 
+For approved JavaScript files, configure [the script library](deployment.md#approved-scripts-and-test-fixtures) and pass a startup script name or a permitted filename to `javascript_tool`.
+
 ### Window
 
 | Tool | Description |
 |-|-|
-| `resize_window` | Resize the browser window; `width` and `height` are both required, positive integers of at most 10,000 |
+| `resize_window` | Request outer dimensions, target a [measured viewport](viewport.md), restore a previous size or measure safe-area insets. |
 
 ### Cookies
 
 | Tool | Description |
 |-|-|
-| `clear_cookies` | Remove every cookie whose domain is `domain` or a subdomain of it, HttpOnly and Secure ones included, in one Safari profile; returns `{removed: n}` |
+| `clear_cookies` | [Expire one confirmed target, clear host-only cookies or clear a domain and its subdomains](clear-cookies.md) in one profile, including HttpOnly and Secure cookies. |
 
-`clear_cookies` is for switching accounts on a site or identity provider that remembers the last one in a cookie page JavaScript cannot delete. `domain` is required and must be a bare hostname such as `idp.example.com`: no scheme, port, path, wildcard or leading dot, and a single label other than `localhost` is refused, so there is no way to clear every site. A public suffix is refused too, such as `co.uk` or `github.io`, because unrelated sites share it; the check uses the Public Suffix List, private section included, which the extension carries. A cookie set for a parent domain (`.example.com` when asked for `idp.example.com`) is left alone. It uses the WebExtension `cookies` API, so it clears the cookie store of the Safari profile it runs in and no other; a `tabId` picks that profile, as it does for `tabs_create`, and otherwise the selected profile is cleared. No tab is touched, so it works with no tab open on the site. Safari's default cookie store is not the profile's, so the cookies are read from and removed in the store that holds the profile's tabs; a profile with no tab open fails with `no_cookie_store`. Only the count comes back; cookie names and values never leave the extension.
+`clear_cookies` is for switching accounts on a site or identity provider that remembers the last one in a cookie page JavaScript cannot delete. For bulk deletion, the top-level `domain` must be a bare hostname such as `idp.example.com`: no scheme, port, path, wildcard or leading dot, and a single label other than `localhost` is refused, so there is no way to clear every site. A public suffix is refused too, such as `co.uk` or `github.io`, because unrelated sites share it; the check uses the Public Suffix List, private section included, which the extension carries. A cookie set for a parent domain (`.example.com` when asked for `idp.example.com`) is left alone. It uses the WebExtension `cookies` API, so it clears the cookie store of the Safari profile it runs in and no other; a `tabId` picks that profile, as it does for `tabs_create`, and otherwise the selected profile is cleared. No tab is touched, so it works with no tab open on the site. Safari's default cookie store is not the profile's, so the cookies are read from and removed in the store that holds the profile's tabs; a profile with no tab open fails with `no_cookie_store`. Only the count comes back; cookie names and values never leave the extension.
 
-The `cookies` API reaches only sites the extension has host access to, and asking about one without it is not an error: it finds nothing. Safari judges that by the cookie's own domain, not by the sites it is sent to: with only `en.wikipedia.org` granted, the host-only cookies of `en.wikipedia.org` are removed but one set for `.wikipedia.org` is not seen, although the page still receives it. An identity provider that sets its session for a parent domain therefore needs that domain granted too, or **Always Allow on Every Website**. So a result for a domain MCPSafari has not reached in this profile, at that domain or a parent of it, also carries `"access": "not_granted"` and an `accessHint`, as `tabs_context` does, whatever the count: the cookies removed may be a reached subdomain's, with the domain's own still in place. A site reached at `idp.example.com` covers `login.idp.example.com`, because Safari grants a site with its subdomains, but not the other way round. If Safari doesn't answer the cookie lookup within 10 seconds, the call fails with `cookies_not_responding` before anything is removed, and can be retried. A cookie Safari refuses to remove is counted in `failed` beside `removed`; when none could be removed, Safari's reason is the error.
+For bulk deletion the `cookies` API reaches only sites the extension has host access to, and asking about one without it is not an error: it finds nothing. Safari judges that by the cookie's own domain, not by the sites it is sent to: with only `en.wikipedia.org` granted, the host-only cookies of `en.wikipedia.org` are removed but one set for `.wikipedia.org` is not seen, although the page still receives it. An identity provider that sets its session for a parent domain therefore needs that domain granted too, or **Always Allow on Every Website**. So a result for a domain MCPSafari has not reached in this profile, at that domain or a parent of it, also carries `"access": "not_granted"` and an `accessHint`, as `tabs_context` does, whatever the count: the cookies removed may be a reached subdomain's, with the domain's own still in place. A site reached at `idp.example.com` covers `login.idp.example.com`, because Safari grants a site with its subdomains, but not the other way round. If Safari doesn't answer the cookie lookup within 10 seconds, the call fails with `cookies_not_responding` before anything is removed, and can be retried. A cookie Safari refuses to remove is counted in `failed` beside `removed`; when none could be removed, Safari's reason is the error.
 
 ### Utility
 
 | Tool | Description |
 |-|-|
-| `run_steps` | Run up to 10 interaction or wait steps sequentially, stopping on the first failure |
-| `wait` | Wait for a duration, CSS selector, or text to appear |
+| `run_steps` | Run up to ten allowed steps in order, stopping on the first failure. |
+| `wait` | Check a [selector assertion](assertions.md), wait for a duration, state, text, URL change, matching response, network inactivity or new tab. |
 
 ## Usage
 
@@ -149,6 +163,9 @@ A snapshot also stops 30 levels below the page's `<body>`, and marks that cut th
 
 ### Tab handles
 
+Tabs created by this build have a per-run lease. Other server runs cannot select, act on or close a leased tab through tab-targeted tools. `select_tab` with `release: true` removes the lease and close permission, leaving the tab open. In adopted mode, call `select_tab` with `adopt: true` on an existing tab before using it. [Launch policies](deployment.md#launch-policies) describe the boundaries. Managed and private listings withhold titles and URLs and report `access: "unknown"`. Personal listings may show historical grant evidence.
+
+
 `tabId` is a handle such as `p0t5`, meaning tab 5 of profile 0. Read handles out of `tabs_context` rather than composing them.
 
 Safari runs a separate, complete instance of the extension in every profile, and each instance numbers its own tabs, so tab 5 names a different page in each one. The handle carries the profile the way an element UID carries its frame. Omit `tabId` to act on the selected tab of the selected profile.
@@ -157,7 +174,7 @@ A call that names no tab acts on the selected tab, and its follow-ups stay on th
 
 The tab `select_tab` pins belongs to the MCP client that pinned it. When two clients run two servers at once, each has its own pin, and one client's `select_tab` does not change where the other's calls with no `tabId` land. A pin also ends with the server that made it: a server started later on the same port begins with none, rather than inheriting the last one's tab.
 
-`close_tab` closes only a tab an agent opened with `tabs_create`, in a new window or not and for any server. A tab that a page opens, such as a sign-in popup or a link with `target="_blank"`, counts as the user's even when the page is an agent's, because Safari doesn't say which tab opened it. Any other tab may be the user's and hold something they typed and haven't saved, so it is left open and the call fails with `tab_not_owned` and `ask_user`, which is not retryable: ask the user to close it. When `tabs_create` with `newWindow: true` fails because it couldn't tell which tab is in the window it opened, that tab counts as an agent's only if Safari named the new window and reports the tab within a few seconds, so `close_tab` may refuse it: ask the user to close the window. `select_tab` and `navigate` don't make a tab an agent's. MCPSafari keeps this record until Safari quits or MCPSafari is updated or switched off, so tabs opened before this version, or before Safari last restarted, count as the user's. A `close_tab` on a tab that has already closed fails with `tab_closed`.
+`close_tab` closes only a tab this server run or its configured workspace opened with `tabs_create`. A tab that a page opens, such as a sign-in popup or a link with `target="_blank"`, stays under user control even when the opener is verified. Any other tab may be the user's and hold something they typed and haven't saved, so it is left open and the call fails with `tab_not_owned` and `ask_user`, which is not retryable: ask the user to close it. When `tabs_create` with `newWindow: true` fails because it couldn't tell which tab is in the window it opened, that tab counts as an agent's only if Safari named the new window and reports the tab within a few seconds, so `close_tab` may refuse it: ask the user to close the window. `select_tab` and `navigate` don't make a tab an agent's. MCPSafari keeps this record until Safari quits or MCPSafari is updated or switched off, so tabs opened before this version, or before Safari last restarted, count as the user's. A `close_tab` on a tab that has already closed fails with `tab_closed`.
 
 Naming a profile that is not connected fails with `profile_not_connected` rather than falling back to another one, because answering from a different browser window is worse than refusing.
 
@@ -206,7 +223,7 @@ MCPSafari doesn't read inside closed shadow roots. A visible custom element with
 
 Iframe content is readable and clickable. `snapshot` returns the whole tab as one tree, hanging each frame's document on the `<iframe>` that hosts it, and `find` searches every frame, top frame first, with its 50 matches counted across the whole page.
 
-No tool takes a frame argument. A UID names the frame that minted it (`f3e12` is element 12 in frame 3), so targeting by UID routes automatically; targeting by selector or text searches frames in order, top frame first. That includes `drag` by `fromSelector` and `toSelector`, and `form_input`, which fills the first frame holding any of its fields. A drag between elements in two different frames is refused with `invalid_input`, because one gesture can't cross from one document into another. Frames are matched to their host `<iframe>` by the frame id Safari gives the element, or by resolved `src` where it gives none, and a frame whose host cannot be identified, such as one inside a closed shadow root, is attached to the parent tree and counted in `unmatchedFrames` rather than dropped. In Safari 18.4 and later, frames with no address of their own are read too: `srcdoc`, `data:` and `blob:` frames, and an `about:blank` frame a page writes into, which is how editors such as TinyMCE and CKEditor 4 are built. Earlier versions of Safari don't run extension scripts in them, so MCPSafari can't read them there.
+For tools that accept `frameId`, specify one nonnegative frame number to restrict the operation. A UID names the frame that minted it (`f3e12` is element 12 in frame 3), so targeting by UID routes automatically. Ordinary selector and text actions without frame restrictions search frames in order, top frame first. Strict locators operate in one frame. That includes `drag` by `fromSelector` and `toSelector`, and `form_input`, which fills the first frame holding any of its fields. A drag between elements in two different frames is refused with `invalid_input`, because one gesture can't cross from one document into another. Frames are matched to their host `<iframe>` by the frame id Safari gives the element, or by resolved `src` where it gives none, and a frame whose host cannot be identified, such as one inside a closed shadow root, is attached to the parent tree and counted in `unmatchedFrames` rather than dropped. In Safari 18.4 and later, frames with no address of their own are read too: `srcdoc`, `data:` and `blob:` frames, and an `about:blank` frame a page writes into, which is how editors such as TinyMCE and CKEditor 4 are built. Earlier versions of Safari don't run extension scripts in them, so MCPSafari can't read them there.
 
 A frame that will not answer at all is named in `unreachableFrames` on the root of the snapshot, one entry per frame with its `frameId` and `origin` (`null` for `about:` and sandboxed frames, which have no origin to grant). The key is absent when every frame answered. The usual cause is website access: **Always Allow on This Website** covers the top-level page only, so a page with third-party frames reads as top-frame-only until the broad grant is given. Treat a non-empty list as a partial page, since the tree is otherwise indistinguishable from a complete one.
 
@@ -264,15 +281,15 @@ Every successful tool result includes an object in `structuredContent`, alongsid
 | `read_console`, `read_network` | `messages`, `requests` respectively |
 | `javascript_tool`, interaction and navigation tools | `result`; interactions can additionally return `wait`, `trace`, and `snapshot` when requested and supported |
 | `wait`, `resize_window` | `wait`, `window` respectively |
-| `clear_cookies` | `cookies` with `removed`, `failed` when Safari refused some removals, and `access` and `accessHint` when the domain is not known to be granted |
-| `screenshot` | `screenshot` metadata, including MIME type, byte count, scale, available capture context, and `filePath` when saved; PNG bytes remain in the image block or file |
+| `clear_cookies` | `cookies` with `removed` and a verified `exact`, `pageRoot` or `hostOnly` flag for scoped deletion. Bulk results include `removed`, `failed` when Safari refused some removals, and `access` and `accessHint` when the domain is not known to be granted |
+| `screenshot` | `screenshot` metadata, including MIME type, byte count, scale, available capture context, and `filePath` when saved; PNG bytes remain in the image block or file and visual PDF output is file-only |
 | `run_steps` | `results`, `completedSteps`, `failedStep`, plus requested `trace` and `snapshot`; each completed step includes its own structured result |
 
-`read_page` text and HTML always remain strings, including literal `42`, `null`, `{}`, or `[]`. Snapshot format returns data. `javascript_tool` decodes JSON primitives as their actual types; legacy replies carrying explanatory text (such as an isolated-world fallback note) remain strings so that context is preserved.
+`read_page` text and HTML remain strings even for literal JSON. `javascript_tool` returns the typed value in `result` and reports `world`, `kind` and any `warning` separately. JavaScript undefined has `kind: "undefined"` and a null placeholder. A missing execution envelope fails because the page may have run the code without returning a cloneable result.
 
 Any result from a page that wasn't showing when it answered, success or failure, also carries `"pageVisibility": "hidden"` beside its payload (see [Hidden pages](#hidden-pages)). The key is absent when the page was showing.
 
-No `outputSchema` is declared yet. Result shapes are documented here and covered by protocol-level tests, but may evolve before 1.0. Clients should ignore unknown fields. A future declared schema will require every corresponding result to conform.
+Set `MCP_SAFARI_OUTPUT_SCHEMAS=1` to advertise version 1 result envelopes. Page-provided fields can vary. Clients should ignore unknown fields.
 
 ### Failures
 
@@ -306,11 +323,60 @@ A `malformed_response` means Safari did answer and the answer could not be read,
 
 Every enabled profile is driven from the same server. `tabs_context` asks all of them and returns one merged listing, and each tool call goes to the profile its handle names.
 
-`status` lists the connected profiles: `handle` is the `p0` prefix their tabs carry, `id` is the opaque `SFExtensionProfileKey` UUID Safari assigns (`default` for the default profile), and one profile is marked `selected`, which is where a call naming no tab lands. Safari exposes no profile *name* to an extension and no way to ask which profile is frontmost, so the default is the default profile when it is connected, then the earliest to connect. `select_tab` moves it, and it falls through to the next profile if the pinned one goes away.
+`status` lists connected Safari profiles by handle and opaque ID. Before explicit selection the default profile wins, then the earliest connected profile. `select_tab` pins its profile. If that profile disconnects, `pinnedProfile` stays set and no connected profile is selected. An implicit action waits for the pinned profile or returns `profile_not_connected`. A closed tab stays selected and returns `tab_closed` on subsequent attempts. Call `tabs_context` and explicitly select a replacement. Profile numbers are local to one server run.
 
 A profile that fails to answer `tabs_context` is named in the result rather than dropped, so a short listing is not mistaken for a closed tab.
 
+### Strict actions and event evidence
+
+See [locators and editors](locators.md) for `role`, `name`, `scope`, `frameId` and `actionTimeout`. [Event expectations](events.md) arm before dispatch. With `includeSnapshot: true`, pass `snapshotRevision` to receive a structural follow-up under `structuredContent.snapshot`. Use an unscoped default baseline for the same tab and frame. Changing scope resets the baseline. A batch accepts these options at its top level.
+
+[Apple tools](apple-session.md) are discovered separately when enabled. Their results and schemas are specific to the developer session.
+
+### Scoped reads and revisions
+
+Use `read_page` with a `format` from the following table for focused QA without evaluating scripts.
+
+| Format | Returned data |
+| --- | --- |
+| `forms` | Up to 200 non-hidden-type controls, including UID, tag, type, required, disabled and read-only state. Includes labels and form associations while omitting entered values. CSS-hidden controls can appear. |
+| `style` | Supply a CSS `selector` matching exactly one element. Returns its viewport rectangle and common computed styles. Select specific `properties` or request a larger sample with `details`. |
+| `viewport` | Layout and visual viewport dimensions in CSS pixels, scroll extent, device pixel ratio, standalone display and reduced motion state where available. |
+| `storage` and `compatibility` | [Aggregate storage, WebKit feature support and bounded markup observations](inspection.md). |
+| `performance` | Navigation milestones, resource counts and [buffered performance estimates](inspection.md). |
+| `css` and `pwa` | Bounded per-stylesheet selector sampling and passive application metadata checks. |
+| `options` | Open ARIA listbox choices using a `selector`. See [assertions and editors](assertions.md). |
+| `images` | Up to 200 images with UID, source, alt, dimensions, loading, completion and visibility indicators. |
+| `analysis`, `metadata` | [Page summary, link and image counts, social fields and optional structured data](inspection.md). |
+| `frames` | Up to 200 frame and parent IDs for the entire tab. Use `details` for granted, verified URLs and text lengths. Origins for sites without known grants are withheld. Omit `frameId`. Unavailable with passive or origin-restricted policies. |
+
+
+`snapshot`, `read_page`, `find`, `javascript_tool` and selector or text waits accept a nonnegative `frameId`. Frame zero is the top document. An element UID embeds the frame number between `f` and `e`. Pass the UID unchanged when acting. Its remaining digits identify a document and element. If a page or frame reloads, get new UIDs.
+
+Use `find` with `{"role":"button","name":"Save","unique":true}` to require a single visible match with an exact accessible name. A partial cross-frame search cannot establish uniqueness. Use `expectRole`, `expectName` and `expectOrigin` with synthetic UID-based click, hover, typing and option selection to refuse a recycled target. These compare page-derived properties at resolution time.
+
+`read_page` with `links` returns up to 200 names and redacted links, target, rel, nofollow and external origin indicators. An optional `filter` matches a case-insensitive substring of the reported name or URL after redaction within the sample. `tables` returns up to 50 rows in DOM order, each with up to 50 cells. Parallel `rows` entries identify table membership, header cell positions and row and column spans. Both formats return `items` and `truncated`. Use `maxNodes` to lower the count for links, images or table rows. `metadata` includes title, language, description, selected social card fields and the presence of JSON-LD. Review page data before sharing it.
+
+A snapshot with `selector` reads a subtree of one frame, defaulting to the top frame. `interactive: true` filters the bounded tree to common controls and their ancestors. Standard snapshots still include accessible subframes. To compare revisions, make these calls using the same scope and tab.
+
+1. Call `snapshot` with `{"tabId":"p0t5","revision":"new"}`. Save `structuredContent.snapshot.tree` and `revision`.
+2. Pass that revision to the next snapshot. The result has a new revision, `base` and `changes`. Inserts and moves use final parent UID and zero-based index. Updates replace the node fields. Removals identify the old UID. Apply the changes as one set.
+3. A reset returns a replacement tree. For at least 32 operations, the extension returns `reset: "replacement"` when the full result is as short or shorter in JSON characters. Replace the cached tree and continue with its new revision. Incomplete snapshots have no usable revision. The extension keeps at most four recent baselines per profile in memory. Navigation, scope changes, eviction or worker restart can invalidate a baseline. Redacted content cannot establish that a sensitive value stayed the same.
+
+### Waiting and recovery
+
+Synthetic `click`, `press_key`, `type_text`, `form_input` and `select_option` accept `settle: "dispatch"` to skip the normal navigation watch for known same-page actions. Pair it with a concrete postcondition such as `waitForSelector`. For actions that may navigate, keep the default.
+
+Choose one condition for `wait`. Selector states are `attached`, `visible` and `enabled`. Visibility checks layout rectangles and CSS visibility. `urlContains` tests the redacted top-level URL. See [network cursors, response waits and new tabs](events.md) and [full-page PNG and visual PDF capture](full-page.md).
+
+After dispatch, a disconnect (`outcome_unknown`), bridge timeout or unresponsive extension includes `operationId` and disables automatic retry. Ask `status` with that ID to check the most recent 128 extension replies for each live profile connection. A receipt says whether the handler returned or failed. It cannot prove a transaction committed or rolled back. Worker restarts, connection replacement or eviction may leave the state unknown. Inspect the page before deciding whether to repeat any action.
+
+`read_console` returns records with a document-specific `cursor`. Pass the last cursor as `after` to continue. A final `more: true` means there is another page. `evicted` counts capacity losses. Clearing removes returned records from the shared page buffer, so prefer cursors for multiple clients. Capture summarizes objects and skips ordinary accessors and serialization hooks. Page scripts and proxies can still influence diagnostics.
+
 ### Form filling
+
+`strict: true` on synthetic edits verifies readback after a render turn. Batches default to strict edits. An explicit `strict: false` allows partial forms. A strict error can leave earlier edits in place and reports available per-field states without echoing values. Synthetic typing checks readback before a submit key even in permissive mode. Verify the final application state separately for delayed saves.
+
 
 Use `form_input` to fill multiple fields at once:
 
@@ -343,6 +409,8 @@ A `<select>` takes the option it names, by value or else by label, the same way 
 ```json
 { "selector": "#dropzone", "filePaths": ["/tmp/a.pdf", "/tmp/b.pdf"] }
 ```
+
+Use a UID or a selector matching a single element in its frame. The extension binds the original input or drop target before sending file chunks, rechecks its identity before delivery and refuses a changed delivery method. For uploads it checks the assigned file count, names, MIME types and sizes before sending events. This cannot verify server acceptance. A site requiring the native macOS file chooser still needs manual interaction.
 
 The server reads only the paths you name, infers each MIME type from the file extension (override with `mimeType`), and sends the bytes to the page. `upload_file` accepts the input itself, its `<label>`, or a wrapper containing it, then fires `input` and `change`; `drop_file` dispatches `dragenter`, `dragover`, and `drop` with a `DataTransfer` holding the files, and finds a drop zone inside an open shadow root like any other. Up to 10 files and 512 MB total per call, which covers an App Store app preview. The target is checked before any of a file is sent, so a call aimed at the wrong element fails at once. The files then go to the page's frame in 4 MB pieces, where the extension holds them out of the page's reach, and the page is handed them only when all of them have arrived. A file that changes while it is being sent is refused rather than sent as a mix of two versions. If the page reloads or navigates while the files are on their way, the call fails with the retryable `file_transfer_lost`. Files inside MCPSafari's own token directories are refused, however the path is spelled or linked, including through a hard link, because the token is what authenticates the bridge; `navigate` and `tabs_create` refuse `file:` URLs into them for the same reason. They take a `file:` URL only as `file:///` and an absolute path (or `file://localhost/`), with no backslash in the path, since Safari reads that as a slash, and send it with any `.` and `..` segments already resolved.
 
@@ -394,7 +462,34 @@ A trace watches the page from the start of the call until the call stops it. A c
 
 ### Bounded action batches
 
-Use `run_steps` for a fixed sequence of existing interactions and waits with a shared default tab:
+Use `run_steps` for a fixed sequence with a shared default tab. Use the canonical names listed in the current step schema. You can mix actions and waits with `find`, `read_page` and approved single-key `site_storage` calls. A batched read limits `maxChars` to 20,000 for formats that use this budget. Use `includeSnapshot` for a final snapshot. Run bulk reads, imports, exports and clearing separately.
+
+A successful `tabs_create` or `select_tab` switches the default for subsequent untargeted steps and the final snapshot. The outer `tabId` supplies the initial target. A mid-batch selection needs an explicit handle or a step reference. For a mid-batch creation, supply a source or establish a default with the outer handle or an earlier creation or selection. Tab changes exclude tracing, adoption and release.
+
+Use `tabFrom` beside `tool` for a one-step override. Its zero-based index must name a previous creation, selection or action with `expectNewTab: true`. Do not also supply `arguments.tabId`. The host accepts only a verified profile-qualified tab from that step. Arbitrary script output and unverified popup observations cannot supply targets. If the tab cannot be confirmed, the batch stops. A popup stays under user control.
+
+For example, open a second tab in the first tab’s window, read both, then close both owned tabs.
+
+```json
+{"steps":[
+  {"tool":"tabs_create","arguments":{"url":"https://example.org/"}},
+  {"tool":"tabs_create","arguments":{"url":"https://example.com/"}},
+  {"tool":"read_page","tabFrom":0,"arguments":{"format":"analysis"}},
+  {"tool":"read_page","arguments":{"format":"analysis"}},
+  {"tool":"close_tab","tabFrom":1},
+  {"tool":"close_tab","tabFrom":0}
+]}
+```
+
+Use `close_tab` only at the end, without a final snapshot. For multiple closes, reference a different creation in each close. Cleanup steps are ordinary steps. After an earlier failure inspect the returned handles and clean up any remaining tabs.
+
+When `javascript_tool` is enabled it also runs inside batches. The host resolves approved files before the first action and rejects script results over 65,536 bytes after execution. Treat batch approvals as permission to run all listed steps, including scripts.
+
+```json
+{"steps":[{"tool":"tabs_create","arguments":{"url":"https://example.com"}},{"tool":"read_page","arguments":{"format":"analysis"}},{"tool":"close_tab"}]}
+```
+
+To trace an existing tab and capture the final state, use a separate batch.
 
 ```json
 {

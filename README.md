@@ -11,17 +11,41 @@ Your agent starts with your existing logins, cookies, and history. Open a signed
 - Test your site in Safari. Let your agent check forms, menus, and drag-and-drop in the browser your Safari users will see.
 - Target elements by UID (from a snapshot), CSS, text, or coordinates. Fill React forms with setters that update application state.
 - Check what happened. Read console and network activity, and save screenshots to disk for review without filling the agent's context with image data.
-- Run DOM tasks in the background. Native typing, key presses, clicks, hover, and drag need Safari in front and Accessibility permission, and wait until you've stopped using the keyboard and mouse.
+- Run DOM tasks in the background. [Direct Accessibility actions](docs/native.md) can activate a control by UID or viewport point and [edit a verified selection](docs/ax-keys.md) without raising Safari. Real keyboard and pointer events require foreground Safari. All native actions require Accessibility permission and an idle keyboard and mouse.
 - Run several agents at once. Each MCP client starts its own server, and they share your Safari: they take turns at the keyboard and pointer, and each can work in a window of its own.
+- [Build a client setup](docs/profiles.md#create-a-setup-in-the-companion-app) in MCPSafari → Profiles. Save it locally, copy an MCP server entry or prepare a CLI profile. Use **Block automation** in the toolbar to exclude a host from direct MCP requests.
 - Use every Safari profile. Tabs are named by handles such as `p0t5`, which say which profile a tab is in, so an agent can work in another profile while you keep using yours.
-- Switch accounts on a site. `clear_cookies` removes one site's cookies in a profile, sign-in cookies included.
-- Read results as data. Every result carries structured content alongside its text, so an agent doesn't have to parse prose.
+- Use [`clear_cookies`](docs/clear-cookies.md) to expire one cookie, clear host-only cookies or clear a domain and its subdomains in one profile.
+- Read results as data. By default, extension tool results carry structured content alongside their text, so an agent doesn't have to parse prose.
 
 QA on real sites has shaped the tools, including fixes for [menus that ignored clicks](https://github.com/Epistates/MCPSafari/pull/74) and [drop zones that missed files](https://github.com/Epistates/MCPSafari/pull/75).
 
 Built with Swift and a Manifest V3 Safari extension. Requires macOS 14+ and Safari 17+. Xcode is only needed to build from source.
 
-## MCPSafari or Safari's built-in MCP server?
+### Changes on main
+
+The 0.5.0 release candidate uses bridge protocol 3. Install the app and CLI from the same build and reload open pages. Existing releases use their own [versioned instructions](https://github.com/Epistates/MCPSafari/releases).
+
+- [Scoped snapshots and revisions](docs/tools.md#scoped-reads-and-revisions) track moved and changed elements across calls.
+- [Response and popup waits](docs/events.md) and [full-page screenshots and visual PDFs](docs/full-page.md) help verify the outcome of an action.
+- [Launch policies](docs/deployment.md#launch-policies) control tool access, tab ownership and local files.
+
+For delegated work, start with `MCP_SAFARI_MODE=owned` and an explicit origin list. The default personal mode can operate on existing tabs. Set [`MCP_SAFARI_CATALOG=compact`](docs/deployment.md#compact-tool-discovery) to expose the same standard actions through 21 names. For example, `tabs` takes a list, create, select or close action. Existing names remain callable.
+
+- [Assertions and editors](docs/assertions.md) cover state checks, model updates and open ARIA menus.
+- [Inactive tabs](docs/deployment.md#inactive-tabs), [measured viewport sizing](docs/viewport.md) and [test fixtures](docs/qa.md) support dedicated test runs.
+
+A trusted launcher can [resume owned tabs](docs/deployment.md#resume-owned-tabs-after-a-restart) after a server restart in the same Safari session. Use [preflighted batches](docs/tools.md#bounded-action-batches) to create a tab, inspect a page and close the tab in one request. See [direct presses and text replacement](docs/native.md) for the requirements and limits of direct Accessibility actions.
+
+## Use both Safari sessions from one client
+
+Set `MCP_SAFARI_APPLE=1` to opt into experimental [Apple developer tools](docs/apple-session.md) alongside MCPSafari. Existing tools stay in your signed-in profiles. Names beginning with `apple_` use a separate Safari developer session. The host keeps their credentials and actions separate.
+
+- [Strict locators](docs/locators.md) check a unique target before dispatch. [Action expectations](docs/events.md) observe a popup or response in the same call.
+- [Passive inspection](docs/inspection.md) reports storage counts, CSS support and bounded markup checks.
+- [Background-only mode](docs/deployment.md#background-only-reads) limits the server to passive tools and selection without activation.
+
+### Choosing a session
 
 Use MCPSafari when you want your agent to work in the Safari you already use. It runs as an extension in your own windows and profiles, on the sites you're signed in to, and only on sites you've allowed. Its native keystrokes and clicks wait while you're using the keyboard or mouse, and native typing stops if you touch the mouse partway through. Several agents can share Safari at once, taking turns with native input.
 
@@ -45,7 +69,7 @@ brew upgrade epistates/tap/mcp-safari-server
 brew upgrade --cask epistates/tap/mcp-safari
 ```
 
-After upgrading, reload the Safari tabs you want agents to use. Safari keeps the previous version attached to pages that were open, and calls on them fail with `page_needs_reload` until they load again.
+After upgrading, restart MCP clients and [verify site preferences](docs/profiles.md#upgrade-check). Reload the Safari tabs you want agents to use. Safari keeps the previous version attached to pages that were open, and calls on them fail with `page_needs_reload` until they load again.
 
 Open MCPSafari.app once so Safari picks up the extension, then enable **MCPSafari Extension** in Safari → Settings → Extensions. The app doesn't need to stay open after that: Safari runs the extension, and each MCP client starts its own `mcp-safari` server.
 
@@ -87,7 +111,7 @@ Console and network capture have limits. Pages can alter the captured data, and 
 
 ## Known caveats
 
-`clear_cookies` removes only the cookies Safari lets the extension see, and Safari shows it a cookie only when the cookie's own domain is granted. With **Always Allow on Every Website** it works as expected. With per-site grants, a cookie set for a parent domain (`.example.com` from `login.example.com`) or for a domain you never stopped on is invisible: the call succeeds, reports what it did remove, and leaves that cookie in place. A sign-in that redirects through an identity provider is the usual case, since you never land on its domains long enough to grant them from the toolbar button. To switch accounts reliably, use a dedicated Safari profile and grant MCPSafari every website there; website access is per profile, so your own profile keeps its per-site grants. See [cookies](docs/tools.md#cookies).
+For [exact cookie deletion](docs/clear-cookies.md), grant access to the target site first. For bulk deletion, `clear_cookies` removes only the cookies Safari lets the extension see, and Safari shows it a cookie only when the cookie's own domain is granted. With **Always Allow on Every Website** it works as expected. With per-site grants, a cookie set for a parent domain (`.example.com` from `login.example.com`) or for a domain you never stopped on is invisible: the call succeeds, reports what it did remove, and leaves that cookie in place. A sign-in that redirects through an identity provider is the usual case, since you never land on its domains long enough to grant them from the toolbar button. To switch accounts reliably, use a dedicated Safari profile and grant MCPSafari every website there; website access is per profile, so your own profile keeps its per-site grants. See [cookies](docs/tools.md#cookies).
 
 ## Documentation
 

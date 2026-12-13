@@ -1,5 +1,69 @@
 # Changelog
 
+## [Unreleased]
+
+## [0.5.0] - Release candidate
+
+### Changed
+- Direct Accessibility presses accept a unique top-frame CSS selector. Presses and text edits can verify controls without IDs by matching a unique aria-label. Shift selection works from a verified caret.
+- Native file selection checks file URLs on selected rows and their direct cells, and waits for delayed navigation controls.
+- Mixed test snapshots preserve the selected cookie path. Approved cookie pages can query that path, and cookie writes accept GMT HTTP dates.
+- Background Accessibility actions now support eligible ARIA controls, verified search fields, logical caret movement and select-all. The experimental chooser checks localized button pairs and selected file URLs.
+- Added confirmed host-only cookie deletion and a narrower root-path option that preserves HttpOnly cookies.
+- Combined test state can page across approved keys and namespaces. Cookie imports support shared paths and expiration. State verification batches cookie reads and checks for eviction.
+- The companion app saves managed setups locally and previews client entries and CLI profile commands. Site access guidance distinguishes Safari permissions from direct automation blocks.
+- Opening the toolbar popup checks site status passively. Choose Check access to request a permission probe.
+- Save managed server settings with `profile save NAME` and choose a saved launch profile with `--profile NAME`.
+- Block direct automation for an exact host from the Safari toolbar. Review and remove saved blocks from another site.
+- The popup preserves keyboard focus during polling and shows protocol mismatch guidance for the affected port.
+- Verified Accessibility key edits support printable ASCII and textarea line breaks while Safari stays in the background.
+- Added locally approved Web Storage operations for one HTTPS test origin and exact key writes and removals in disposable storage modes.
+- Added path and expiry options for synthetic QA cookies and confirmed single-cookie deletion by exact scope in `clear_cookies`.
+- ARIA selection waits for asynchronous options and detects changed queries. Accessibility presses support eligible same-origin HTTPS links with a verified destination.
+- File uploads and drops require one matching target and recheck its identity after transfer. Uploads verify the assigned file metadata before dispatching page events.
+- Discovery hides unavailable network, native input, editor and wait options under restricted policies.
+- CodeMirror 6 now requires `EditorView.findFromDOM` or an exposed `editorView` on the root. The adapter no longer relies on the private `cmView.view` field.
+- Install the CLI and extension together and reload existing pages. Bridge protocol 3 requires matching builds. Release archives include the matching CLI under `MCPSafari.app/Contents/Helpers/mcp-safari`. The separate CLI remains available.
+- A lost selected profile or tab blocks implicit actions until recovery or explicit reselection. Tabs created by this build belong to the creating server run or its configured workspace. Use `select_tab` with `release: true` to relinquish one.
+- Strict locators reject ambiguous matches. Malformed batches fail before dispatch. Synthetic edits in batches default to strict verification. Native typing refuses sensitive fields and unverifiable focus.
+
+### Added
+- Direct Accessibility presses by viewport point and verified background Backspace, Delete and Space edits.
+- Experimental single-file native picker with trusted activation, selected file identity checks and byte verification.
+- Stock React Select v5 discovery, guarded Accessibility selection edits and an assisted file picker with ordered byte verification.
+- Whole-area Web Storage paging, clear and verified restore for explicitly configured disposable loopback fixtures.
+- Verified Accessibility append, delayed React Select readback and automatic upload preview checks through existing tools.
+- Paged namespace snapshots across local and session storage, selective confirmed cleanup and SameSite choices for synthetic HTTPS cookies.
+- Direct Accessibility value replacement in eligible HTTPS controls with expected-value checks and two readbacks. Direct presses now include checkbox and radio inputs.
+- React Select v5 model operations through exposed component refs and character-by-character editing in plain contenteditable fields.
+- Network inactivity waits and time-limited same-origin diagnostic response header capture.
+- Scoped test key namespaces, paginated IndexedDB reads and opt-in database catalog discovery on a QA origin.
+- Batch steps can reference earlier tabs and verified popups by step number. The host validates references before execution and never substitutes the active tab for a failed reference.
+- Lexical and Quill model adapters, render-aware editor checks, and bounded traversal of virtualized ARIA menus.
+- Ordered QA mock routes with method matching and per-route counters, origin-bound test state import and verification, and individual request lookup with normalized response and timing details.
+- Optional sequential workspace resume in owned mode, verified popup selection and tab creation, selection, scripting and cleanup in preflighted batches.
+- Detailed element, metadata, frame, performance, compatibility and page reports. Expanded editor verification, ARIA option targeting, viewport coordinates for drag, form submission and upload preview checks.
+- Scoped Accessibility button presses, test device presets, asynchronous XHR mocks, location watches, approved storage clearing and read-only IndexedDB samples.
+- Isolated operator maintenance can request one worker reload and verify a new authenticated worker on the same profile.
+- Optional compact discovery groups tabs, pointer actions, log reads and file attachment. Canonical tool names remain callable.
+- Local approval for optional clipboard access, launcher-selected JavaScript files and guarded test-data import and export.
+- Absolute scroll offsets, viewport restoration, safe-area measurement and visible ARIA menu option selection.
+- Inactive tab creation and guarded synthetic actions, selector assertions, editor integrations, measured viewport requests, additional inspection formats and batch reads.
+- Optional single-origin QA fixtures, key-scoped storage and digest-checked downloads. Optional adoption confirmation and private audit rotation.
+- Experimental Apple developer tool discovery with `MCP_SAFARI_APPLE=1`. Developer tools have an `apple_` prefix and a separate automation session.
+- Strict single-frame locators, editor readback, popup and response evidence, and structural snapshot follow-ups.
+- Background-only reads, managed document origins, task catalogs, optional output contracts and structured-only page reads.
+- Visual PDF export and storage and compatibility reports.
+- Scoped and interactive snapshots, structural revisions, frame selection, guarded UID actions, accessible-name matching and structured page extraction.
+- Explicit dispatch settling, condition waits, console and network cursors, typed JavaScript results, and bounded full-page PNG capture.
+- Launch policies, directory restrictions, optional audit logging and operation receipts.
+
+### Fixed
+- Origin-restricted actions follow the frame named by the target UID. Large revision diffs return the complete tree when its JSON is shorter.
+- Disconnection after dispatch is non-retryable. Missing drop acknowledgements never trigger a second delivery.
+- UIDs distinguish documents. Snapshot limits account for role and tag lengths. Console reads retain records beyond the current page and avoid invoking ordinary object getters.
+- Native input rechecks focus and pointer targets between events. Common file types resolve consistently without a populated Launch Services database.
+
 ## [0.4.3] - 2026-11-29
 ### Security
 - `navigate` and `tabs_create` accept a `file:` URL only as `file:///` (or `file://localhost/`) followed by an absolute path, and send Safari the path they checked rather than the string they were given. A `file:` URL with no slashes was read as a path relative to the server's folder by the check and as an absolute path by Safari, so it could point Safari at MCPSafari's token. A hard link to the token is refused as the token itself.

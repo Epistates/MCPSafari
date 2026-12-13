@@ -26,53 +26,59 @@ brew upgrade --cask epistates/tap/mcp-safari
 
 After upgrading, reload the Safari tabs you want agents to use. Safari keeps the previous version attached to pages that were open, and calls on them fail with `page_needs_reload` until they load again.
 
-Upgrading only the cask leaves the server behind, because a cask depends on a formula being present rather than being any particular version. That gives you a new app and extension against an old server, which the versioned handshake rejects. `mcp-safari doctor` reports it as a version mismatch and names the fix, so it fails loudly rather than misbehaving.
+Homebrew checks that the server formula is installed. Its version can lag behind the cask. A protocol mismatch prevents connection, and `mcp-safari doctor` reports product version differences. Clients using the embedded server path below get the matching server with each app update.
 
 Open MCPSafari.app once so Safari picks up the extension, then enable it in **Safari > Settings > Extensions > MCPSafari Extension**.
 
 ### From release
 
-If you don't use Homebrew, download both the CLI binary and the extension app from [GitHub Releases](https://github.com/Epistates/MCPSafari/releases):
+Choose the app archive for your Mac on [GitHub Releases](https://github.com/Epistates/MCPSafari/releases). New archives include the matching MCP server. Releases through v0.4.3 and local Xcode builds require the separate CLI.
 
-| Asset | Description |
+| Asset | Contents |
 |-|-|
-| `MCPSafari-Server-arm64-apple-darwin` | MCP server binary for Apple Silicon (M1, M2, M3, M4) |
-| `MCPSafari-Server-x86_64-apple-darwin` | MCP server binary for Intel Macs |
-| `MCPSafari-Server-universal-apple-darwin` | MCP server binary — universal, runs on any Mac |
-| `MCPSafari-Extension-arm64.tar.gz` | Safari extension app for Apple Silicon (M1, M2, M3, M4) |
-| `MCPSafari-Extension-x86_64.tar.gz` | Safari extension app for Intel Macs |
-
-```bash
-# Apple Silicon (M1/M2/M3/M4) — use x86_64 for Intel Macs
-curl -L -o /usr/local/bin/mcp-safari https://github.com/Epistates/MCPSafari/releases/latest/download/MCPSafari-Server-arm64-apple-darwin
-chmod +x /usr/local/bin/mcp-safari
-
-# Safari extension (must be in /Applications for macOS 26+)
-curl -L https://github.com/Epistates/MCPSafari/releases/latest/download/MCPSafari-Extension-arm64.tar.gz | tar xzf -
-mv MCPSafari.app /Applications/
-open /Applications/MCPSafari.app
-```
-
-Then enable the extension in **Safari > Settings > Extensions > MCPSafari Extension**.
+| `MCPSafari-Extension-arm64.tar.gz` | Apple Silicon app, extension and server |
+| `MCPSafari-Extension-x86_64.tar.gz` | Intel app, extension and server |
+| `MCPSafari-Server-arm64-apple-darwin` | Standalone Apple Silicon server |
+| `MCPSafari-Server-x86_64-apple-darwin` | Standalone Intel server |
+| `MCPSafari-Server-universal-apple-darwin` | Standalone universal server |
 
 #### Checking what you downloaded
 
-Every `mcp-safari` binary and app archive released from v0.4.2 onward carries a signed provenance attestation, so you can confirm a
-file was built by this repository's release workflow rather than only that it downloaded intact:
+Starting with v0.4.2, each app archive and standalone server has a provenance attestation. Check the downloaded archive with the GitHub CLI before extracting it. On Intel, substitute `x86_64` for `arm64`.
 
 ```bash
-gh attestation verify /usr/local/bin/mcp-safari --repo Epistates/MCPSafari
+gh attestation verify MCPSafari-Extension-arm64.tar.gz --repo Epistates/MCPSafari
 ```
 
-That needs the GitHub CLI and works offline after the first run. `SHA256SUMS` is published alongside
-the assets as well, but a checksum only tells you the bytes match the ones we listed; it says nothing
-about where they came from. Releases before v0.4.2 have checksums only.
+Use an empty staging folder. Move the verified app to `/Applications` and open it once. For upgrades, quit Safari and MCP clients first, then replace the previous app in place. Keep only one registered copy. Retain the previous archive for rollback. Enable the extension in **Safari > Settings > Extensions > MCPSafari Extension**, restart clients and reload any open pages.
+
+For the single-install path, use the full command below in place of `mcp-safari` in the client examples. The release workflow includes the signed server inside the app before signing and notarizing the bundle. Your MCP client launches it over stdio.
+
+```text
+/Applications/MCPSafari.app/Contents/Helpers/mcp-safari
+```
+
+Run `/Applications/MCPSafari.app/Contents/Helpers/mcp-safari doctor` to check that installation. To use a standalone server, verify its release asset the same way, mark it executable, and configure its absolute path. Use the same release for both parts.
 
 ### From source
 
 See [development](development.md) for build requirements and commands.
 
 ## Configuration
+
+The examples below assume personal access. For delegated sessions, add launch settings to the client's server configuration. Replace the site with the exact test origin and start in a dedicated profile. A client supporting environment variables can use the following settings on the 0.5.0 candidate.
+
+```json
+{
+  "MCP_SAFARI_MODE": "owned",
+  "MCP_SAFARI_ORIGINS": "https://qa.example",
+  "MCP_SAFARI_CATALOG": "compact"
+}
+```
+
+Start with `status` and `tools/list`, then open an owned tab using `tabs` with `action: "create"` and the approved URL. Owned mode shares session state with the selected profile. See [launch policies](deployment.md#launch-policies), [Apple developer automation](apple-session.md) and [QA fixtures](qa.md) before enabling additional access.
+
+For a combined extension and developer setup, see [Apple session configuration](apple-session.md). For passive reads, smaller catalogs or managed origins, see [launch policies](deployment.md#launch-policies).
 
 ### Codex CLI
 
@@ -141,7 +147,7 @@ Any client that supports the MCP stdio transport can connect. Point it at `mcp-s
 
 ### Multiple MCP clients
 
-Each MCP client starts its own server. A server takes `8089` if it is free and otherwise the next free port, and the extension connects to each one wherever it landed. These connections share Safari tabs and browser state.
+Each MCP client starts its own server. A server takes `8089` if it is free and otherwise the next free port, and the extension connects to each one wherever it landed. The clients share Safari profiles and cookies. Tabs created with `tabs_create` are reserved for the server run that created them. See [deployment controls](deployment.md) for client scope.
 
 The MCPSafari toolbar popup names each connection, so you can tell the sessions apart: by the name you gave its server with `--name` (or `MCP_SAFARI_NAME`), or else by the last part of the folder the server was started in, with that folder on a line below. Two sessions started in the same folder show the same name, so give one of them a `--name`. See [Several agents at once](tools.md#several-agents-at-once).
 
@@ -170,7 +176,7 @@ Nothing needs to be set in the extension, and there is no matching setting to ke
 
 Safari runs a separate instance of the extension in every profile it is enabled for, each with its own background page and its own tabs. All of them connect to the same server. The server keeps one connection per profile and lists them under `profiles` in `status`.
 
-Every connected profile is drivable. `tabs_context` lists the tabs of all of them together, and each tab is named by a handle such as `p0t5` that says which profile it is in; pass that handle back as `tabId`. A call that names no tab drives the selected profile, which is the default one when it is connected, otherwise the first to connect, and `select_tab` moves it. Safari exposes no profile *name* to extensions, so `status` identifies profiles by the opaque UUID Safari assigns them alongside the short `p0` handle. See [Tools](tools.md#safari-profiles) for the details.
+Every connected profile is drivable. `tabs_context` lists the tabs of all of them together, and each tab is named by a handle such as `p0t5` that says which profile it is in; pass that handle back as `tabId`. Before a selection, a call without a tab targets the default profile when available, then the first connected profile. After `select_tab`, the choice persists across disconnects. Use another explicit selection to change it. Safari exposes no profile *name* to extensions, so `status` identifies profiles by the opaque UUID Safari assigns them alongside the short `p0` handle. See [Tools](tools.md#safari-profiles) for the details.
 
 ### CLI options
 
