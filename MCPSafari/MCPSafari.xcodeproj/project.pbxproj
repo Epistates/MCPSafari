@@ -7,7 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		9DC62F302F717081006535B1 /* TokenReader in Frameworks */ = {isa = PBXBuildFile; productRef = 9DC62F312F717081006535B1 /* TokenReader */; };
+		9DC62F302F717081006535B1 /* TokenStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DC62F312F717081006535B1 /* TokenStore.swift */; };
 		9DC62EF82F717081006535B1 /* MCPSafari Extension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 9DC62EF72F717081006535B1 /* MCPSafari Extension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
@@ -36,6 +36,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		9DC62F312F717081006535B1 /* TokenStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TokenReader/Sources/TokenReader/TokenStore.swift; sourceTree = SOURCE_ROOT; };
 		9DC62EC72F717081006535B1 /* MCPSafari.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "MCPSafari.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		9DC62EF72F717081006535B1 /* MCPSafari Extension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = "MCPSafari Extension.appex"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -83,7 +84,6 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				9DC62F302F717081006535B1 /* TokenReader in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -95,6 +95,7 @@
 			children = (
 				9DC62EC92F717081006535B1 /* MCPSafari */,
 				9DC62EFB2F717081006535B1 /* MCPSafari Extension */,
+				9DC62F312F717081006535B1 /* TokenStore.swift */,
 				9DC62EC82F717081006535B1 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -152,7 +153,6 @@
 			);
 			name = "MCPSafari Extension";
 			packageProductDependencies = (
-				9DC62F312F717081006535B1 /* TokenReader */,
 			);
 			productName = "MCPSafari Extension";
 			productReference = 9DC62EF72F717081006535B1 /* MCPSafari Extension.appex */;
@@ -185,9 +185,6 @@
 			);
 			mainGroup = 9DC62EBE2F717081006535B1;
 			minimizedProjectReferenceProxies = 1;
-			packageReferences = (
-				9DC62F322F717081006535B1 /* XCLocalSwiftPackageReference "TokenReader" */,
-			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 9DC62EC82F717081006535B1 /* Products */;
 			projectDirPath = "";
@@ -228,6 +225,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				9DC62F302F717081006535B1 /* TokenStore.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -247,8 +245,8 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = "MCPSafari Extension/MCPSafari Extension.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 52;
-				DEVELOPMENT_TEAM = 3G4T4PCPZJ;
+				CURRENT_PROJECT_VERSION = 53;
+				DEVELOPMENT_TEAM = 8BD7T8Q92G;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "MCPSafari Extension/Info.plist";
@@ -260,7 +258,7 @@
 					"@executable_path/../../../../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 0.4.3;
+				MARKETING_VERSION = 0.5.0;
 				OTHER_LDFLAGS = (
 					"-framework",
 					SafariServices,
@@ -281,8 +279,8 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = "MCPSafari Extension/MCPSafari Extension.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 52;
-				DEVELOPMENT_TEAM = 3G4T4PCPZJ;
+				CURRENT_PROJECT_VERSION = 53;
+				DEVELOPMENT_TEAM = 8BD7T8Q92G;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "MCPSafari Extension/Info.plist";
@@ -294,7 +292,7 @@
 					"@executable_path/../../../../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 0.4.3;
+				MARKETING_VERSION = 0.5.0;
 				OTHER_LDFLAGS = (
 					"-framework",
 					SafariServices,
@@ -346,7 +344,7 @@
 				COPY_PHASE_STRIP = NO;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = dwarf;
-				DEVELOPMENT_TEAM = 3G4T4PCPZJ;
+				DEVELOPMENT_TEAM = 8BD7T8Q92G;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
@@ -413,7 +411,7 @@
 				COPY_PHASE_STRIP = NO;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
-				DEVELOPMENT_TEAM = 3G4T4PCPZJ;
+				DEVELOPMENT_TEAM = 8BD7T8Q92G;
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
@@ -444,8 +442,8 @@
 				CODE_SIGN_ENTITLEMENTS = "MCPSafari/MCPSafari.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 52;
-				DEVELOPMENT_TEAM = 3G4T4PCPZJ;
+				CURRENT_PROJECT_VERSION = 53;
+				DEVELOPMENT_TEAM = 8BD7T8Q92G;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "MCPSafari";
@@ -456,7 +454,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.4.3;
+				MARKETING_VERSION = 0.5.0;
 				OTHER_LDFLAGS = (
 					"-framework",
 					SafariServices,
@@ -483,8 +481,8 @@
 				CODE_SIGN_ENTITLEMENTS = "MCPSafari/MCPSafari.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 52;
-				DEVELOPMENT_TEAM = 3G4T4PCPZJ;
+				CURRENT_PROJECT_VERSION = 53;
+				DEVELOPMENT_TEAM = 8BD7T8Q92G;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "MCPSafari";
@@ -495,7 +493,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.4.3;
+				MARKETING_VERSION = 0.5.0;
 				OTHER_LDFLAGS = (
 					"-framework",
 					SafariServices,
@@ -546,20 +544,6 @@
 		};
 /* End XCConfigurationList section */
 
-/* Begin XCLocalSwiftPackageReference section */
-		9DC62F322F717081006535B1 /* XCLocalSwiftPackageReference "TokenReader" */ = {
-			isa = XCLocalSwiftPackageReference;
-			relativePath = TokenReader;
-		};
-/* End XCLocalSwiftPackageReference section */
-
-/* Begin XCSwiftPackageProductDependency section */
-		9DC62F312F717081006535B1 /* TokenReader */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 9DC62F322F717081006535B1 /* XCLocalSwiftPackageReference "TokenReader" */;
-			productName = TokenReader;
-		};
-/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 9DC62EBF2F717081006535B1 /* Project object */;
 }
