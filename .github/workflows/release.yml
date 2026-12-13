@@ -41,17 +41,18 @@ env:
   RELEASE_VERSION: ${{ inputs.version }}
 
 jobs:
-  # Everything that can be checked without a secret is checked by `ci` and
-  # `verify`, and the jobs that hold secrets wait for both. Without this a
-  # draft could be signed and notarized from a commit that no test had seen.
-  ci:
-    name: CI
-    uses: ./.github/workflows/ci.yml
-
+  # Everything that can be checked without a secret is checked by `verify`,
+  # and the jobs that hold secrets wait for it. CI already runs on every push
+  # to main, so a draft requires that commit's passing run instead of running
+  # the suite again. Without this a draft could be signed and notarized from a
+  # commit that no test had seen.
   verify:
     name: Verify source
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
 
     steps:
       - name: Checkout repository
@@ -79,6 +80,47 @@ jobs:
             exit 1
           fi
 
+      # CI skips commits that change only files it ignores (see ci.yml). Such a
+      # commit inherits the result of the latest commit CI passed on, as long
+      # as everything changed since then is a file CI ignores.
+      - name: Require a passing CI run on main for this commit
+        if: env.REQUIRE_SIGNING == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&per_page=100" \
+            --jq '[.workflow_runs[] | {sha: .head_sha, status, conclusion}]')
+          own=$(jq -r --arg sha "$GITHUB_SHA" \
+            'first(.[] | select(.sha == $sha)) | "\(.status) \(.conclusion)"' <<<"$runs")
+          case "$own" in
+            "completed success")
+              echo "✓ CI passed on $GITHUB_SHA"
+              exit 0 ;;
+            "") ;;
+            *)
+              echo "::error::CI on $GITHUB_SHA is '$own'. Dispatch again once it has passed."
+              exit 1 ;;
+          esac
+          base=$(jq -r 'first(.[] | select(.status == "completed" and .conclusion == "success")) | .sha' <<<"$runs")
+          if [ -z "$base" ]; then
+            echo "::error::No passing CI run on main was found for $GITHUB_SHA or an earlier commit."
+            exit 1
+          fi
+          comparison=$(gh api "repos/$GITHUB_REPOSITORY/compare/$base...$GITHUB_SHA")
+          status=$(jq -r .status <<<"$comparison")
+          if [ "$status" != ahead ] || [ "$(jq '.files | length' <<<"$comparison")" -ge 300 ]; then
+            echo "::error::$GITHUB_SHA has no CI run of its own and doesn't build on the last passing commit $base ($status)."
+            exit 1
+          fi
+          tested=$(jq -r '.files[].filename' <<<"$comparison" | grep -vE '\.md$|^LICENSE$|^\.gitignore$' || true)
+          if [ -n "$tested" ]; then
+            echo "::error::$GITHUB_SHA has no CI run of its own and changes files CI tests since $base:"
+            echo "$tested"
+            exit 1
+          fi
+          echo "✓ CI passed on $base, and $GITHUB_SHA changes only files CI ignores"
+
       - name: Validate release version and changelog
         if: env.REQUIRE_SIGNING == 'true'
         run: python3 .github/scripts/prepare_release.py notes "$RELEASE_VERSION" "$RUNNER_TEMP/release-notes.md"
@@ -94,7 +136,7 @@ jobs:
     # The toolchain CI's primary job tests with, so what ships is built by the
     # compiler the tests ran under.
     runs-on: xcode-27
-    needs: [ci, verify]
+    needs: verify
     timeout-minutes: 60
     # The Apple credentials live in the release environment, whose protection
     # rules (required reviewers, main only) are what stand between them and a
