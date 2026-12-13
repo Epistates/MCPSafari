@@ -302,16 +302,16 @@ test("the proof it sends is the HMAC the server expects, in both directions", as
     const serverNonce = "B".repeat(43);
     assert.equal(helloOn(socket).clientNonce, clientNonce);
 
-    assert.equal(serverProof(TOKEN, 8089, clientNonce, serverNonce), "Vu6_f6XKAvJZ-jhqHWGJdqiV7Fg2ZfpPoM9koUiT22U");
+    assert.equal(serverProof(TOKEN, 8089, clientNonce, serverNonce), "b-C2k6XH2NFAl7YtD4RUQyy0zYjLOJ9dRiFrBeCOZH0");
     await deliver(socket, challengeFor(helloOn(socket), { token: TOKEN, port: 8089, serverNonce }));
 
     assert.equal(
         JSON.parse(socket.sent[1]).auth.clientProof,
-        "Pd_tPFSAAAEYm9VKBPq4lTqgdoj3DS1i-FN1nh6B-1E"
+        "9EgvCDKSqtvwGXZbtEyFv4E1nIAaiaf36SGez_sMCMY"
     );
     assert.equal(
         expectedClientProof(TOKEN, 8089, clientNonce, serverNonce),
-        "Pd_tPFSAAAEYm9VKBPq4lTqgdoj3DS1i-FN1nh6B-1E"
+        "9EgvCDKSqtvwGXZbtEyFv4E1nIAaiaf36SGez_sMCMY"
     );
 });
 
@@ -454,6 +454,10 @@ test("a protocol mismatch is reported with both versions and what to do", async 
     assert.match(line, new RegExp(`extension=${PROTOCOL_VERSION}`));
     assert.match(line, /server=1/);
     assert.match(line, /Install matching/);
+    const status = harness.evaluate("visibleConnectionStatuses().find(s => s.port === 8091)");
+    assert.equal(status.mismatch.extension, PROTOCOL_VERSION);
+    assert.equal(status.mismatch.server, 1);
+    assert.equal(status.label, null);
 });
 
 test("popup status polling does not restart disconnected ports", async () => {

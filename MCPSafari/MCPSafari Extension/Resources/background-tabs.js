@@ -142,6 +142,7 @@ const NOT_GRANTED_HINT =
     + "from the MCPSafari button in Safari's toolbar.";
 
 function siteIsGranted(url) {
+    if (siteBlocked(url)) return false;
     // Nothing behind an about: page can be granted, and nothing in one is private.
     if (typeof url === "string" && /^about:/i.test(url)) return true;
     const origin = originOfUrl(url);
@@ -178,10 +179,11 @@ async function confirmedAccessFields(tabId, url) {
 // other only its origin, which is as much as a listing says about it. Null when
 // there is no origin to name (`file:`, `data:`).
 function describeUrl(url) {
+    if (siteBlocked(url)) return null;
     return siteIsGranted(url) ? redactUrlSecrets(url) : originOfUrl(url);
 }
 
-async function handleTabsQuery() {
+async function handleTabsQuery(params = {}, serverPort = undefined) {
     // One tab awaiting a permission decision is enough to hold up the whole
     // listing, and there is no probe that helps because the block belongs to no
     // single tab here. Failing with the reason beats the bridge timing out with
@@ -193,11 +195,13 @@ async function handleTabsQuery() {
         if (!(err instanceof DeadlineExceeded)) throw err;
         throw permissionRequiredError(null, true);
     }
-    return uniqueTabs(tabs).map((t) => {
+    const owner = await ownerForPort(serverPort, params);
+    return uniqueTabs(tabs).filter((tab) => !siteBlocked(tab.url) && !siteBlocked(tab.pendingUrl) && (!params.ownedOnly || tabOwners.get(tab.id) === owner)).map((t) => {
         const access = tabAccessFields(t.url);
         return {
             id: t.id,
-            ...(access.access === "granted" ? { url: redactUrlSecrets(t.url), title: t.title || "" } : {}),
+            ...(access.access === "granted" && !params.managed && !t.incognito && (!tabOwners.has(t.id) || tabOwners.get(t.id) === owner)
+                ? { url: redactUrlSecrets(t.url), title: t.title || "" } : {}),
             active: t.active,
             pinned: t.pinned || false,
             audible: t.audible || false,
@@ -205,7 +209,8 @@ async function handleTabsQuery() {
             status: t.status || "complete",
             windowId: t.windowId,
             index: t.index,
-            ...access,
+            ...(params.managed || t.incognito ? { access: "unknown" } : access),
+            ...(tabOwners.has(t.id) ? { owned: tabOwners.get(t.id) === owner } : {}),
         };
     });
 }
@@ -251,7 +256,7 @@ const NEW_WINDOW_TAB_POLL_MS = 100;
 // So the tab is found by what is new: a tab that wasn't there before the call,
 // in a window that wasn't either. When that doesn't single out one tab, the
 // call fails rather than return a guess.
-async function createTabInNewWindow(url) {
+async function createTabInNewWindow(url, owner) {
     const before = await listTabsForNewWindow();
     const knownTabs = new Set(before.map((tab) => tab.id));
     const knownWindows = new Set(before.map((tab) => tab.windowId));
@@ -264,18 +269,19 @@ async function createTabInNewWindow(url) {
     // actually new. Two windows opened at once by two agents are told apart by it.
     const reported = Number.isInteger(created?.id) && !knownWindows.has(created.id) ? created.id : null;
     // Safari can report the window's tab created before it lists it.
-    if (reported !== null) awaitAgentWindowTab(reported);
+    if (reported !== null) awaitAgentWindowTab(reported, owner);
 
     for (let attempt = 0; attempt < NEW_WINDOW_TAB_ATTEMPTS; attempt += 1) {
         const fresh = (await listTabsForNewWindow()).filter((tab) =>
             !knownTabs.has(tab.id) && !knownWindows.has(tab.windowId)
             && (reported === null || tab.windowId === reported));
-        const windows = new Set(fresh.map((tab) => tab.windowId));
-        if (windows.size === 1) {
+        if (fresh.length) {
             if (reported !== null) agentWindowsAwaitingTab.delete(reported);
-            return fresh.sort((a, b) => (a.index ?? 0) - (b.index ?? 0))[0];
+            if (fresh.length === 1) return fresh[0];
+            // Multiple new tabs in one window are also ambiguous. Do not
+            // assign close rights based on tab position.
+            break;
         }
-        if (windows.size > 1) break;
         await delay(NEW_WINDOW_TAB_POLL_MS);
     }
     // The window is open whatever happens next, and its tab is recorded as an
@@ -285,7 +291,6 @@ async function createTabInNewWindow(url) {
     // when that window is new, counts as this call's, and its tab, which Safari
     // has not listed yet, is recorded when Safari reports it created. With no
     // such window nothing is recorded, and close_tab refuses the tab.
-    if (reported !== null) awaitAgentWindowTab(reported);
     throw new Error(
         "Safari opened a new window but didn't make clear which tab is in it, so no tab is "
         + "returned rather than a guess. Call tabs_context and look for the tab in a window of its own. "
@@ -297,21 +302,24 @@ async function createTabInNewWindow(url) {
 // Safari to report that tab created (`claimAgentWindowTab`).
 const AGENT_WINDOW_TAB_WAIT_MS = 5000;
 
-/** @type {Map<number, number>} The windows waiting for their tab, and until when. */
+/** @type {Map<number, {owner: string, until: number}>} */
 const agentWindowsAwaitingTab = new Map();
 
-function awaitAgentWindowTab(windowId) {
-    agentWindowsAwaitingTab.set(windowId, Date.now() + AGENT_WINDOW_TAB_WAIT_MS);
+function awaitAgentWindowTab(windowId, owner) {
+    const now = Date.now();
+    for (const [id, entry] of agentWindowsAwaitingTab) {
+        if (entry.until <= now) agentWindowsAwaitingTab.delete(id);
+    }
+    agentWindowsAwaitingTab.set(windowId, { owner, until: now + AGENT_WINDOW_TAB_WAIT_MS });
 }
 
-// Whether a tab created in `windowId` is the one tabs_create opened the window
-// for. Only the first is: the window was opened with one tab, and a second may
-// be the user's.
-function claimAgentWindowTab(windowId) {
-    const until = agentWindowsAwaitingTab.get(windowId);
-    if (until === undefined) return false;
-    agentWindowsAwaitingTab.delete(windowId);
-    return Date.now() < until;
+// Consume at most one event per window, even if the original lookup
+// finishes later. A delayed event still belongs to the creating run.
+function claimAgentWindowTab(tab) {
+    const pending = agentWindowsAwaitingTab.get(tab.windowId);
+    if (!pending) return;
+    agentWindowsAwaitingTab.delete(tab.windowId);
+    if (Date.now() < pending.until) recordAgentTab(tab.id, pending.owner);
 }
 
 // Deadlined like the listing tabs_context makes, for the same reason.
@@ -343,14 +351,7 @@ async function windowForNewTab(params, serverPort) {
     }
     const pin = await currentPin(serverPort);
     if (!pin) return undefined;
-    try {
-        return (await withDeadline(browser.tabs.get(pin.tabId), PERMISSION_DEADLINE_MS)).windowId;
-    } catch {
-        // Nothing was named, so a pin that can't be found falls back to the
-        // front window, as a call with no pin does. The next call that needs the
-        // pinned tab reports it.
-        return undefined;
-    }
+    return windowForNewTab({ tabId: pin.tabId }, serverPort);
 }
 
 // Two spellings of one address are the same page: Safari reports a tab opened
@@ -363,12 +364,19 @@ function sameAddress(a, b) {
     }
 }
 
+// A device fixture can only size a window created for this exact
+// managed tab and run. Never reconstruct permission from a tab ID alone.
+const qaWindows = new Map();
+
 async function handleTabsCreate(params, serverPort) {
+    if (params.background && params.newWindow) throw new Error("background requires an existing window");
+    const owner = await ownerForPort(serverPort, params);
     let created;
     if (params.newWindow === true) {
-        created = await createTabInNewWindow(params.url);
+        created = await createTabInNewWindow(params.url, owner);
     } else {
         const opts = {};
+        if (params.background === true) opts.active = false;
         if (params.url) opts.url = params.url;
         const windowId = await windowForNewTab(params, serverPort);
         if (windowId !== undefined) opts.windowId = windowId;
@@ -376,7 +384,10 @@ async function handleTabsCreate(params, serverPort) {
     }
     // Recorded before the load, so a tab whose load fails, or a call that
     // fails after this, still leaves the agent able to close what it opened.
-    recordAgentTab(created.id);
+    recordAgentTab(created.id, owner);
+    if (params.ownedOnly && params.newWindow === true && Number.isInteger(created.windowId)) {
+        qaWindows.set(created.id, { owner, windowId: created.windowId, sized: false });
+    }
     // A URL is waited for the way `navigate`'s goto waits for one. Safari creates
     // the tab before it gives the tab its URL and refuses access to a tab with
     // none, so a call made straight after this answered was told MCPSafari is not
@@ -386,15 +397,17 @@ async function handleTabsCreate(params, serverPort) {
         ? await waitForTabLoad(created.id, created).catch(() => created)
         : created;
     const url = tab.url || params.url;
-    const access = params.url ? await confirmedAccessFields(tab.id, url) : tabAccessFields(url);
+    const withhold = params.managed || tab.incognito || params.background || siteBlocked(url);
+    const access = withhold ? { access: "unknown" }
+        : params.url ? await confirmedAccessFields(tab.id, url) : tabAccessFields(url);
     // An address the caller asked for is theirs to be told back. One the browser
     // chose, the homepage of a tab opened with none, is described like any other
     // tab's. The title is the page's own either way.
-    const reported = params.url ? redactUrlSecrets(params.url) : describeUrl(tab.url);
+    const reported = params.url ? redactUrlSecrets(params.url) : withhold ? null : describeUrl(tab.url);
     // The title and access are the page the load ended on, which after a
     // redirect (a login wall, single sign-on, an upgrade to https) is not the
     // one asked for, so where it ended is said too, as any landing page is.
-    const movedTo = params.url && tab.url && !sameAddress(tab.url, params.url) ? describeUrl(tab.url) : null;
+    const movedTo = !withhold && params.url && tab.url && !sameAddress(tab.url, params.url) ? describeUrl(tab.url) : null;
     return {
         id: tab.id,
         ...(reported ? { url: reported } : {}),
@@ -404,6 +417,7 @@ async function handleTabsCreate(params, serverPort) {
         // Said only when it happened, so a server can tell an extension that
         // opened a window from an older one that ignored the request.
         ...(params.newWindow === true ? { newWindow: true } : {}),
+        ...(params.background === true ? { background: created.active === false && tab.active === false } : {}),
     };
 }
 
@@ -428,14 +442,13 @@ async function handleTabsClose(params, serverPort) {
         if (await tabIsGone(params.tabId)) throw tabClosedError(params.tabId, false);
         throw tabNotOwnedError();
     }
+    if (params.requireHidden) {
+        const tab = await withDeadline(browser.tabs.get(params.tabId), PERMISSION_DEADLINE_MS);
+        if (tab?.active !== false || tab.incognito) throw passiveReadUnavailable();
+    }
     await browser.tabs.remove(params.tabId);
     forgetAgentTab(params.tabId);
-    // Clear this server's pin if it was the tab closed. Another server's pin on
-    // the same tab is left to say so itself the next time it is used.
-    if (pinnedTabs.get(serverPort)?.tabId === params.tabId) {
-        pinnedTabs.delete(serverPort);
-        persistPinnedTabs();
-    }
+    // A closed selection must never silently become the user's front tab.
     return `Closed tab ${params.tabId}`;
 }
 
@@ -450,6 +463,8 @@ async function handleTabsClose(params, serverPort) {
 // parked on a dialog for some other tab does not stop the pin, which is only an
 // id, but then there is no window to bring forward and no URL to describe.
 async function handleSelectTab(params, serverPort) {
+    if (blockedHosts?.size) await checkAutomationTab(params.tabId);
+    if (params.release && tabOwners.get(params.tabId) !== await ownerForPort(serverPort, params)) throw ownershipFailure();
     const tabId = params.tabId;
     let tab = null;
     try {
@@ -459,25 +474,44 @@ async function handleSelectTab(params, serverPort) {
         if (!(err instanceof DeadlineExceeded)) throw err;
     }
 
+    // Competing clients may both have found an unleased tab before the
+    // lookup. Compare and claim without yielding, before moving focus.
+    if (params.backgroundOnly && !tab) throw passiveReadUnavailable();
+    const run = await serverRunFingerprint(serverPort);
+    const owner = workspaceOwners.get(params) ?? run ?? "port-" + serverPort;
+    if (tabOwners.has(tabId) && tabOwners.get(tabId) !== owner) throw ownershipFailure();
+    const popup = params.verifiedOpener !== undefined;
+    if (popup && (!tab || tab.incognito || tab.openerTabId !== params.verifiedOpener ||
+        tabOwners.has(tabId) || !popupMatchesURL(tab, params.popupUrlContains))) throw ownershipFailure();
+    const claiming = params.adopt && params.adoptedOnly && !tabOwners.has(tabId);
+    if (claiming) {
+        if (!tab) throw ownershipFailure();
+        tabOwners.set(tabId, owner);
+        persistAgentTabs();
+    }
     if (tab && params.bringToFront !== false) {
-        // Browser chrome, like `navigate`'s goto, and no more able to hang the
-        // call than the lookup above: a deadline here skips the focus and no more.
         try {
             await withDeadline(browser.tabs.update(tabId, { active: true }), PERMISSION_DEADLINE_MS);
             await withDeadline(browser.windows.update(tab.windowId, { focused: true }), PERMISSION_DEADLINE_MS);
         } catch (err) {
-            if (!(err instanceof DeadlineExceeded)) throw err;
+            if (!(err instanceof DeadlineExceeded)) {
+                if (claiming && tabOwners.get(tabId) === owner) forgetAgentTab(tabId);
+                throw err;
+            }
         }
     }
 
-    pinnedTabs.set(serverPort, { tabId, run: await serverRunFingerprint(serverPort) });
+    pinnedTabs.set(serverPort, { tabId, run });
     persistPinnedTabs();
 
-    const access = tabAccessFields(tab && tab.url);
+    if (params.release) forgetAgentTab(tabId);
+    const access = params.managed || tab?.incognito ? { access: "unknown" } : tabAccessFields(tab && tab.url);
     return {
         id: tabId,
         ...(access.access === "granted" ? { url: redactUrlSecrets(tab.url), title: tab.title || "" } : {}),
         selected: true,
+        ...(popup ? { openerVerified: true } : {}),
+        ...(params.release ? { released: true } : {}),
         ...access,
     };
 }
@@ -633,24 +667,120 @@ async function handleNativePointer(params) {
     return { ...points, nativeTarget };
 }
 
+// Accessibility can address a selected page without activating Safari.
+// Only use an installed listener. Never request access, select a tab or
+// focus a window while preparing a direct Accessibility action.
+async function prepareAXControl(params, editing = false) {
+    const unavailable = () => Object.assign(new Error("Could not verify the selected control."), {
+        code: editing ? "native_edit_unavailable" : "native_press_unavailable",
+        retryable: false, recoveryAction: "take_snapshot",
+    });
+    const { valueDigest, targetLength, multiline, axSelectionStart, axSelectionEnd } = params;
+    const selection = axSelectionStart !== undefined || axSelectionEnd !== undefined;
+    if (selection && (!editing || !Number.isInteger(axSelectionStart) || !Number.isInteger(axSelectionEnd) ||
+        axSelectionStart < 0 || axSelectionStart > axSelectionEnd || axSelectionEnd > 1000)) throw unavailable();
+    if (editing && (params.axSetValue !== true || params.clearFirst !== true || !/^[0-9a-f]{64}$/.test(valueDigest) ||
+        !Number.isInteger(targetLength) || targetLength < 0 || targetLength > 1000 ||
+        typeof multiline !== "boolean" || params.text != null || params.axExpectedValue != null || params.submitKey != null)) {
+        throw unavailable();
+    }
+    const byPoint = params.x !== undefined || params.y !== undefined;
+    const bySelector = params.selector !== undefined;
+    let target;
+    if (bySelector) {
+        if (editing || byPoint || params.uid !== undefined || typeof params.selector !== "string" ||
+            !params.selector.trim() || params.selector.length > 1024) throw unavailable();
+        target = { selector: params.selector };
+    } else if (byPoint) {
+        if (editing || params.uid !== undefined || !Number.isFinite(params.x) || !Number.isFinite(params.y) ||
+            params.x < 0 || params.y < 0) throw unavailable();
+        target = { x: params.x, y: params.y };
+    } else {
+        if (frameOfUid(params.uid) !== 0) throw unavailable();
+        target = { uid: params.uid };
+    }
+    if (params.native !== true || (!editing && params.axPress !== true) ||
+        params.force || params.doubleClick || params.contextClick || params.permittedOrigins ||
+        params.backgroundOnly || params.requireHidden || params.ownedOnly || params.adoptedOnly || params.managed) {
+        throw unavailable();
+    }
+    const { tabId } = params;
+    const tab = await browser.tabs.get(tabId);
+    if (!siteIsGranted(tab.url)) throw permissionRequiredError(originOfUrl(tab.url), false);
+    if (tab.id !== tabId || tab.active !== true || tab.incognito !== false || !tab.title ||
+        !/^https?:/.test(tab.url) || (editing && !/^https:/.test(tab.url))) {
+        throw unavailable();
+    }
+    const win = await browser.windows.get(tab.windowId);
+    if (win.id !== tab.windowId || win.state === "minimized") throw unavailable();
+    const measure = () => withDeadline(browser.tabs.sendMessage(tabId, {
+        action: editing ? "measure_ax_text" : "measure_ax_button", frameId: 0,
+        params: { ...target,
+            permittedOrigins: [originOfUrl(tab.url)],
+            ...(editing ? { valueDigest, targetLength, multiline } : {}),
+            ...(selection ? { axSelectionStart, axSelectionEnd } : {}) },
+    }, { frameId: 0 }), 1000);
+    const reply = await measure();
+    if (reply?.error || reply?.data?.href !== tab.url) throw unavailable();
+    const { id, label, kind, token, destination, x, y, width, height, pageWidth } = reply.data;
+    if (label !== undefined ? (id !== undefined || typeof label !== "string" || !label || label.length > 256 || label.trim() !== label)
+        : typeof id !== "string" || !id || id.length > 256) throw unavailable();
+    if (editing ? (!["text", "search", "textarea"].includes(kind) || typeof token !== "string" || token.length !== 36)
+        : !["button", "checkbox", "radio", "link"].includes(kind)) throw unavailable();
+    if (kind === "link") {
+        if (typeof destination !== "string" || destination.length > 4096 || !destination.startsWith("https://")) throw unavailable();
+        const link = new URL(destination);
+        if (link.origin !== originOfUrl(tab.url) || link.username || link.password || link.href !== destination) throw unavailable();
+    }
+    const peers = await browser.tabs.query({ windowId: tab.windowId });
+    const matching = peers.filter((peer) => peer.url === tab.url);
+    if (matching.length !== 1 || matching[0].id !== tabId || matching[0].active !== true ||
+        matching[0].windowId !== tab.windowId || matching[0].incognito !== false || matching[0].title !== tab.title) throw unavailable();
+    if (byPoint || bySelector || label) {
+        // A replacement can reuse a DOM id, URL and bounding box. Recheck
+        // the isolated element token after awaiting the sibling-tab query.
+        const point = reply.data.point;
+        if (typeof token !== "string" || token.length !== 36 ||
+            (byPoint && (point?.x !== params.x || point?.y !== params.y ||
+                !Number.isFinite(point.scrollX) || !Number.isFinite(point.scrollY)))) throw unavailable();
+        const again = await measure();
+        if (again?.error || !again?.data ||
+            ["href", "id", "label", "kind", "destination", "token", "x", "y", "width", "height", "pageWidth"]
+                .some(key => again.data[key] !== reply.data[key]) ||
+            (byPoint && ["x", "y", "scrollX", "scrollY"].some(key => again.data.point?.[key] !== point[key]))) throw unavailable();
+    }
+    return {
+        x, y, width, height, pageWidth, kind, ...(editing ? { token } : {}),
+        ...(byPoint ? { point: reply.data.point } : {}),
+        ...(kind === "link" ? { destinationDigest: await sha256Hex(destination) } : {}),
+        ...(label ? { labelDigest: await sha256Hex(label) } : { idDigest: await sha256Hex(id) }),
+        addressDigest: await sha256Hex(tab.url),
+        nativeTarget: { left: win.left, top: win.top, width: win.width, height: win.height,
+            title: tab.title, urlDigest: await sha256Hex(tab.url.split("#")[0]) },
+    };
+}
+
 // Object keys are strings, so ports come back as text and are turned into
 // numbers again on restore.
 function persistPinnedTabs() {
     writeStorage("session", { pinnedTabs: Object.fromEntries(pinnedTabs) });
 }
 
-function recordAgentTab(tabId) {
-    if (!Number.isInteger(tabId) || agentTabs.has(tabId)) return;
+function recordAgentTab(tabId, owner) {
+    if (!Number.isInteger(tabId) || !owner || tabOwners.has(tabId)) return;
     agentTabs.add(tabId);
+    tabOwners.set(tabId, owner);
     persistAgentTabs();
 }
 
 function forgetAgentTab(tabId) {
-    if (agentTabs.delete(tabId)) persistAgentTabs();
+    qaWindows.delete(tabId);
+    const leased = tabOwners.delete(tabId);
+    if (agentTabs.delete(tabId) || leased) persistAgentTabs();
 }
 
 function persistAgentTabs() {
-    writeStorage("session", { agentTabs: [...agentTabs] });
+    writeStorage("session", { agentTabs: [...agentTabs], tabOwners: Object.fromEntries(tabOwners) });
 }
 
 // True only while a read that outran its deadline is still in flight. Writing
@@ -716,11 +846,8 @@ async function restoreSessionState() {
         }
     } catch (_) { /* ignore */ }
 
-    // Restore pinned tabs (session-only, lost on Safari restart). A pin whose
-    // tab has gone is dropped, and the stored copy is rewritten without it. Which
-    // server run a pin belongs to is not checked here: this runs beside the read
-    // of the tokens, so the port's token may not be in yet. It is checked when a
-    // call arrives (`currentPin`), by which time a connection exists.
+    // Validate lazily on first use. Keep closed selections across worker
+    // restarts and avoid serial tab lookups during bridge discovery.
     try {
         if (browser.storage && browser.storage.session) {
             const data = await browser.storage.session.get("pinnedTabs");
@@ -733,14 +860,6 @@ async function restoreSessionState() {
                     const run = pin && pin.run;
                     if (!Number.isInteger(port) || !Number.isInteger(tabId)) throw new Error("not a pin");
                     if (run !== null && typeof run !== "string") throw new Error("not a pin");
-                    // Startup waits on this before it connects to any server, and
-                    // a tab parked on Safari's dialog never answers. A tab that is
-                    // parked is a tab that exists, so the pin is kept.
-                    try {
-                        await withDeadline(browser.tabs.get(tabId), PERMISSION_PROBE_TIMEOUT_MS);
-                    } catch (err) {
-                        if (!(err instanceof DeadlineExceeded)) throw err;
-                    }
                     pinnedTabs.set(port, { tabId, run });
                 } catch {
                     dropped = true;
@@ -759,16 +878,25 @@ async function restoreSessionState() {
         if (browser.storage && browser.storage.session) {
             const data = await browser.storage.session.get("agentTabs");
             const stored = Array.isArray(data.agentTabs) ? data.agentTabs : [];
+            const owners = (await browser.storage.session.get("tabOwners")).tabOwners ?? {};
             let open = null;
-            if (stored.length > 0) {
+            if (stored.length > 0 || Object.keys(owners).length) {
                 try {
                     const tabs = await withDeadline(browser.tabs.query({}), PERMISSION_PROBE_TIMEOUT_MS);
                     open = new Set(tabs.map((tab) => tab.id));
                 } catch (_) { /* kept as stored */ }
             }
-            const kept = stored.filter((tabId) => Number.isInteger(tabId) && (open === null || open.has(tabId)));
+            for (const [key, owner] of Object.entries(owners)) {
+                const tabId = Number(key);
+                if (Number.isSafeInteger(tabId) && String(tabId) === key && typeof owner === "string" && owner.length && (open === null || open.has(tabId))) {
+                    tabOwners.set(tabId, owner);
+                }
+            }
+            // Older sessions knew that an agent opened a tab, but cannot
+            // identify which one. Never restore close rights for those tabs.
+            const kept = stored.filter((tabId) => tabOwners.has(tabId));
             for (const tabId of kept) agentTabs.add(tabId);
-            if (kept.length < stored.length) persistAgentTabs();
+            if (kept.length < stored.length || tabOwners.size < Object.keys(owners).length) persistAgentTabs();
         }
     } catch (_) { /* ignore */ }
 

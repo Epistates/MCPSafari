@@ -11,7 +11,14 @@
     // it is complete, so a half-loaded core is never taken for a whole one.
     if (window.__mcpSafari) return;
 
-    // UID counter for element references
+    // Preserve the decimal wire format. A fixed-width document prefix keeps
+    // ordinal 1 in a replacement frame distinct even after a same-URL reload.
+    const documentNonce = Array.from(
+        typeof crypto === "undefined"
+            ? [Math.floor(Math.random() * 2 ** 32), Math.floor(Math.random() * 2 ** 32)]
+            : crypto.getRandomValues(new Uint32Array(2)),
+        (part) => String(part).padStart(10, "0")
+    ).join("");
     let uidCounter = 0;
     const uidMap = new WeakMap();
     const reverseUidMap = new Map();
@@ -143,7 +150,7 @@
 
     function getUid(element) {
         if (uidMap.has(element)) return uidMap.get(element);
-        const uid = `f${frameId}e${++uidCounter}`;
+        const uid = `f${frameId}e${documentNonce}${++uidCounter}`;
         uidMap.set(element, uid);
         reverseUidMap.set(uid, new WeakRef(element));
         if (uidFinalizer) uidFinalizer.register(element, uid);

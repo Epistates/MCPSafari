@@ -714,3 +714,219 @@ test("scroll has finished moving by the time it answers", async () => {
     assert.equal(call.scrolls[0].behavior, "instant");
     assert.equal(call.scrolls[0].top, 300);
 });
+
+test("a shortened edit never presses Enter and stops strict forms", async () => {
+    const keys = [];
+    const { call } = textFieldHarness({ maxLength: 3, onEvent: (_, event) => keys.push(event.type) });
+    const response = await call("type_text", { selector: "#f", text: "longer", submitKey: "Enter" });
+    assert.equal(response.errorCode, "input_not_applied");
+    assert.ok(!keys.includes("keydown"));
+    const partial = await call("form_input", { strict: true, fields: { "#f": "longer" } });
+    assert.equal(partial.errorCode, "input_not_applied");
+    assert.ok(!partial.error.includes("longer"));
+    assert.equal(partial.data.fields[0].state, "changed");
+    const ok = await call("form_input", { strict: true, fields: { "#f": "ok" } });
+    assert.equal(ok.data.fields[0].state, "verified");
+});
+
+test("strict forms refuse a missing field before the first edit", async () => {
+    const field = el("input", { id: "a", extra: { value: "" } });
+    const call = loadContent(el("body", {}, [field]), { querySelector: (s) => s === "#a" ? field : null });
+    assert.equal((await call("form_input", { strict: true, fields: { "#b": "2" } })).errorCode, "target_not_found");
+    assert.equal((await call("form_input", { strict: true, fields: { "#a": "1", "#b": "2" } })).errorCode, "input_not_applied");
+    assert.equal(field.value, "");
+});
+
+// Single-frame actions. The fixture controls each animation frame and can
+// swap a node, steal focus, block paint or hide the document between samples.
+function locatorFixture(tag = "button") {
+    const events = [];
+    const listeners = new Map();
+    const state = { frames: 0 };
+    const create = (tag) => el(tag, {
+        attributes: { "aria-label": "Save" },
+        extra: {
+            getBoundingClientRect() { return { left: this.left || 0, top: 0, width: 10, height: 10 }; },
+            matches: () => false,
+            closest: () => null,
+            getRootNode: () => ({}),
+            dispatchEvent(event) {
+                events.push([this, event.type]);
+                state.receive?.(this, event);
+                return true;
+            },
+        },
+    });
+    const target = create(tag);
+    const other = create(tag);
+    const scope = create("section");
+    const body = create("body");
+    body.childNodes = [scope, other];
+    scope.childNodes = [target];
+    target.parentElement = scope;
+    other.parentElement = scope.parentElement = body;
+    state.hit = target;
+    state.matches = [target];
+    const call = loadContent(body, {
+        visibilityState: "visible",
+        activeElement: target,
+        elementFromPoint: () => state.hit,
+        querySelectorAll(selector) {
+            if (selector === ".item") return state.matches;
+            if (selector === "#form") return [scope];
+            if (selector === ".both") return [target, other];
+            return [];
+        },
+        addEventListener: (type, fn) => listeners.set(type, fn),
+        removeEventListener: (type) => listeners.delete(type),
+    }, {
+        innerWidth: 800,
+        requestAnimationFrame(fn) {
+            if (state.frozen) return 0;
+            return setTimeout(() => {
+                state.frame?.(++state.frames);
+                fn();
+            }, 0);
+        },
+        cancelAnimationFrame: clearTimeout,
+        addEventListener: (type, fn) => listeners.set(type, fn),
+        removeEventListener: (type) => listeners.delete(type),
+    });
+    return { state, events, create, call, target, other, listeners, scope };
+}
+
+test("role actions require a unique exact name in the specified scope", async () => {
+    const { call, target, events } = locatorFixture();
+    const locator = { role: "button", name: "Save" };
+    assert.equal((await call("click", locator)).errorCode, "ambiguous_target");
+    assert.equal((await call("click", { ...locator, scope: ".both" })).errorCode, "ambiguous_target");
+    assert.equal((await call("click", { ...locator, name: "save", actionTimeout: 0.02 })).errorCode, "action_timeout");
+    assert.equal(events.length, 0);
+    const started = Date.now();
+    const clicked = await call("click", { ...locator, scope: "#form", actionStartedAt: 1 });
+    assert.equal(clicked.error, null);
+    assert.ok(clicked.actionStartedAt >= started && clicked.actionStartedAt <= Date.now());
+    assert.deepEqual(events.filter(([, type]) => type === "click"), [[target, "click"]]);
+});
+
+test("a replacement and movement restart stability, and a scoped hover dispatches once", async () => {
+    const { call, target, other, events, state, scope } = locatorFixture();
+    state.frame = (number) => {
+        if (number === 1) {
+            state.matches = [other];
+            state.hit = other;
+            other.parentElement = scope;
+            target.isConnected = false;
+        }
+        if (number === 2) other.left = 70;
+    };
+    const result = await call("hover", { scope: "#form", selector: ".item" });
+    assert.equal(result.error, null);
+    assert.equal(state.frames, 3);
+    assert.deepEqual(events.filter(([, type]) => type === "mousemove"), [[other, "mousemove"]]);
+});
+
+test("readiness rejects stale UIDs and ambiguous CSS before any pointer event", async () => {
+    const { call, target, events, state } = locatorFixture();
+    assert.equal((await call("click", { selector: ".both", actionTimeout: 1 })).errorCode, "ambiguous_target");
+    const { data } = await call("find", { selector: ".item" });
+    state.frame = () => { target.isConnected = false; };
+    assert.equal((await call("click", { uid: data[0].uid, actionTimeout: 1 })).errorCode, "stale_uid");
+    assert.equal(events.length, 0);
+});
+
+test("readiness never acts through overlays, disabled ancestors or readonly controls", async () => {
+    const { call, target, other, events, scope, state } = locatorFixture("textarea");
+    const params = { selector: ".item", actionTimeout: 0.02 };
+    state.hit = other;
+    assert.match((await call("click", params)).error, /obstructed/);
+    state.hit = target;
+    scope.inert = true;
+    assert.match((await call("hover", params)).error, /inert/);
+    scope.inert = false;
+    target.readOnly = true;
+    assert.match((await call("type_text", { ...params, text: "secret" })).error, /editable/);
+    assert.equal(events.length, 0);
+});
+
+test("a suspended frame, pagehide or expired delivery deadline cannot dispatch later", async () => {
+    const { call, state, events, listeners } = locatorFixture();
+    const params = { selector: ".item", actionTimeout: 0.05 };
+    state.frozen = true;
+    assert.equal((await call("click", params)).errorCode, "action_timeout");
+    const pending = call("click", { ...params, actionTimeout: 1 });
+    listeners.get("pagehide")();
+    assert.equal((await pending).errorCode, "page_hidden");
+    state.frozen = false;
+    assert.equal((await call("click", { ...params, actionDeadlineMs: Date.now() - 1 })).errorCode, "action_timeout");
+    assert.equal(listeners.has("pagehide"), false);
+    assert.equal(listeners.has("visibilitychange"), false);
+    assert.equal(events.length, 0);
+});
+
+test("a double click aborts after the first click changes the target, without replay", async () => {
+    const { call, state, events } = locatorFixture();
+    state.receive = (node, event) => {
+        if (event.type === "click") node.disabled = true;
+    };
+    const result = await call("click", { selector: ".item", doubleClick: true, actionTimeout: 1 });
+    assert.equal(result.errorCode, "target_changed");
+    assert.equal(result.retryable, false);
+    assert.equal(events.filter(([, type]) => type === "click").length, 1);
+});
+
+test("a select waits for an enabled option, then dispatches only one change", async () => {
+    const { call, target, events } = locatorFixture("select");
+    const option = { value: "one", disabled: true };
+    target.options = [option];
+    setTimeout(() => { option.disabled = false; }, 1);
+    const result = await call("select_option", { selector: ".item", value: "one", actionTimeout: 1 });
+    assert.equal(result.error, null);
+    assert.ok(option.selected);
+    assert.deepEqual(events.map(([, type]) => type), ["input", "change"]);
+});
+
+test("a locator edit verifies exact readback even without strict, and never replays a transformed value", async () => {
+    const { call, target, events, state } = locatorFixture("input");
+    Object.assign(target, { type: "email", value: "prefix", setSelectionRange() { throw Error(); } });
+    state.receive = (node, event) => {
+        if (event.type === "input") node.value = node.value.toUpperCase();
+    };
+    const response = await call("type_text", { selector: ".item", text: "secret", actionTimeout: 1 });
+    assert.equal(response.errorCode, "input_not_applied");
+    assert.ok(!response.error.includes("secret"));
+    assert.deepEqual(events.map(([, type]) => type), ["input", "change"]);
+});
+
+test("an observed editor command returning false is never replayed", async () => {
+    let before;
+    const { target, events, call } = editableHarness({
+        execCommand() { before(); return false; },
+    });
+    target.addEventListener = (name, fn) => { if (name === "beforeinput") before = fn; };
+    const response = await call("type_text", { selector: "#ce", text: "hello" });
+    assert.equal(response.errorCode, "input_not_applied");
+    assert.equal(events.length, 0);
+});
+
+test("a canceled fallback does not send input or flatten existing editor markup", async () => {
+    for (const cancel of [true, false]) {
+        const { target, events, call } = editableHarness();
+        target.textContent = "previous";
+        target.childElementCount = cancel ? 0 : 1;
+        target.dispatchEvent = (event) => { events.push(event); return !cancel; };
+        const response = await call("type_text", { selector: "#ce", text: "hello" });
+        assert.equal(response.errorCode, "input_not_applied");
+        assert.deepEqual(events.map((event) => event.type), ["beforeinput"]);
+        assert.equal(target.textContent, "previous");
+    }
+});
+
+test("selection handlers cannot redirect a document-scoped insertion", async () => {
+    const { field, commands, call } = textFieldHarness({ value: "old" });
+    field.select = () => { field.isConnected = false; };
+    const response = await call("type_text", { selector: "#f", text: "private", clearFirst: true, strict: true });
+    assert.equal(response.errorCode, "target_changed");
+    assert.deepEqual(commands, []);
+    assert.equal(field.value, "old");
+});

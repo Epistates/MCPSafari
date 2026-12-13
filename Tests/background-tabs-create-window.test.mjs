@@ -9,7 +9,7 @@ const source = backgroundScriptSource();
 
 // Two windows: the user's in front (window 1) and an agent's own (window 2).
 // A new tab belongs in the agent's window, never in the user's by default.
-function loadBackground({ getTab } = {}) {
+function loadBackground({ getTab, activate = false } = {}) {
     const tabs = [
         { id: 1, windowId: 1, active: true, url: "https://front.example/", title: "Front" },
         { id: 7, windowId: 2, active: true, url: "https://agent.example/", title: "Agent" },
@@ -36,7 +36,7 @@ function loadBackground({ getTab } = {}) {
             }),
             create: async (options) => {
                 created.push({ ...options });
-                const tab = { id: 100 + created.length, windowId: options.windowId ?? 1, active: true, url: "", title: "" };
+                const tab = { id: 100 + created.length, windowId: options.windowId ?? 1, active: activate || options.active !== false, url: "", title: "" };
                 tabs.push(tab);
                 return tab;
             },
@@ -132,7 +132,7 @@ test("a named tab that has closed is reported, not swapped for the window in fro
     assert.deepEqual(harness.created, []);
 });
 
-test("a pinned tab that can't be found falls back to the window in front", async () => {
+test("a lost pin prevents opening in the wrong window", async () => {
     let pinnedGone = false;
     const harness = loadBackground({
         getTab: async (id) => {
@@ -142,11 +142,9 @@ test("a pinned tab that can't be found falls back to the window in front", async
     });
     await harness.request("select_tab", { tabId: 7, bringToFront: false });
     pinnedGone = true;
-
     const response = await harness.request("tabs_create", {});
-
-    assert.equal(response.success, true, response.error);
-    assert.deepEqual(harness.created, [{}]);
+    assert.equal(response.success, false);
+    assert.deepEqual(harness.created, []);
 });
 
 test("newWindow still opens a window of its own, whatever tab is named", async () => {
@@ -158,4 +156,16 @@ test("newWindow still opens a window of its own, whatever tab is named", async (
     assert.equal(harness.windowsCreated.length, 1);
     assert.deepEqual(harness.created, []);
     assert.equal(JSON.parse(response.data).id, 200);
+});
+
+test("an inactive tab stays in the requested window and reports observed activation", async () => {
+    for (const activate of [true, false]) {
+        const harness = loadBackground({ activate });
+        const response = await harness.request("tabs_create", { tabId: 7, background: true });
+        assert.equal(response.success, true);
+        assert.equal(JSON.parse(response.data).background, !activate);
+        assert.deepEqual(harness.created, [{ active: false, windowId: 2 }]);
+        assert.equal((await harness.request("tabs_create", { newWindow: true, background: true })).success, false);
+        assert.equal(harness.windowsCreated.length, 0);
+    }
 });

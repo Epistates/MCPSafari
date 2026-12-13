@@ -10,7 +10,7 @@
  * and sends BridgeResponse messages back.
  */
 
-const BRIDGE_PROTOCOL_VERSION = 2;
+const BRIDGE_PROTOCOL_VERSION = 3;
 const EXTENSION_VERSION = browser.runtime.getManifest().version;
 // The most ports dialled on the strength of a token file alone. There is no port
 // range to configure here: a server writes a token file for the port it bound,

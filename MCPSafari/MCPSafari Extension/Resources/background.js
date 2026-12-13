@@ -26,8 +26,7 @@ async function getActiveTabId(serverPort) {
             // looking at. A pinned tab that is gone is an error the caller has
             // to hear about; one that failed for any other reason keeps its pin.
             if (await tabIsGone(pinned)) {
-                pinnedTabs.delete(serverPort);
-                persistPinnedTabs();
+                // Keep the closed selection until an explicit replacement.
                 throw tabClosedError(pinned);
             }
             throw err;
@@ -88,11 +87,15 @@ async function tabIsGone(tabId) {
 // Entries expire on their own, but a long-lived background page would otherwise
 // accumulate one per tab ever touched.
 browser.tabs.onRemoved.addListener((tabId) => {
+    for (const [id, saved] of viewportRestores) {
+        if (saved.tabId === tabId) viewportRestores.delete(id);
+    }
     tabAccessProbes.delete(tabId);
     clearAwaitingAccess(tabId);
     pageVisibilityReports.delete(tabId);
     forgetAgentTab(tabId);
 });
+browser.windows?.onBoundsChanged?.addListener(invalidateChangedViewport);
 
 // The one tab recorded as it is created is that of a window `tabs_create`
 // opened and couldn't find the tab of. A tab a page opens, by a
@@ -105,7 +108,7 @@ if (browser.tabs.onCreated) {
         // record of agents' tabs is back from storage, and writing the record
         // before then would replace the stored one with a partial one.
         sessionRestored.then(() => {
-            if (tab && claimAgentWindowTab(tab.windowId)) recordAgentTab(tab.id);
+            if (tab) claimAgentWindowTab(tab);
         });
     });
 }
@@ -140,14 +143,9 @@ if (browser.tabs.onActivated) {
     });
 }
 
-/// Whether MCPSafari can reach whatever the user is looking at.
-///
-/// Opening the popup is the right moment to find this out, and the right moment
-/// for Safari to ask if it has not already: the user is looking straight at
-/// MCPSafari, so a dialog about MCPSafari makes sense. The alternative is what
-/// happens otherwise, which is the question surfacing mid-task, in a dialog that
-/// can be behind another window, while an agent waits on it.
-async function describeActiveTabAccess() {
+// A user may open the popup just to block a site. Only an explicit check
+// for the displayed origin may ask Safari for permission.
+async function describeActiveTabAccess(checkOrigin = null) {
     let tabId;
     try {
         // The tab in front, not a server's pinned one: the popup answers for
@@ -157,14 +155,34 @@ async function describeActiveTabAccess() {
         return { origin: null, allowed: false, pending: false };
     }
 
-    const origin = await originOfTab(tabId);
+    let tab;
+    try { tab = await withDeadline(browser.tabs.get(tabId), PERMISSION_PROBE_TIMEOUT_MS); }
+    catch { return { origin: null, allowed: false }; }
+    const origin = originOfUrl(tab?.url);
+    const privateWindow = tab?.incognito !== false;
+    const status = { origin, privateWindow, allowed: false };
+    try { await requireSiteRules(); } catch { return { origin, allowed: false, rulesUnavailable: true }; }
+    if (siteBlocked(origin)) return { ...status, blocked: true };
+    if (!automationHost(origin)) return status;
     try {
-        await ensureTabAccess(tabId);
-        return { origin, allowed: true, pending: false };
+        if (checkOrigin === origin && !privateWindow && tab.active === true) {
+            await ensureTabAccess(tabId);
+        } else {
+            const recent = tabAccessProbes.get(tabId);
+            if (recent && Date.now() - recent.at < PERMISSION_CACHE_MS) {
+                if (recent.error) throw recent.error;
+            } else if (!siteIsGranted(origin) ||
+                !(await withDeadline(contentScriptAnswers(tabId, 0), PERMISSION_PROBE_TIMEOUT_MS))) {
+                return { ...status, unchecked: true };
+            }
+        }
+        return { origin, allowed: true, pending: false, privateWindow };
     } catch (err) {
         return {
             origin,
             allowed: false,
+            privateWindow,
+            reload: err.code === "page_needs_reload",
             pending: err.permissionPending === true,
             // Safari answered for the tab and the page did not. "No access"
             // would send the user to Settings over a page that is only busy.
@@ -210,8 +228,16 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ ports: visibleConnectionStatuses() });
         return false;
     }
+    if (message.type === "listSiteBlocks") {
+        listSiteBlocks().then(sendResponse);
+        return true;
+    }
+    if (message.type === "setSiteBlock" || message.type === "removeSiteBlock") {
+        setSiteBlock(message).then(sendResponse);
+        return true;
+    }
     if (message.type === "tabAccess") {
-        describeActiveTabAccess().then(sendResponse);
+        describeActiveTabAccess(message.checkOrigin).then(sendResponse);
         return true;
     }
     if (message.type === "addPort") {
@@ -416,6 +442,10 @@ setAccessBadge("", "MCPSafari");
 
 // What the page held before Safari suspended it. A listener that reads any of it
 // waits on this, as `tabs.onCreated` does.
+browser.storage?.onChanged?.addListener((changes, area) => {
+    if (area === "local" && changes[BLOCKED_HOSTS_KEY]) installBlocks(changes[BLOCKED_HOSTS_KEY].newValue);
+});
+let siteRulesReady = loadSiteBlocks();
 const sessionRestored = restoreSessionState();
 
 Promise.all([loadAuthTokens(), sessionRestored]).then(() => {

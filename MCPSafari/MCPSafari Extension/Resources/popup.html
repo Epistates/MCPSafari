@@ -9,6 +9,17 @@
 <body>
     <div class="header">MCPSafari <span id="version" class="version"></span></div>
     <div id="site" class="site" role="status"></div>
+    <div id="site-actions" hidden>
+        <button id="site-check" class="btn-sm" hidden>Check access</button>
+        <button id="site-block" class="btn-sm" aria-describedby="site-scope">Block automation</button>
+        <p id="site-scope" class="site-hint">This host on all HTTP and HTTPS ports. Subdomains are separate.</p>
+        <p class="site-hint">To deny extension access itself, choose Safari Settings &rarr; Websites &rarr; MCPSafari &rarr; Deny.</p>
+    </div>
+    <details id="site-blocks" hidden>
+        <summary id="site-summary">Blocked sites</summary>
+        <div id="site-list"></div>
+    </details>
+    <div id="site-error" role="alert"></div>
     <div id="connections"></div>
     <div class="add-row">
         <input id="port-input" aria-label="Server port" type="number" min="1024" max="65535" placeholder="Port" />

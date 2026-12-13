@@ -28,7 +28,7 @@ function el(tag, id) {
     return node;
 }
 
-function loadContent(body, documentOverrides = {}, runtime = {}) {
+function loadContent(body, documentOverrides = {}, runtime = {}, windowOverrides = {}) {
     let listener;
     vm.runInNewContext(source, {
         browser: { runtime: { onMessage: { addListener: (fn) => { listener = fn; } }, ...runtime } },
@@ -63,7 +63,8 @@ function loadContent(body, documentOverrides = {}, runtime = {}) {
             removeEventListener: () => {},
             postMessage: () => {},
             innerHeight: 800,
-            getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+            ...windowOverrides,
+            getComputedStyle: windowOverrides.getComputedStyle ?? (() => ({ display: "block", visibility: "visible", opacity: "1" })),
         },
     });
 
@@ -290,7 +291,7 @@ test("a snapshot reports what it left of its budget", async () => {
 
     const { data } = await call("snapshot", { maxNodes: 10 });
 
-    assert.deepEqual({ ...data.budgetLeft }, { nodes: 6, chars: 2000000 });
+    assert.deepEqual({ ...data.budgetLeft }, { nodes: 6, chars: 1999960 });
 });
 
 test("a snapshot asked with what earlier frames left stops there", async () => {
@@ -317,4 +318,280 @@ test("a snapshot well inside the character budget is not cut by it", async () =>
 
     assert.equal(data.truncated, undefined);
     assert.equal(data.children.length, 1500);
+});
+
+test("document identity survives snapshots but never crosses reloads", async () => {
+    const body = el("body");
+    body.getAttribute = (name) => name === "role" ? "x".repeat(700) : null;
+    const first = loadContent(body);
+    const a = (await first.call("snapshot", {})).data;
+    const b = (await first.call("snapshot", {})).data;
+    assert.equal(a.uid, b.uid);
+    assert.ok(a.role.length <= 501);
+    assert.ok(a.budgetLeft.chars <= 2000000 - a.role.length);
+    const second = loadContent(el("body"));
+    assert.notEqual((await second.call("snapshot", {})).data.uid, a.uid);
+    assert.equal((await second.call("click", { uid: a.uid, selector: "body" })).errorCode, "stale_uid");
+});
+
+test("recycled UID targets and redirected frame reads fail before acting", async () => {
+    const body = el("body");
+    const { call } = loadContent(body);
+    const { data } = await call("snapshot", {});
+    assert.equal((await call("click", { uid: data.uid, expectRole: "button" })).errorCode, "target_changed");
+    assert.equal((await call("snapshot", { permittedOrigins: ["https://trusted.example"] })).errorCode, "policy_denied");
+});
+
+test("form inspection bounds the control list and omits entered values", async () => {
+    const controls = Array.from({ length: 203 }, () => Object.assign(el("input"), {
+        type: "password", value: "secret-fixture", required: true, matches: () => false,
+    }));
+    const { call } = loadContent(tree(0), { querySelectorAll: (s) => s.startsWith("input") ? controls : [] });
+    const { data } = await call("read_page", { format: "forms" });
+    assert.equal(data.items.length, 200);
+    assert.equal(data.truncated, true);
+    assert.equal(data.items[0].required, true);
+    assert.match(data.items[0].uid, /^f0e\d+$/);
+    assert.ok(!JSON.stringify(data).includes("secret-fixture"));
+    assert.equal((await call("read_page", { format: "forms", maxChars: 5 })).data.items.length, 0);
+});
+
+test("style inspection requires an unambiguous target", async () => {
+    const body = tree(2);
+    const { call } = loadContent(body, { querySelectorAll: (s) => s === "button" ? body.children : s === "#a" ? [body.children[0]] : [] });
+    const inspect = (selector) => call("read_page", { format: "style", selector });
+    assert.equal((await inspect("button")).errorCode, "ambiguous_target");
+    assert.equal((await inspect("#absent")).errorCode, "target_not_found");
+    const { data } = await inspect("#a");
+    assert.equal(data.rect.width, 10);
+    assert.equal(data.style.display, "block");
+    assert.ok(!("content" in data.style));
+});
+
+test("viewport and load diagnostics return measured values without resource names", async () => {
+    const { call } = loadContent(tree(0), { readyState: "loading" }, {}, {
+        innerWidth: 320, visualViewport: { width: 160, height: 400, scale: 2 },
+        performance: { getEntriesByType: () => [{ name: "secret-fixture", domInteractive: 21, loadEventEnd: 0 }] },
+    });
+    const viewport = (await call("read_page", { format: "viewport" })).data;
+    assert.equal(viewport.width, 320);
+    assert.equal(viewport.visual.scale, 2);
+    const { data } = await call("read_page", { format: "performance" });
+    assert.equal(data.navigation.domInteractive, 21);
+    assert.equal(data.navigation.loadEventEnd, 0);
+    assert.equal(data.resourcesRecorded, 1);
+    assert.ok(!JSON.stringify(data).includes("secret-fixture"));
+});
+
+test("compact forms include editor mode, maxLength and ARIA state without field text", async () => {
+    const controls = [
+        Object.assign(el("div"), { isContentEditable: true, contentEditable: "plaintext-only" }),
+        Object.assign(el("input"), { maxLength: 12, type: "text", value: "private-fixture" }),
+    ];
+    for (const control of controls) {
+        control.matches = () => false;
+        control.getAttribute = (name) => name === "aria-readonly" ? "true" : null;
+    }
+    const { call } = loadContent(tree(0), { querySelectorAll: (s) => s.includes("[contenteditable]") ? controls : [] });
+    const { data } = await call("read_page", { format: "forms" });
+    assert.equal(data.items[0].editor, "plaintext");
+    assert.equal(data.items[0].readOnly, true);
+    assert.equal(data.items[1].maxLength, 12);
+    assert.ok(!JSON.stringify(data).includes("private-fixture"));
+});
+
+test("inactive guard rechecks visibility and document focus immediately before dispatch", async () => {
+    for (const [visibilityState, focused] of [["visible", false], ["hidden", true], ["hidden", false]]) {
+        const { call } = loadContent(tree(0), { visibilityState, hasFocus: () => focused });
+        const reply = await call("snapshot", { requireHidden: true });
+        assert.equal(reply.errorCode, focused || visibilityState === "visible" ? "background_unavailable" : undefined);
+    }
+});
+
+test("image inventory omits inline data and limits returned entries", async () => {
+    const images = Array.from({ length: 201 }, () => Object.assign(el("img"), {
+        src: "data:image/png;base64,private-fixture", alt: "example", naturalWidth: 12, naturalHeight: 8,
+    }));
+    const { call } = loadContent(tree(0), { querySelectorAll: (s) => s === "img" ? images : [] });
+    const { data } = await call("read_page", { format: "images" });
+    assert.equal(data.truncated, true);
+    assert.equal(data.items.length, 200);
+    assert.equal(data.items[0].src, null);
+    assert.equal(data.items[0].width, 12);
+    assert.equal((await call("read_page", { format: "images", maxChars: 10 })).data.items.length, 0);
+});
+
+test("CSS samples stop at the budget, skip unavailable sheets and keep selectors private", async () => {
+    const styleSheets = [{ get cssRules() { throw new Error("blocked"); } },
+        { cssRules: [{ selectorText: ".private" }, {}, { selectorText: "div" }] }];
+    const { call } = loadContent(tree(0), { styleSheets, querySelector: (s) => s === ".private" ? {} : null });
+    const { data } = await call("read_page", { format: "css", maxNodes: 2 });
+    const { sheets, ...overall } = data;
+    assert.deepEqual(overall, { scanned: 2, matched: 1, inaccessible: 1, skipped: 1, truncated: true });
+    assert.deepEqual({ ...sheets[0] }, { index: 1, rules: 3, scanned: 2, matched: 1, skipped: 1, matchPercent: 100 });
+    assert.equal((await call("read_page", { format: "pwa" })).data.manifest, false);
+});
+
+test("images report viewport intersection independently from rendered dimensions", async () => {
+    const images = [0, 900].map((y) => Object.assign(el("img"), {
+        src: "https://fixture.example/test.png", loading: "lazy",
+        getBoundingClientRect: () => ({ x: 2, y, width: 100, height: 50 }),
+    }));
+    const { call } = loadContent(tree(0), { querySelectorAll: (s) => s === "img" ? images : [] }, {}, { innerWidth: 300 });
+    const { data } = await call("read_page", { format: "images" });
+    assert.equal(data.items[0].inViewport, true);
+    assert.equal(data.items[1].inViewport, false);
+    assert.equal(data.items[1].visible, true);
+    assert.equal(data.items[0].loading, "lazy");
+    assert.equal((await call("read_page", { format: "images", maxNodes: 1 })).data.items.length, 1);
+});
+
+test("link relationship and table headers stay associated with the right row", async () => {
+    const tables = [{}, {}];
+    const rows = [0,0,1].map((i, index) => Object.assign(el("tr"), {
+        closest: () => tables[i],
+        cells: [Object.assign(el(index === 1 ? "td" : "th"), { rowSpan: 1, colSpan: 2 })],
+    }));
+    const anchor = Object.assign(el("a"), { href: "https://elsewhere.example",
+        origin: "https://elsewhere.example", protocol: "https:", relList: { contains: (s) => s === "nofollow" } });
+    const { call } = loadContent(tree(0), { querySelectorAll: (s) => s === "tr" ? rows : s === "a[href]" ? [anchor] : [] },
+        {}, { origin: "https://fixture.example" });
+    const tablesReport = await call("read_page", { format: "tables" });
+    const data = JSON.parse(JSON.stringify(tablesReport)).data;
+    assert.deepEqual(data.rows.map((r) => r.table), [0,0,1]);
+    assert.deepEqual(data.rows[0].headerCells, [0]);
+    assert.deepEqual(data.rows[1].headerCells, []);
+    assert.deepEqual(data.rows[2].spans, [[1,2]]);
+    const links = await call("read_page", { format: "links" });
+    assert.equal(links.data.items[0].external, true);
+    assert.equal(links.data.items[0].nofollow, true);
+});
+
+test("metadata and viewport hints use only recognized elements", async () => {
+    const { call } = loadContent(tree(0), { querySelector: (s) => {
+        if (s === 'meta[name="viewport"]') return { getAttribute: () => "width=device-width, maximum-scale=1" };
+        if (s === 'meta[property="og:title"]') return { getAttribute: () => "Preview" };
+        return null;
+    } });
+    const viewport = (await call("read_page", { format: "viewport" })).data;
+    assert.ok(viewport.deviceWidth && viewport.restrictsZoom);
+    assert.ok(viewport.issues.some((item) => item.code === "limited_zoom"));
+    const meta = (await call("read_page", { format: "metadata" })).data;
+    assert.equal(meta.openGraph.title, "Preview");
+    assert.equal(meta.structuredDataPresent, false);
+});
+
+test("buffered performance samples omit attribution and release both observers", async () => {
+    let closed = 0;
+    class Observer {
+        static supportedEntryTypes = ["layout-shift", "largest-contentful-paint"];
+        constructor(report) { this.report = report; }
+        observe({ type, buffered }) {
+            assert.ok(buffered);
+            const entries = type === "layout-shift" ? [
+                { startTime: 0, value: 0.1 }, { startTime: 100, value: 0.3, hadRecentInput: true },
+                { startTime: 500, value: 0.1 }, { startTime: 1500, value: 0.15 },
+            ] : [{ startTime: 50 }, { startTime: 90, url: "private-url" }];
+            queueMicrotask(() => this.report({ getEntries: () => entries }));
+        }
+        disconnect() { closed++; }
+    }
+    const { call } = loadContent(tree(0), {}, {}, { PerformanceObserver: Observer });
+    const { data } = await call("read_page", { format: "performance" });
+    assert.equal(data.buffered.largestContentfulPaint, 90);
+    assert.equal(data.buffered.layoutShiftWindow, 0.2);
+    assert.equal(closed, 2);
+    assert.doesNotMatch(JSON.stringify(data), /private-url/);
+});
+
+test("inspection details respect control privacy, result limits and requested CSS properties", async () => {
+    const controls = ["text", "password", "file", "hidden"].map((type, index) =>
+        Object.assign(el("input", "test" + index), {
+            type, value: index ? "private-value" : "hello", matches: () => false, form: null,
+            getAttribute: (key) => key === "name" ? "choice" : null,
+        }));
+    const { call } = loadContent(tree(0), { querySelectorAll: (s) =>
+        s.startsWith("input") ? controls : s === "#one" ? [controls[0]] : [] }, {}, { innerWidth: 100 });
+    const query = (args) => call("find", { selector: "input", ...args });
+    assert.equal((await query({ limit: 1 })).data.length, 1);
+    const { data } = await query({ details: true });
+    assert.equal(data[0].attributes.name, "choice");
+    assert.equal(data[0].value, "hello");
+    assert.equal(data[0].inViewport, true);
+    assert.ok(!JSON.stringify(data).includes("private-value"));
+    const style = await call("read_page", { format: "style", selector: "#one", properties: ["display"] });
+    assert.deepEqual({ ...style.data.style }, { display: "block" });
+    assert.equal((await call("read_page", { format: "style", selector: "#one", properties: ["--x"] })).errorCode, "invalid_input");
+    const listing = (await call("read_page", { format: "forms" })).data;
+    assert.equal(listing.items[0].selector, 'input[name="choice"]');
+    assert.ok(!JSON.stringify(listing).includes("hello"));
+});
+
+test("grouping forms exposes UID and submit controls without exporting field contents", async () => {
+    const form = el("form");
+    const controls = ["text", "submit"].map((type) => Object.assign(el("input"), {
+        type, form, value: "private-user", matches: () => false, getAttribute: (key) =>
+            key === "aria-label" ? "Label" : null,
+    }));
+    const { call } = loadContent(tree(0), { querySelectorAll: (s) => s.startsWith("input") ? controls : [] });
+    const { data } = await call("read_page", { format: "forms" });
+    assert.match(data.items[0].formUid, /^f0e/);
+    assert.equal(data.items[0].label, "Label");
+    assert.equal(data.items[0].formUid, data.items[1].formUid);
+    assert.equal(data.items[1].submit, true);
+    assert.doesNotMatch(JSON.stringify(data), /private-user/);
+});
+
+test("metadata bounds JSON-LD and page analysis aggregates without reading hidden fields", async () => {
+    const scripts = ['{"name":"useful","secret":"private"}', '{', 'x'.repeat(20000)].map((textContent) => ({ textContent }));
+    const icons = new Set(['link[rel~="apple-touch-icon"][sizes~="180x180"][href]', 'link[rel~="manifest"][href]']);
+    const { call } = loadContent(tree(0), {
+        title: "Test",
+        querySelector: (s) => icons.has(s) ? {} : s.includes("ld+json") ? scripts[0] : null,
+        querySelectorAll: (s) => s.includes("ld+json") ? scripts : s.includes("h1,") ? [el("form"), el("img"), el("h1")] : [],
+    });
+    const read = async (format, details) => (await call("read_page", { format, details })).data;
+    assert.equal((await read("metadata")).jsonLd, undefined);
+    const meta = await read("metadata", true);
+    assert.equal(meta.skippedJsonLd, 2);
+    assert.deepEqual({ ...meta.jsonLd[0] }, { name: "useful" });
+    const analysis = await read("analysis");
+    assert.equal(analysis.forms, 1);
+    assert.equal(analysis.metadata.title, "Test");
+    assert.equal(analysis.images.missingAlt, 1);
+    assert.equal(analysis.headings[0].level, 1);
+    const pwa = await read("pwa");
+    assert.ok(pwa.manifest && pwa.icon180);
+    assert.ok(pwa.issues.some((issue) => issue.code === "secureContext"));
+});
+
+test("CSS coverage locates unmatched nested rules without disclosing style contents", async () => {
+    const styleSheets = [{ cssRules: [{ cssRules: [{ selectorText: ".private" }, { selectorText: ".present" }] }] }];
+    const { call } = loadContent(tree(0), { styleSheets, querySelector: (s) => s === ".present" ? {} : null });
+    const { data } = await call("read_page", { format: "css", details: true });
+    assert.equal(data.sheets[0].matchPercent, 50);
+    assert.equal(JSON.stringify(data.sheets[0].unmatched), "[[0,0]]");
+    assert.doesNotMatch(JSON.stringify(data), /private/);
+});
+
+test("heap reporting uses browser-exposed numbers only", async () => {
+    const { call } = loadContent(tree(0), {}, {}, {
+        performance: { getEntriesByType: () => [], memory: { usedJSHeapSize: 50, totalJSHeapSize: 80, jsHeapSizeLimit: 120, secret: "private" } },
+    });
+    const { data } = await call("read_page", { format: "performance" });
+    assert.deepEqual({ ...data.heap }, { usedBytes: 50, allocatedBytes: 80, limitBytes: 120 });
+});
+
+test("full style mode omits generated content, custom variables and URL values", async () => {
+    const raw = { color: "red", content: "secret", "--private": "secret", "background-image": "url(https://secret)" };
+    const style = Object.assign(Object.keys(raw), { getPropertyValue: (key) => raw[key] });
+    const { call } = loadContent(tree(0), { querySelectorAll: (s) => s === "button" ? [el("button")] : [] }, {}, {
+        getComputedStyle: () => style,
+    });
+    const read = async (maxChars) => (await call("read_page", { format: "style", selector: "button", details: true, maxChars })).data;
+    const report = await read(1000);
+    assert.equal(report.style["background-image"], null);
+    assert.equal(report.style.color, "red");
+    assert.doesNotMatch(JSON.stringify(report), /secret|content|private/);
+    assert.equal((await read(5)).truncated, true);
 });

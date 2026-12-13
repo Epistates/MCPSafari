@@ -77,13 +77,24 @@ function backgroundHarness({ cspBlockedWorlds = [], pageScript = null } = {}) {
     });
     vm.runInContext(backgroundSource, context);
 
-    const run = (code) => vm.runInContext(
-        `handleJavaScript({ tabId: 1, code: ${JSON.stringify(code)} })`,
+    const run = (code, typedReply = false) => vm.runInContext(
+        `handleJavaScript({ tabId: 1, typedReply: ${typedReply}, code: ${JSON.stringify(code)} })`,
         context
     );
     run.calls = calls;
     run.runs = () => calls.filter((call) => call.name === "runUserCode").map((call) => call.world);
     run.page = worlds.MAIN;
+    run.reactSelect = (params = {}) => vm.runInContext("handleRequest(" + JSON.stringify({
+        id: "r", action: "react_select", params: {
+            tabId: 1, reactSelect: true, selector: "#country", actionDeadlineMs: Date.now() + 5000, ...params,
+        },
+    }) + ")", context);
+    run.replace = (params) => vm.runInContext("handleRequest(" + JSON.stringify({
+        id: "e", action: params?.verifyOnly ? (params.strict ? "assert_editor" : "verify_editor") : "replace_editor", params: {
+            tabId: 1, editor: "ace", clearFirst: true, text: "new", selector: "#root",
+            editDeadlineMs: Date.now() + 10000, ...params,
+        },
+    }) + ")", context);
     return run;
 }
 
@@ -257,4 +268,512 @@ test("a syntax error is reported from the page world, never moved", async () => 
     });
     await assert.rejects(run("return ("), (err) => !/isolated|Content Security Policy/.test(String(err.message)));
     assert.deepEqual(run.runs(), ["MAIN"]);
+});
+
+test("typed results preserve JSON values under CSP and distinguish undefined", async () => {
+    const run = backgroundHarness({ cspBlockedWorlds: ["MAIN"] });
+    const reply = await run("42", true);
+    assert.equal(reply.world, "ISOLATED");
+    assert.equal(reply.value, 42);
+    assert.equal((await run("undefined", true)).kind, "undefined");
+    assert.equal((await run("null", true)).kind, "json");
+});
+
+function editorHarness() {
+    const run = backgroundHarness({ cspBlockedWorlds: ["MAIN"] });
+    const host = { isConnected: true, closest: () => null };
+    const roots = [host];
+    const writes = [];
+    const model = {
+        text: "prior",
+        getValue: () => model.text,
+        isDisposed: () => false,
+        setValue(value) { writes.push(value); model.text = value; },
+    };
+    const ace = { container: host, getReadOnly: () => false, getSession: () => model };
+    host.env = { editor: ace };
+    host.CodeMirror = { getWrapperElement: () => host, getOption: () => false, getDoc: () => model };
+    const monaco = { getDomNode: () => host, getModel: () => model, getOption: () => false };
+    const cm6 = {
+        dom: host, contentDOM: { isContentEditable: true },
+        state: { readOnly: false, doc: model.text },
+        dispatch({ changes }) {
+            assert.equal(changes.from, 0);
+            assert.equal(changes.to, model.text.length);
+            model.setValue(changes.insert);
+            cm6.state = { readOnly: false, doc: model.text };
+        },
+    };
+    const editors = [monaco];
+    Object.assign(run.page, {
+        document: { querySelectorAll: () => roots }, setTimeout,
+        monaco: { editor: { getEditors: () => editors, EditorOption: { readOnly: 0 } } },
+        EditorView: { findFromDOM: () => cm6 },
+    });
+    return { run, host, roots, writes, model, ace, editors, cm6 };
+}
+
+for (const editor of ["monaco", "codemirror5", "codemirror6", "ace"]) {
+    test(editor + " replaces one bound model, verifies and skips unchanged writes", async () => {
+        const { run, writes } = editorHarness();
+        for (const changed of [true, false]) {
+            const result = await run.replace({ editor, expectEditorText: changed ? "prior" : "new" });
+            assert.equal(result.success, true, result.error);
+            assert.deepEqual(JSON.parse(result.data), { editor, changed, modelVerified: true, source: "page" });
+        }
+        assert.deepEqual(writes, ["new"]);
+        assert.deepEqual(run.calls, Array(2).fill({ name: "replaceEditorModel", world: "MAIN" }));
+    });
+}
+
+test("model replacements refuse wrong, shared, detached, read-only and stale targets", async () => {
+    const { run, writes, roots, host, ace, editors, cm6, model } = editorHarness();
+    assert.equal((await run.replace({ expectEditorText: "mismatch" })).errorCode, "editor_conflict");
+    roots.push(host);
+    assert.equal((await run.replace()).errorCode, "target_changed");
+    roots.pop();
+    host.isConnected = false;
+    assert.equal((await run.replace()).errorCode, "target_changed");
+    host.isConnected = true;
+    editors.push({ ...editors[0], getDomNode: () => ({}) });
+    cm6.dom = {};
+    host.CodeMirror.getWrapperElement = () => ({});
+    ace.getReadOnly = () => true;
+    for (const editor of ["monaco", "codemirror5", "codemirror6", "ace"]) {
+        assert.equal((await run.replace({ editor })).errorCode, "editor_unavailable");
+    }
+    ace.getReadOnly = () => false;
+    model.getValue = () => { ace.getSession = () => ({}); return "prior"; };
+    assert.equal((await run.replace()).errorCode, "target_changed");
+    assert.deepEqual(writes, []);
+});
+
+test("failed readback or a throwing setter after dispatch never triggers a second write", async () => {
+    for (const fail of ["revert", "throw", "detach"]) {
+        const { run, writes, model, host } = editorHarness();
+        model.setValue = (value) => {
+            writes.push(value);
+            if (fail === "throw") throw Error("private text");
+            if (fail === "detach") host.isConnected = false;
+        };
+        const result = await run.replace();
+        assert.equal(result.errorCode, "outcome_unverified");
+        assert.doesNotMatch(result.error, /private text/);
+        assert.deepEqual(writes, ["new"]);
+        assert.equal(run.calls.length, 1);
+    }
+});
+
+test("editor transport denies managed, hidden or expired commands before page execution", async () => {
+    const { run } = editorHarness();
+    assert.equal((await run.replace({ managed: true })).errorCode, "policy_denied");
+    assert.equal((await run.replace({ requireHidden: true })).errorCode, "tab_not_owned");
+    assert.equal((await run.replace({ editDeadlineMs: 1 })).errorCode, "action_timeout");
+    assert.deepEqual(run.calls, []);
+});
+
+test("verifyOnly compares editor text without mutation or returning the model", async () => {
+    const { run, writes } = editorHarness();
+    for (const text of ["prior", "other"]) {
+        const result = await run.replace({ verifyOnly: true, text, clearFirst: undefined });
+        assert.equal(result.success, true, result.error);
+        assert.deepEqual(JSON.parse(result.data), { editor: "ace", match: text === "prior", source: "page" });
+    }
+    assert.deepEqual(writes, []);
+});
+
+test("strict model assertions refuse mismatches without returning either value", async () => {
+    const { run, writes } = editorHarness();
+    const options = { verifyOnly: true, strict: true, clearFirst: undefined };
+    const mismatch = await run.replace({ ...options, text: "expected private" });
+    assert.equal(mismatch.errorCode, "editor_mismatch");
+    assert.doesNotMatch(mismatch.error, /prior|expected private/);
+    const success = await run.replace({ ...options, text: "prior" });
+    assert.equal(JSON.parse(success.data).match, true);
+    assert.deepEqual(writes, []);
+});
+
+test("ProseMirror transactions preserve paragraph boundaries and refuse styled content", async () => {
+    const { run, host } = editorHarness();
+    const marks = [];
+    const paragraph = { createChecked: (_, text) => text ?? "" };
+    const doc = (lines) => ({
+        content: { size: 8 }, childCount: lines.length,
+        child: (i) => ({ type: paragraph, attrs: {}, childCount: 1, child: () => ({ isText: true, marks }), textContent: lines[i] }),
+    });
+    const state = {
+        schema: { nodes: { paragraph }, text: (text) => text, topNodeType: { createChecked: (_, content) => ({ content }) } },
+        doc: doc(["prior"]), tr: { replaceWith: (_, __, content) => content },
+    };
+    const writes = [];
+    host.isContentEditable = true;
+    host.editorView = { dom: host, editable: true, state, dispatch(lines) { writes.push([...lines]); state.doc = doc(lines); } };
+    const result = await run.replace({ editor: "prosemirror", text: "One\n\nTwo" });
+    assert.equal(result.success, true, result.error);
+    marks.push("bold");
+    assert.equal((await run.replace({ editor: "prosemirror" })).success, false);
+    assert.deepEqual(writes, [["One", "", "Two"]]);
+});
+
+function lexicalHarness() {
+    const fixture = editorHarness();
+    const { run, host, writes } = fixture;
+    const root = {
+        type: "root", version: 1, children: [{
+            type: "paragraph", version: 1, children: [
+                { type: "text", mode: "normal", version: 1, text: "prior" },
+                { type: "linebreak", version: 1 },
+                { type: "text", mode: "normal", version: 1, text: "line" },
+            ],
+        }],
+    };
+    let state = { toJSON: () => ({ root }) };
+    const editor = {
+        getRootElement: () => host, isEditable: () => true,
+        getEditorState: () => state,
+        parseEditorState: (value) => ({ toJSON: () => value }),
+        setEditorState: (next) => { writes.push(next); state = next; },
+    };
+    host.isContentEditable = true;
+    // DOM text can disagree with the committed editor state.
+    host.textContent = "stale";
+    run.page.Lexical = { getNearestEditorFromDOMNode: (node) => node === host ? editor : null };
+    return { ...fixture, editor, root };
+}
+
+test("Lexical compares committed paragraphs including line breaks and preserves blank lines and quotes", async () => {
+    const { run, writes } = lexicalHarness();
+    const compare = (text) => run.replace({ editor: "lexical", verifyOnly: true, clearFirst: undefined, text });
+    const before = "prior\nline";
+    for (const text of [before, "prior", "stale", ""]) {
+        const result = await compare(text);
+        assert.deepEqual(JSON.parse(result.data), { editor: "lexical", match: text === before, source: "page" });
+    }
+    assert.equal(writes.length, 0);
+    const next = 'a "quoted" line\n\n🌲\n';
+    const result = await run.replace({ editor: "lexical", expectEditorText: before, text: next });
+    assert.equal(result.success, true, result.error);
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].toJSON().root.children.length, 4);
+    assert.equal(JSON.parse((await compare(next)).data).match, true);
+    assert.equal((await run.replace({ editor: "lexical", expectEditorText: before })).errorCode, "editor_conflict");
+    assert.equal(writes.length, 1);
+});
+
+test("Lexical refuses styled text, custom metadata, mismatched and composing instances", async () => {
+    for (const change of [
+        ({ root }) => { root.children[0].children[0].format = 1; },
+        ({ root }) => { root.children[0].children[0].style = "color: red"; },
+        ({ root }) => { root.children[0].children[0].metadata = "private"; },
+        ({ root }) => { root.children[0].type = "heading"; },
+        ({ editor }) => { editor.getRootElement = () => ({}); },
+        ({ editor }) => { editor.isComposing = () => true; },
+        ({ editor }) => { editor.isEditable = () => false; },
+        ({ host }) => { host.lexicalEditor = {}; },
+        ({ run, host, editor }) => { delete run.page.Lexical; host.__lexicalEditor = editor; },
+    ]) {
+        const fixture = lexicalHarness();
+        change(fixture);
+        const result = await fixture.run.replace({ editor: "lexical" });
+        assert.equal(result.errorCode, "editor_unavailable");
+        assert.doesNotMatch(result.error, /prior|private/);
+        assert.equal(fixture.writes.length, 0);
+    }
+});
+
+test("Quill preserves user newlines separately from its structural newline and refuses rich deltas", async () => {
+    const { run, host, writes } = editorHarness();
+    let ops = [{ insert: "prior\n" }];
+    const container = {};
+    const editor = {
+        root: host, isEnabled: () => true, getContents: () => ({ ops }),
+        setContents: (next, source) => { writes.push([next[0].insert, source]); ops = next; },
+    };
+    host.closest = (selector) => selector === ".ql-container" ? container : null;
+    host.isContentEditable = true;
+    run.page.Quill = { find: (el) => el === container ? editor : null };
+    const compare = (text) => run.replace({ editor: "quill", verifyOnly: true, clearFirst: undefined, text });
+    assert.equal(JSON.parse((await compare("prior\n")).data).match, false);
+    for (const text of ["Hello\n\n", ""]) {
+        const result = await run.replace({ editor: "quill", text });
+        assert.equal(result.success, true, result.error);
+        assert.equal(JSON.parse((await compare(text)).data).match, true);
+    }
+    for (const invalid of [{ insert: "no terminator" }, { insert: "a\n", attributes: { link: "private" } }, { insert: { image: "private" } }]) {
+        ops = [invalid];
+        assert.equal((await run.replace({ editor: "quill" })).errorCode, "editor_unavailable");
+    }
+    ops = [{ insert: "prior\n" }];
+    editor.root = {};
+    assert.equal((await run.replace({ editor: "quill" })).errorCode, "editor_unavailable");
+    assert.deepEqual(writes, [["Hello\n\n\n", "api"], ["\n", "api"]]);
+});
+
+test("comparisons and conditional writes wait for pending render changes and detect post-render rollbacks", async () => {
+    const { run, model, writes } = editorHarness();
+    run.page.document.visibilityState = "visible";
+    run.page.clearTimeout = clearTimeout;
+    const frames = ["changed", "pending", "pending", "rolled back"];
+    run.page.requestAnimationFrame = (callback) => queueMicrotask(() => {
+        callback();
+        // Simulate a later render callback on the same frame.
+        model.text = frames.shift();
+    });
+    const verification = await run.replace({ verifyOnly: true, text: "prior", clearFirst: undefined });
+    assert.equal(JSON.parse(verification.data).match, false);
+    assert.equal((await run.replace({ expectEditorText: "changed" })).errorCode, "editor_conflict");
+    assert.deepEqual(writes, []);
+    assert.equal((await run.replace({ expectEditorText: "pending" })).errorCode, "outcome_unverified");
+    assert.deepEqual(writes, ["new"]);
+    assert.equal(frames.length, 0);
+});
+
+test("a model swap during render fails before writing even when both models have equal text", async () => {
+    const { run, model, ace, writes } = editorHarness();
+    run.page.document.visibilityState = "visible";
+    run.page.clearTimeout = clearTimeout;
+    run.page.requestAnimationFrame = (callback) => {
+        ace.getSession = () => ({ ...model });
+        callback();
+    };
+    assert.equal((await run.replace()).errorCode, "target_changed");
+    assert.deepEqual(writes, []);
+});
+
+function reactSelectHarness() {
+    const run = backgroundHarness();
+    const options = [
+        { name: "Canada", id: "CA", unrelated: "never returned" },
+        { name: "Brazil", id: 55, blocked: true },
+    ];
+    const writes = [];
+    const input = { isConnected: true, closest: () => null, getAttribute: () => "combobox" };
+    const roots = [input];
+    const model = {
+        inputRef: input, props: { options: [{ options }] }, getValue: () => writes.slice(-1),
+        getOptionLabel: item => item.name, getOptionValue: item => item.id,
+        isOptionDisabled: item => !!item.blocked,
+        selectOption: item => writes.push(item),
+    };
+    input.reactSelect = model;
+    Object.assign(run.page, { document: { querySelectorAll: () => roots }, setTimeout });
+    return { run, input, model, options, writes, roots };
+}
+
+function mountedSelectHarness() {
+    const fixture = reactSelectHarness();
+    const { input, model } = fixture;
+    delete input.reactSelect;
+    Object.assign(input, { tagName: "INPUT", type: "text" });
+    const control = {
+        isConnected: true, contains: node => node === input, querySelectorAll: () => [input],
+    };
+    model.controlRef = control;
+    const owner = { tag: 1, stateNode: model };
+    model._reactInternals = owner;
+    const host = { tag: 5, stateNode: control, return: { tag: 0, return: owner } };
+    const anchor = { tag: 5, stateNode: input, return: { tag: 0, return: host } };
+    Object.defineProperty(input, "__reactFiber$test", { configurable: true, writable: true, value: anchor });
+    return { ...fixture, control, anchor, owner };
+}
+
+test("React Select discovers the v5 class from its input or control without a published ref", async () => {
+    for (const useControl of [false, true]) {
+        const { run, model, options, control, owner, anchor, roots, writes } = mountedSelectHarness();
+        if (useControl) roots[0] = control;
+        const alternate = { tag: 1, stateNode: model, alternate: owner };
+        owner.alternate = alternate;
+        model._reactInternals = alternate;
+        // A closed menu with no option nodes. No component traversal above
+        // this owner and no children, siblings or arbitrary props are needed.
+        for (const [target, key] of [[owner, "return"], [anchor, "child"], [anchor, "sibling"],
+            [owner, "memoizedProps"], [model.props, "onChange"], [model.props, "unrelated"]]) {
+            Object.defineProperty(target, key, { get() { throw Error("unexpected access"); } });
+        }
+        const listing = await run.reactSelect();
+        assert.equal(listing.success, true, listing.error);
+        assert.deepEqual(JSON.parse(listing.data).options[0], {
+            label: "Canada", value: "CA", disabled: false, selected: false,
+        });
+        assert.doesNotMatch(listing.data, /never returned/);
+        const result = await run.reactSelect(useControl ? { label: "Canada" } : { value: "CA" });
+        assert.equal(result.success, true, result.error);
+        assert.equal(JSON.parse(result.data).modelVerified, true);
+        assert.deepEqual(writes, [options[0]]);
+    }
+});
+
+test("automatic discovery rejects foreign controls, stale bindings, cycles and ambiguous renderers", async () => {
+    for (const change of [
+        ({ input }) => input.type = "password",
+        ({ input, anchor }) => input.__reactFiber$other = anchor,
+        ({ input }) => input.reactSelect = { current: null },
+        ({ anchor }) => anchor.stateNode = {},
+        ({ anchor }) => anchor.return = anchor,
+        ({ anchor }) => { for (let i = 0; i < 32; i++) anchor.return = { tag: 0, return: anchor.return }; },
+        ({ control }) => control.isConnected = false,
+        ({ model, control }) => model.controlRef = { ...control },
+        ({ control }) => control.contains = () => false,
+        ({ model }) => model._reactInternals = { tag: 1, stateNode: model },
+        ({ model }) => model.inputRef = {},
+        ({ roots, control, input }) => { roots[0] = control; control.querySelectorAll = () => [input, input]; },
+    ]) {
+        const fixture = mountedSelectHarness();
+        change(fixture);
+        assert.equal((await fixture.run.reactSelect({ label: "Canada" })).errorCode, "component_unavailable");
+        assert.deepEqual(fixture.writes, []);
+    }
+    const { input, run } = mountedSelectHarness();
+    let reads = 0;
+    Object.defineProperty(input, "__reactFiber$test", { get() { reads++; } });
+    assert.equal((await run.reactSelect()).errorCode, "component_unavailable");
+    assert.equal(reads, 0);
+});
+
+test("automatic discovery pins the input binding before and after one model change", async () => {
+    for (const after of [false, true]) {
+        const { run, writes, input, model, anchor } = mountedSelectHarness();
+        if (after) model.selectOption = option => {
+            writes.push(option);
+            input.__reactFiber$test = { ...anchor };
+        };
+        else model.getOptionLabel = item => {
+            input.__reactFiber$test = { ...anchor };
+            return item.name;
+        };
+        const result = await run.reactSelect({ value: "CA" });
+        assert.equal(result.errorCode, after ? "outcome_unverified" : "target_changed");
+        assert.equal(writes.length, after ? 1 : 0);
+    }
+});
+
+test("React Select lists only labels, values and flags, selects once and verifies the final model", async () => {
+    const { run, options, writes } = reactSelectHarness();
+    const rows = JSON.parse((await run.reactSelect()).data);
+    assert.deepEqual(rows, { source: "page", total: 2, options: [
+        { label: "Canada", value: "CA", disabled: false, selected: false },
+        { label: "Brazil", value: "55", disabled: true, selected: false },
+    ] });
+    assert.equal((await run.reactSelect({ value: "55" })).errorCode, "target_disabled");
+    assert.equal((await run.reactSelect({ label: "canada" })).errorCode, "target_not_found");
+    for (const changed of [true, false]) {
+        const result = await run.reactSelect(changed ? { value: "CA" } : { label: "Canada" });
+        assert.equal(result.success, true, result.error);
+        assert.deepEqual(JSON.parse(result.data), {
+            selected: { value: "CA", label: "Canada" }, changed, modelVerified: true, source: "page",
+        });
+    }
+    assert.equal(JSON.parse((await run.reactSelect()).data).options[0].selected, true);
+    assert.deepEqual(writes, [options[0]]);
+    assert.ok(run.calls.every(call => call.name === "reactSelectOptions" && call.world === "MAIN"));
+});
+
+test("React Select refuses ambiguous, disabled, unbound, changing and oversized choices before dispatch", async () => {
+    for (const [mutate, code] of [
+        [({ options }) => options.push({ name: "Canada", id: "NZ" }), "target_not_unique"],
+        [({ options }) => options.push({ name: "Other", id: "CA" }), "target_not_unique"],
+        [({ input }) => input.disabled = true, "target_disabled"],
+        [({ model }) => model.props.isMulti = true, "component_unavailable"],
+        [({ model }) => model.props.isLoading = true, "component_unavailable"],
+        [({ roots, input }) => roots.push(input), "component_unavailable"],
+        [({ input }) => delete input.reactSelect, "component_unavailable"],
+        [({ model }) => model.inputRef = {}, "component_unavailable"],
+        [({ model, input }) => model.getOptionLabel = () => { input.isConnected = false; return "Canada"; }, "target_changed"],
+        [({ options }) => options.push(...Array(500).fill(options[1])), "option_limit"],
+        [({ options }) => options[0].id = "x".repeat(257), "component_unavailable"],
+    ]) {
+        const fixture = reactSelectHarness();
+        mutate(fixture);
+        const result = await fixture.run.reactSelect({ label: "Canada" });
+        assert.equal(result.errorCode, code, result.error);
+        assert.deepEqual(fixture.writes, []);
+    }
+});
+
+test("React Select never replays an edit after model rejection, remount or thrown callback", async () => {
+    for (const scenario of ["ignored", "remounted", "throws"]) {
+        const { run, model, input } = reactSelectHarness();
+        let writes = 0;
+        model.selectOption = option => {
+            writes++;
+            if (scenario === "throws") throw new Error("private detail");
+            if (scenario === "remounted") input.reactSelect = { ...model, getValue: () => [option] };
+        };
+        const result = await run.reactSelect({ value: "CA" });
+        assert.equal(result.errorCode, "outcome_unverified");
+        assert.doesNotMatch(result.error, /private detail/);
+        assert.equal(writes, 1);
+    }
+});
+
+test("a React Select control resolves a published input ref only when the component owns both", async () => {
+    const { run, model, input, roots, writes } = reactSelectHarness();
+    input.reactSelect = { current: model };
+    const control = { isConnected: true, querySelectorAll: () => [input], contains: node => node === input };
+    roots[0] = control;
+    assert.equal((await run.reactSelect({ value: "CA" })).errorCode, "component_unavailable");
+    model.controlRef = control;
+    assert.equal(JSON.parse((await run.reactSelect()).data).total, 2);
+    assert.equal((await run.reactSelect({ label: "Canada" })).success, true);
+    control.querySelectorAll = () => [input, input];
+    assert.equal((await run.reactSelect()).errorCode, "component_unavailable");
+    assert.equal(writes.length, 1);
+});
+
+test("React Select waits for loaded options and a delayed controlled commit without replay", async () => {
+    for (const list of [false, true]) {
+        const { run, model, writes } = reactSelectHarness();
+        model.props.isLoading = true;
+        const fresh = { name: "Canada", id: "new" };
+        let retained = [];
+        model.getValue = () => retained;
+        model.selectOption = option => {
+            writes.push(option);
+            setTimeout(() => { retained = [option]; }, 40);
+        };
+        const pending = run.reactSelect(list ? {} : { label: "Canada" });
+        setTimeout(() => {
+            model.props.options = [fresh];
+            model.props.isLoading = false;
+        }, 35);
+        const result = await pending;
+        assert.equal(result.success, true, result.error);
+        const data = JSON.parse(result.data);
+        assert.equal(list ? data.options[0].value : data.selected.value, "new");
+        assert.deepEqual(writes, list ? [] : [fresh]);
+    }
+});
+
+test("React Select loading pins the query and public binding until dispatch", async () => {
+    for (const change of ["query", "instance"]) {
+        const { run, input, model, writes } = reactSelectHarness();
+        model.props.isLoading = true;
+        input.value = "ca";
+        const pending = run.reactSelect({ value: "CA" });
+        setTimeout(() => {
+            if (change === "query") input.value = "fr";
+            else input.reactSelect = { ...model };
+            model.props.isLoading = false;
+        }, 10);
+        assert.equal((await pending).errorCode, "target_changed");
+        assert.deepEqual(writes, []);
+    }
+});
+
+test("React Select fails closed when rendering stops immediately after a selection", async () => {
+    const { run, writes } = reactSelectHarness();
+    run.page.document.visibilityState = "visible";
+    run.page.requestAnimationFrame = () => {};
+    const result = await run.reactSelect({ value: "CA", actionDeadlineMs: Date.now() + 200 });
+    assert.equal(result.errorCode, "outcome_unverified");
+    assert.equal(writes.length, 1);
+});
+
+test("React Select policy and preflight errors never reach the page", async () => {
+    const { run } = reactSelectHarness();
+    for (const params of [{ managed: true }, { permittedOrigins: ["https://page.example"] },
+        { actionDeadlineMs: 1 }, { value: "CA", label: "Canada" }, { frameId: 3 }, { open: true }]) {
+        assert.equal((await run.reactSelect(params)).success, false);
+    }
+    assert.deepEqual(run.calls, []);
 });

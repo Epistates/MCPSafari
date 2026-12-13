@@ -126,13 +126,61 @@ function sendReply(socket, port, response) {
         // The id comes off the wire, so it is an argument and never part of the
         // format string, where a `%o` in it would be read as a directive.
         console.warn(`[MCPSafari:${port}] Dropping the reply to %s: the connection closed first`, String(response.id));
-        return;
+        return false;
     }
     try {
         socket.send(replyFrame(response));
+        return true;
     } catch (err) {
         console.error(`[MCPSafari:${port}] Could not send the reply to %s:`, String(response.id), err);
+        return false;
     }
+}
+
+// Maintenance commands are accepted only on a socket that completed both
+// proofs. Keep the random worker ID in memory across socket reconnects.
+let extensionWorkerId = null;
+let activeBridgeRequests = 0;
+let reloadPending = false;
+
+async function requestWorkerReload(socket, port, request) {
+    const params = request.params ?? {};
+    const idle = () => {
+        const conn = connections.get(port);
+        return conn?.ws === socket && conn.state === "connected" && socket.readyState === WebSocket.OPEN
+            && authTokensByPort.size === 1 && authTokensByPort.get(port) === conn.token
+            && [...connections.values()].every((other) => (other === conn || other.state === "disconnected") && !other.traces.size)
+            && !activeBridgeRequests && !agentTabs.size && !tabOwners.size
+            && typeof browser.runtime.reload === "function" && Date.now() < params.deadlineMs;
+    };
+    const deny = () => sendReply(socket, port, {
+        id: request.id, success: false, errorCode: "maintenance_unavailable",
+        error: "Extension unavailable for exclusive maintenance.", retryable: false, recoveryAction: "call_status",
+    });
+    if (reloadPending || !extensionWorkerId || params.workerId !== extensionWorkerId || params.confirm !== true
+        || !Number.isFinite(params.deadlineMs) || params.deadlineMs > Date.now() + 5500 || !idle()) return deny();
+    reloadPending = true;
+    let ready = false;
+    try {
+        // Recheck known hosts against the native token directory. A new host
+        // might have started since the last periodic refresh.
+        const current = await askNativeHandler({ type: "getTokens" });
+        const saved = await browser.storage.session.get(["agentTabs", "tabOwners"]);
+        ready = current?.tokens?.[port] === connections.get(port)?.token
+            && Object.keys(current.tokens).length === 1 && (!current.profile || current.profile === profileId)
+            && !(saved.agentTabs ?? []).length && !Object.keys(saved.tabOwners ?? {}).length && idle();
+    } catch (_) { /* Missing session state or host inventory is not idle. */ }
+    if (!ready) { reloadPending = false; return deny(); }
+    if (!sendReply(socket, port, { id: request.id, success: true, data: extensionWorkerId })) {
+        reloadPending = false;
+        return;
+    }
+    // The ACK authorizes one attempt. No timer retries and no late execution
+    // after expiry. The host still needs a distinct authenticated worker.
+    setTimeout(async () => {
+        if (!idle() || socket.bufferedAmount > 0) return;
+        try { await browser.runtime.reload(); } catch (_) { /* Host reports an unverified result. */ }
+    }, 100);
 }
 
 // --- Traces a server leaves behind -----------------------------------
@@ -214,6 +262,7 @@ function connectToPort(port) {
 
     // Security: every server instance requires its per-port auth token.
     const authToken = authTokensByPort.get(port);
+    if (authToken !== conn.token) delete conn.mismatch;
     if (!authToken) {
         conn.state = "disconnected";
         return; // Skip: can't verify server identity without auth
@@ -270,6 +319,13 @@ function connectToPort(port) {
         console.log(`[MCPSafari:${port}] Sent hello`);
     };
 
+    const protocolMismatch = version => {
+        // An unauthenticated peer can report a number, never supply UI text.
+        const server = Number.isSafeInteger(version) && version >= 0 && version <= 65535 ? version : null;
+        if (conn.ws === socket) conn.mismatch = { extension: BRIDGE_PROTOCOL_VERSION, server };
+        return refuse(`Protocol mismatch: extension=${BRIDGE_PROTOCOL_VERSION}, server=${server ?? "unknown"}. `
+            + "Install matching MCPSafari app and mcp-safari server versions.");
+    };
     const continueHandshake = async (data) => {
         let msg;
         try {
@@ -281,10 +337,7 @@ function connectToPort(port) {
 
         if (msg.auth === "error") {
             if (msg.error === "protocol_version_mismatch") {
-                return refuse(
-                    `Protocol mismatch: extension=${BRIDGE_PROTOCOL_VERSION}, server=${msg.serverProtocolVersion}. `
-                    + "Install matching MCPSafari app and mcp-safari server versions."
-                );
+                return protocolMismatch(msg.serverProtocolVersion);
             }
             return refuse(`Auth rejected: ${msg.error || "unknown error"}`);
         }
@@ -326,7 +379,7 @@ function connectToPort(port) {
 
         if (stage === "awaitingOk" && msg.auth === "ok") {
             if (msg.protocolVersion !== undefined && msg.protocolVersion !== BRIDGE_PROTOCOL_VERSION) {
-                return refuse(`Protocol mismatch: extension=${BRIDGE_PROTOCOL_VERSION}, server=${msg.protocolVersion}`);
+                return protocolMismatch(msg.protocolVersion);
             }
             stage = "ready";
             clearTimeout(handshakeTimer);
@@ -339,6 +392,7 @@ function connectToPort(port) {
             conn.instance = readInstanceIdentity(msg.instance);
             conn.client = readClientInfo(msg.client);
             conn.lastConnected = Date.now();
+            delete conn.mismatch;
             conn.state = "connected";
             conn.attempts = 0;
             conn.disconnectedAt = 0;
@@ -373,9 +427,23 @@ function connectToPort(port) {
         }
 
         try {
-            const response = await handleRequest(request, port);
-            noteTrace(conn, socket, request, response);
-            sendReply(socket, port, response);
+            if (conn.ws !== socket || connections.get(port) !== conn) return;
+            if (request.action === "worker_identity") {
+                extensionWorkerId ??= randomNonce();
+                sendReply(socket, port, { id: request.id, success: true, data: extensionWorkerId });
+                return;
+            }
+            if (request.action === "reload_extension") {
+                await requestWorkerReload(socket, port, request);
+                return;
+            }
+            activeBridgeRequests++;
+            try {
+                const response = await handleRequest(request, port);
+                rememberReceipt(conn, request, response);
+                noteTrace(conn, socket, request, response);
+                sendReply(socket, port, response);
+            } finally { activeBridgeRequests--; }
         } catch (err) {
             console.error(`[MCPSafari:${port}] Error:`, err);
             sendReply(socket, port, failureResponse(request.id, err));
@@ -532,6 +600,7 @@ function visibleConnectionStatuses() {
             port,
             state: conn.state,
             manual: conn.manual,
+            ...(!connected && conn.mismatch ? { mismatch: conn.mismatch } : {}),
             label: connected ? instanceLabel(conn.instance, port) : null,
             folder: connected ? cleanInstanceFolder(conn.instance && conn.instance.folder) : null,
             client: connected ? conn.client ?? null : null,
@@ -540,3 +609,15 @@ function visibleConnectionStatuses() {
     return ports;
 }
 
+
+// Connection objects survive a routine redial, never a run change. Record
+// only the extension outcome, before attempting the reply. No page payloads.
+function rememberReceipt(conn, request, response) {
+    if (["identify", "lookup_receipt", "ping"].includes(request.action)) return;
+    const receipts = conn.receipts ??= new Map();
+    if (receipts.size >= 128) receipts.delete(receipts.keys().next().value);
+    receipts.set(request.id, {
+        operationId: request.id, state: response.success ? "returned" : "failed",
+        tabId: response.resolvedTabId ?? null,
+    });
+}

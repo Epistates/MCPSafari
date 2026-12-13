@@ -46,11 +46,13 @@ export function contentScriptSource() {
 export const BACKGROUND_SCRIPT_FILES = [
     "background-config.js",
     "background-state.js",
+    "background-sites.js",
     "background-bridge.js",
     "background-router.js",
     "background-tabs.js",
     "background-navigation.js",
     "background-page.js",
+    "background-developer.js",
     "background-frames.js",
     "vendor/tldts.umd.min.js",
     "background-cookies.js",

@@ -162,6 +162,7 @@ test("a tab created soon after in the new window Safari named is the agent's", a
     await harness.pageOpensTab({ id: 200, windowId: 9 });
     await harness.pageOpensTab({ id: 201, windowId: 1 });
 
+    assert.equal((await harness.request("tabs_close", { tabId: 200 }, 8090)).errorCode, "tab_not_owned");
     assert.equal((await harness.request("tabs_close", { tabId: 200 })).success, true);
     assert.equal((await harness.request("tabs_close", { tabId: 201 })).errorCode, "tab_not_owned");
 });
@@ -178,6 +179,17 @@ test("a tab created in that window later, or a second one, is not", async () => 
 
     assert.equal((await harness.request("tabs_close", { tabId: 202 })).errorCode, "tab_not_owned");
     assert.equal((await harness.request("tabs_close", { tabId: 203 })).errorCode, "tab_not_owned");
+});
+
+test("two fresh tabs in one new window do not grant close permission by index", async () => {
+    const h = loadBackground({ windowOpens: { reply: { id: 9 }, tabs: [
+        { id: 200, windowId: 9, index: 1 }, { id: 201, windowId: 9, index: 0 },
+    ] } });
+    assert.equal((await h.request("tabs_create", { newWindow: true })).success, false);
+    for (const tabId of [200, 201]) {
+        assert.equal((await h.request("tabs_close", { tabId })).errorCode, "tab_not_owned");
+    }
+    assert.deepEqual(h.removed, []);
 });
 
 // Two new windows, and an answer that names neither: one may be the user's,
@@ -200,14 +212,16 @@ test("a new window tabs_create couldn't single out records none of the new tabs"
     assert.deepEqual(harness.removed, []);
 });
 
-test("any server may close a tab another server's agent opened", async () => {
+test("another server cannot close, select or act on a leased tab", async () => {
     const harness = loadBackground();
     const id = await openTab(harness, {}, 8089);
 
-    const response = await harness.request("tabs_close", { tabId: id }, 8090);
-
-    assert.equal(response.success, true, response.error);
-    assert.deepEqual(harness.removed, [id]);
+    for (const action of ["tabs_close", "select_tab", "click", "javascript_tool"]) {
+        const response = await harness.request(action, { tabId: id }, 8090);
+        assert.equal(response.errorCode, "tab_not_owned");
+    }
+    assert.deepEqual(harness.removed, []);
+    assert.equal((await harness.request("tabs_close", { tabId: id }, 8089)).success, true);
 });
 
 // Safari doesn't say which tab opened a new one, so a tab a page opens, such as
@@ -254,7 +268,7 @@ test("close_tab on a tab that has gone says so rather than calling it the user's
 // replace the stored one with a record missing the restored tabs.
 test("a tab opened while the page wakes leaves the restored record whole", async () => {
     const harness = loadBackground({
-        session: { agentTabs: [7] },
+        session: { agentTabs: [7], tabOwners: { 7: "port-8089" } },
         tabs: [{ id: 7, windowId: 2, index: 0, active: true, url: "", title: "" }],
     });
 
@@ -269,7 +283,7 @@ test("a tab opened while the page wakes leaves the restored record whole", async
 
 test("the tabs agents opened are restored when the page wakes, without the ones that closed meanwhile", async () => {
     const harness = loadBackground({
-        session: { agentTabs: [7, 66, "not a tab"] },
+        session: { agentTabs: [7, 66, "not a tab"], tabOwners: { 7: "port-8089", 66: "port-8089" } },
         tabs: [{ id: 7, windowId: 2, index: 0, active: true, url: "", title: "" }],
     });
 
@@ -278,4 +292,83 @@ test("the tabs agents opened are restored when the page wakes, without the ones 
     assert.deepEqual(harness.stored.agentTabs, [7]);
     assert.equal((await harness.request("tabs_close", { tabId: 7 })).success, true);
     assert.equal((await harness.request("tabs_close", { tabId: 1 })).errorCode, "tab_not_owned");
+});
+
+test("run ownership survives worker suspension and refuses a new token on the same port", async () => {
+    const first = loadBackground();
+    // Let the startup token refresh finish before simulating the authenticated client.
+    await first.call("loadAuthTokens()");
+    first.call('authTokensByPort.set(8089, "test-one")');
+    const id = await openTab(first);
+    const second = loadBackground({ session: first.stored, tabs: [{ id, windowId: 1, active: false }] });
+    await second.call("restoreSessionState()");
+    await second.call("loadAuthTokens()");
+    second.call('authTokensByPort.set(8089, "test-two")');
+    assert.equal((await second.request("tabs_close", { tabId: id })).errorCode, "tab_not_owned");
+    assert.deepEqual(JSON.parse((await second.request("tabs_query", { ownedOnly: true })).data), []);
+    second.call('authTokensByPort.set(8089, "test-one")');
+    assert.equal((await second.request("tabs_close", { tabId: id })).success, true);
+});
+
+test("adoption requires explicit selection and never grants close permission", async () => {
+    const h = loadBackground();
+    const target = { tabId: 1, adoptedOnly: true, bringToFront: false };
+    assert.equal((await h.request("select_tab", target)).errorCode, "tab_not_owned");
+    assert.equal((await h.request("select_tab", { ...target, adopt: true })).success, true);
+    assert.equal((await h.request("select_tab", target)).success, true);
+    assert.equal((await h.request("tabs_close", target)).errorCode, "tab_not_owned");
+    assert.equal((await h.request("select_tab", { ...target, adopt: true }, 8090)).errorCode, "tab_not_owned");
+    assert.deepEqual(h.removed, []);
+});
+
+test("concurrent adoption moves focus only for the winning client", async () => {
+    const h = loadBackground();
+    h.call("globalThis.focusCalls = 0; browser.tabs.update = async () => { focusCalls++; }");
+    const params = { tabId: 1, adoptedOnly: true, adopt: true };
+    const results = await Promise.all([8089, 8090].map((port) => h.request("select_tab", params, port)));
+    assert.equal(results.filter((result) => result.success).length, 1);
+    assert.equal(results.filter((result) => result.errorCode === "tab_not_owned").length, 1);
+    assert.equal(h.call("focusCalls"), 1);
+});
+
+test("a rejected focus change releases a tentative adoption", async () => {
+    const h = loadBackground();
+    h.call("browser.tabs.update = async () => { throw new Error('refused'); }");
+    const params = { tabId: 1, adoptedOnly: true, adopt: true };
+    assert.equal((await h.request("select_tab", params)).success, false);
+    assert.equal((await h.request("select_tab", { ...params, bringToFront: false }, 8090)).success, true);
+});
+
+test("only the owner can release a tab and release revokes close permission", async () => {
+    const h = loadBackground();
+    const tabId = await openTab(h);
+    const params = { tabId, release: true, bringToFront: false };
+    assert.equal((await h.request("select_tab", params, 8090)).errorCode, "tab_not_owned");
+    assert.equal((await h.request("select_tab", params)).success, true);
+    assert.equal((await h.request("tabs_close", { tabId })).errorCode, "tab_not_owned");
+    assert.equal((await h.request("select_tab", { tabId, adopt: true, adoptedOnly: true, bringToFront: false }, 8090)).success, true);
+});
+
+test("legacy records without a server identity grant no close rights", async () => {
+    const h = loadBackground({ session: { agentTabs: [7] }, tabs: [{ id: 7, windowId: 1, active: false }] });
+    await h.call("restoreSessionState()");
+    assert.deepEqual(h.stored.agentTabs, []);
+    assert.equal((await h.request("tabs_close", { tabId: 7 })).errorCode, "tab_not_owned");
+    assert.deepEqual(h.removed, []);
+});
+
+test("a workspace reclaims only its own leases and keeps pins per server run", async () => {
+    const h = loadBackground();
+    const policy = { managed: true, ownedOnly: true, workspaceLease: "b".repeat(64) };
+    const id = await openTab(h, policy);
+    const target = { ...policy, tabId: id };
+    const foreign = { ...target, workspaceLease: "a".repeat(64) };
+    assert.equal((await h.request("tabs_close", foreign, 8090)).errorCode, "tab_not_owned");
+    assert.equal((await h.request("tabs_close", { ...target, ownedOnly: false })).errorCode, "tab_not_owned");
+    const list = await h.request("tabs_query", policy, 8090);
+    assert.deepEqual(JSON.parse(list.data).map((t) => t.id), [id]);
+    assert.ok(!list.data.includes(policy.workspaceLease));
+    assert.equal((await h.request("select_tab", { ...target, bringToFront: false }, 8090)).success, true);
+    assert.equal((await h.request("tabs_close", target, 8090)).success, true);
+    assert.deepEqual(h.removed, [id]);
 });

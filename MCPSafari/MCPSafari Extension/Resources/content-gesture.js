@@ -11,11 +11,28 @@
 
     // --- Scroll ------------------------------------------------------
 
-    function scrollPage(params) {
+    function scrollPage(params, absolute = false) {
+        /** @type {Window | Element} */
         let target = window;
         if (params.uid || params.selector) {
             target = resolveElement(params);
             if (!target) throw new Error("Scroll target not found");
+        }
+
+        if (absolute) {
+            const { x, y } = params;
+            if (!Number.isFinite(x) || !Number.isFinite(y) || params.direction != null || params.amount != null) {
+                throw toolError("invalid_input", "Use only x and y for an absolute scroll.", false, "fix_input");
+            }
+            target.scrollTo({ left: x, top: y, behavior: "instant" });
+            const actual = "scrollX" in target
+                ? { x: target.scrollX, y: target.scrollY }
+                : { x: target.scrollLeft, y: target.scrollTop };
+            if (!Number.isFinite(actual.x) || !Number.isFinite(actual.y)) {
+                throw toolError("outcome_unverified", "Scroll position unavailable.", false, "inspect_error");
+            }
+            const matched = x === actual.x && y === actual.y;
+            return { requested: { x, y }, actual, matched, partial: !matched };
         }
 
         // Explicit null check: `amount: 0` is a caller-meant no-op, not "unset".
@@ -43,6 +60,105 @@
         target.scrollBy({ ...scroll, behavior: "instant" });
 
         return `Scrolled ${params.direction} by ${amount}px`;
+    }
+
+    // Let the browser account for overflow clips and nested scroll containers.
+    // A positive intersection is a geometry check, not a pointer hit test.
+    function intersectsViewport(target, deadline) {
+        return new Promise(resolve => {
+            const observer = new IntersectionObserver(([entry]) => {
+                finish(entry?.intersectionRect.width > 0 && entry?.intersectionRect.height > 0);
+            });
+            const timer = setTimeout(() => finish(false), Math.min(400, deadline - Date.now()));
+            function finish(visible) {
+                clearTimeout(timer);
+                observer.disconnect();
+                resolve(visible);
+            }
+            observer.observe(target);
+        });
+    }
+
+    async function scrollIntoView(params) {
+        const { block = "center", maxSteps = 12, itemSelector, findText, uid, selector } = params;
+        const search = findText != null;
+        const normalize = text => text.replace(/\s+/g, " ").trim();
+        if (!Number.isFinite(params.actionDeadlineMs) || !["start", "center", "nearest", "end"].includes(block)
+            || (uid && selector) || [params.x, params.y, params.amount, params.direction].some(v => v != null)
+            || !Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 30
+            || (search ? (typeof findText !== "string" || !normalize(findText) || !itemSelector || params.intoView != null)
+                : (!params.intoView || !(uid || selector) || itemSelector != null || params.maxSteps != null))) {
+            throw toolError("invalid_input", "Invalid target scroll parameters.", false, "fix_input");
+        }
+        const deadline = Math.min(params.actionDeadlineMs, Date.now() + 5000);
+        let steps = 0, aligned = false;
+        const result = (reason = "") => ({
+            steps, aligned, matched: !reason, partial: !!reason, ...(reason ? { reason } : {}),
+        });
+        const stop = () => Date.now() >= deadline ? "deadline" :
+            document.visibilityState !== "visible" ? "hidden" : "";
+        if (stop()) return result(stop());
+        const candidates = () => selector ? mcp.deepQueryAll(selector, 2) :
+            [uid ? resolveElement({ uid }) : document.scrollingElement];
+        const roots = candidates();
+        if (roots.length > 1) return result("ambiguous");
+        const root = roots[0];
+        if (!root) return result("target_not_found");
+        const wanted = search && normalize(findText);
+
+        function scan() {
+            if (stop()) return { reason: stop() };
+            if (!root.isConnected) return { reason: "target_changed" };
+            if (selector) {
+                const current = candidates();
+                if (current.length > 1) return { reason: "ambiguous" };
+                if (current[0] !== root) return { reason: "target_changed" };
+            }
+            if (!search) return { target: root };
+            const rows = root.querySelectorAll(itemSelector);
+            if (rows.length > 200) return { reason: "row_limit" };
+            let target;
+            for (const row of rows) {
+                if (stop()) return { reason: stop() };
+                if (!row.getClientRects().length || getComputedStyle(row).visibility !== "visible") continue;
+                const text = row.innerText;
+                if (typeof text !== "string" || text.length > 16384) return { reason: "text_limit" };
+                if (normalize(text) !== wanted) continue;
+                if (target) return { reason: "ambiguous" };
+                target = row;
+            }
+            return { target };
+        }
+
+        try {
+            let stalled = false;
+            while (true) {
+                const { target, reason } = scan();
+                if (reason || stop()) return result(reason || stop());
+                if (target) {
+                    target.scrollIntoView({ block, inline: "nearest", behavior: "instant" });
+                    aligned = true;
+                    const visible = await intersectsViewport(target, deadline);
+                    // A virtualizer can reuse a node for another item on the next render.
+                    const after = scan();
+                    if (after.reason || stop()) return result(after.reason || stop());
+                    if (after.target !== target) return result("target_changed");
+                    return result(visible ? "" : "not_visible");
+                }
+                if (stalled) return result("no_progress");
+                if (steps >= maxSteps) return result("step_limit");
+                const before = root.scrollTop;
+                root.scrollBy({ top: Math.max(1, Math.floor(root.clientHeight * 0.8)), behavior: "instant" });
+                steps++;
+                await new Promise(resolve => setTimeout(resolve, Math.min(100, deadline - Date.now())));
+                stalled = root.scrollTop <= before;
+            }
+        } catch (error) {
+            if (!steps && !aligned && error.name === "SyntaxError") {
+                throw toolError("invalid_input", "Invalid CSS for list items.", false, "fix_input");
+            }
+            return result("outcome_unverified");
+        }
     }
 
     // --- Press Key ---------------------------------------------------
@@ -101,7 +217,7 @@
 
     // --- Hover -------------------------------------------------------
 
-    function hoverElement(params) {
+    function hoverElement(params, ready) {
         let el = null;
         let x, y;
         if (params.x !== undefined && params.y !== undefined) {
@@ -119,7 +235,7 @@
             x = params.x;
             y = params.y;
         } else {
-            el = resolveElement(params);
+            el = ready?.element ?? resolveElement(params);
             if (!el) {
                 throw toolError(
                     "invalid_input",
@@ -128,8 +244,8 @@
                     "fix_input"
                 );
             }
-            const point = scrollToTarget(el);
-            if (!params.force) assertReachable(el, point);
+            const point = ready?.point ?? scrollToTarget(el);
+            if (!ready && !params.force) assertReachable(el, point);
             ({ x, y } = point);
         }
 
@@ -158,12 +274,25 @@
 
     // --- Drag --------------------------------------------------------
 
-    async function dragElement(params) {
-        const fromEl = resolveElement({
+    async function dragElement(params, coordinates = false) {
+        function endpoint(x, y) {
+            if (!coordinates || (x == null && y == null)) return null;
+            if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x >= window.innerWidth || y < 0 || y >= window.innerHeight) {
+                throw toolError("invalid_input", "Drag point must be inside the current viewport.", false, "fix_input");
+            }
+            return { x, y, visible: true };
+        }
+        const source = endpoint(params.fromX, params.fromY);
+        const destination = endpoint(params.toX, params.toY);
+        if (coordinates && ((!source && !destination) || params.force || params.native ||
+            (source && (params.fromUid || params.fromSelector)) || (destination && (params.toUid || params.toSelector)))) {
+            throw toolError("invalid_input", "Specify one target per endpoint for a synthetic coordinate drag.", false, "fix_input");
+        }
+        const fromEl = source ? elementAtPoint(source.x, source.y) : resolveElement({
             uid: params.fromUid,
             selector: params.fromSelector,
         });
-        const toEl = resolveElement({
+        const toEl = destination ? elementAtPoint(destination.x, destination.y) : resolveElement({
             uid: params.toUid,
             selector: params.toSelector,
         });
@@ -180,10 +309,12 @@
         // One gesture has to reach both ends, so both are scrolled to before
         // either is measured. The destination uses "nearest" so that a target
         // already on screen does not move the source back off it.
-        fromEl.scrollIntoView({ behavior: "instant", block: "center" });
-        toEl.scrollIntoView({ behavior: "instant", block: "nearest", inline: "nearest" });
-        const from = aimPoint(fromEl);
-        const to = aimPoint(toEl);
+        if (!coordinates) {
+            fromEl.scrollIntoView({ behavior: "instant", block: "center" });
+            toEl.scrollIntoView({ behavior: "instant", block: "nearest", inline: "nearest" });
+        }
+        const from = source ?? aimPoint(fromEl);
+        const to = destination ?? aimPoint(toEl);
         if (!params.force) {
             assertReachable(fromEl, from);
             assertReachable(toEl, to);
@@ -258,6 +389,124 @@
         }
 
         return `Dragged <${fromEl.tagName.toLowerCase()}> to <${toEl.tagName.toLowerCase()}>`;
+    }
+
+    // An isolated token binds the post-write observation to this field in this
+    // document. A reload or replacement can reuse both the DOM id and UID.
+    const axControlTokens = new WeakMap();
+
+    async function measureAXControl({ uid, selector: requestedSelector, x, y, valueDigest, targetLength, multiline, axSelectionStart, axSelectionEnd }, editing = false) {
+        const unavailable = () => editing
+            ? toolError("native_edit_unavailable", "Could not verify a writable field and its current value.", false, "take_snapshot")
+            : toolError("native_press_unavailable", "A visible, enabled top-frame button, checkbox, radio or same-origin HTTPS link with a unique id or aria-label is required.", false, "take_snapshot");
+        if (window !== window.top) throw unavailable();
+        const byPoint = x !== undefined || y !== undefined;
+        let control;
+        if (requestedSelector !== undefined) {
+            if (editing || byPoint || uid !== undefined || typeof requestedSelector !== "string" ||
+                !requestedSelector.trim() || requestedSelector.length > 1024 ||
+                document.visibilityState !== "visible") throw unavailable();
+            let matches;
+            try { matches = document.querySelectorAll(requestedSelector); }
+            catch { throw unavailable(); }
+            if (matches.length !== 1 || !matches[0].isConnected) throw unavailable();
+            control = matches[0];
+        } else if (byPoint) {
+            if (editing || uid !== undefined || document.visibilityState !== "visible" ||
+                !Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 ||
+                x >= window.innerWidth || y >= window.innerHeight) throw unavailable();
+            // An icon or text span can be inside the button. Never step past a
+            // nested input, interactive descendant or another browsing context.
+            const hit = document.elementFromPoint(x, y);
+            control = hit?.closest("button,input,a,textarea,select,iframe,[contenteditable],[tabindex],[role]:not([role=img]):not([role=presentation]):not([role=none])");
+            if (!control?.isConnected || !control.contains(hit)) throw unavailable();
+        } else {
+            if (!/^f0e[0-9]+$/.test(uid)) throw unavailable();
+            control = resolveElement({ uid });
+        }
+        let kind, token, destination;
+        if (editing) {
+            if (!/^https:/.test(document.URL) || document.visibilityState !== "visible" ||
+                !Number.isInteger(targetLength) || targetLength < 0 || targetLength > 1000 || typeof multiline !== "boolean") {
+                throw unavailable();
+            }
+            const selection = axSelectionStart !== undefined || axSelectionEnd !== undefined;
+            const selected = () => document.activeElement === control &&
+                Number.isInteger(axSelectionStart) && Number.isInteger(axSelectionEnd) &&
+                axSelectionStart >= 0 && axSelectionStart <= axSelectionEnd && axSelectionEnd <= control.value.length &&
+                control.selectionStart === axSelectionStart && control.selectionEnd === axSelectionEnd;
+            const search = control.tagName === "INPUT" && control.type === "search";
+            const writable = () => (control.tagName === "TEXTAREA" ||
+                (control.tagName === "INPUT" && control.type === (search ? "search" : "text") && !multiline && !control.list)) &&
+                mcp.getRole(control) === (search ? "searchbox" : "textbox") && !control.readOnly && !control.closest('[aria-readonly="true" i]') &&
+                !mcp.isSensitiveInput(control) && control.value.length <= 1000 && (!selection || selected()) &&
+                (control.maxLength === -1 || control.maxLength >= targetLength);
+            if (!writable()) throw unavailable();
+            const current = control.value;
+            // Keep in sync with AXTextEdit.measurement. The post-write check
+            // verifies the resulting value without requiring a particular caret.
+            const baseline = selection ? current + "\0" + axSelectionStart + ":" + axSelectionEnd : current;
+            const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(baseline));
+            if (Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("") !== valueDigest ||
+                !writable() || control.value !== current || !control.isConnected || document.visibilityState !== "visible") {
+                throw unavailable();
+            }
+            kind = control.tagName === "TEXTAREA" ? "textarea" : search ? "search" : "text";
+        } else {
+            if (control.tagName === "BUTTON" ||
+                (control.tagName === "INPUT" && ["button", "submit", "reset"].includes(control.type))) {
+                kind = "button";
+            } else if (control.tagName === "INPUT" && ["checkbox", "radio"].includes(control.type)) {
+                kind = control.type;
+            } else if (["DIV", "SPAN"].includes(control.tagName)) {
+                // Restrict custom widgets to focusable, standalone controls.
+                // A role on a wrapper must never disguise a link or file input.
+                const nested = "a,button,input,textarea,select,iframe,label,summary,[contenteditable],[tabindex],[role]:not([role=img]):not([role=presentation]):not([role=none])";
+                kind = control.getAttribute("role");
+                if (document.visibilityState !== "visible" || !["button", "checkbox", "radio"].includes(kind) ||
+                    control.tabIndex !== 0 || control.isContentEditable || control.parentElement?.closest(nested) ||
+                    control.querySelector(nested) || (kind !== "button" &&
+                    !["true", "false"].includes(control.getAttribute("aria-checked")))) throw unavailable();
+            } else if (control.tagName === "A") {
+                const target = control.getAttribute("target") ?? document.querySelector("base[target]")?.getAttribute("target");
+                if (!control.getAttribute("href")?.trim() || (target && target.toLowerCase() !== "_self") ||
+                    control.hasAttribute("download") || control.hasAttribute("ping") || typeof control.href !== "string" ||
+                    control.href.length > 4096 || document.visibilityState !== "visible") throw unavailable();
+                const link = new URL(control.href);
+                if (link.protocol !== "https:" || link.origin !== new URL(document.URL).origin ||
+                    link.username || link.password) throw unavailable();
+                kind = "link";
+                destination = link.href;
+            } else throw unavailable();
+            if (mcp.getRole(control) !== kind) throw unavailable();
+        }
+        if (control.getRootNode() !== document || control.id.length > 256 ||
+            control.matches(":disabled") || control.closest('[inert], [aria-disabled="true" i]') ||
+            !document.scrollingElement) throw unavailable();
+        // Only an absent ID permits a label binding. Never use a label to
+        // disambiguate duplicate IDs or accept an overridden accessible name.
+        const label = control.id ? null : control.getAttribute("aria-label");
+        if (!control.id && (!label || label.length > 256 || label.trim() !== label ||
+            control.getAttribute("aria-labelledby") !== null || document.visibilityState !== "visible")) throw unavailable();
+        const selector = label ? '[aria-label="' + mcp.escapeCssString(label) + '"]' : '[id="' + mcp.escapeCssString(control.id) + '"]';
+        const matches = mcp.deepQueryAll(selector, 2);
+        if (matches.length !== 1 || matches[0] !== control) throw unavailable();
+        for (let node = control; node; node = node.parentElement) {
+            if (mcp.visibilityOf(node) !== "visible") throw unavailable();
+        }
+        const { left, top, width, height } = control.getBoundingClientRect();
+        if (!(left >= 0 && top >= 0 && width > 0 && height > 0 && left + width <= window.innerWidth &&
+            top + height <= window.innerHeight && control.contains(document.elementFromPoint(left + width / 2, top + height / 2)))) {
+            throw unavailable();
+        }
+        if (byPoint && !(x >= left && x < left + width && y >= top && y < top + height)) throw unavailable();
+        if (editing || byPoint || requestedSelector !== undefined || label) {
+            if (!axControlTokens.has(control)) axControlTokens.set(control, crypto.randomUUID());
+            token = axControlTokens.get(control);
+        }
+        return { ...(label ? { label } : { id: control.id }), kind, ...(token ? { token } : {}), ...(destination ? { destination } : {}), href: document.URL,
+            ...(byPoint ? { point: { x, y, scrollX: window.scrollX, scrollY: window.scrollY } } : {}),
+            pageWidth: document.scrollingElement.scrollWidth, x: left + window.scrollX, y: top + window.scrollY, width, height };
     }
 
     // --- Native Pointer ----------------------------------------------
@@ -388,5 +637,5 @@
     }
 
 
-    Object.assign(mcp, { dragElement, hoverElement, nativePointerPoints, prepareNativeKey, pressKey, scrollPage });
+    Object.assign(mcp, { dragElement, hoverElement, measureAXControl, nativePointerPoints, prepareNativeKey, pressKey, scrollIntoView, scrollPage });
 })();

@@ -13,7 +13,7 @@ export const handshakeGlobals = {
     TextEncoder,
 };
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 export const base64Url = (bytes) => Buffer.from(bytes).toString("base64url");
 

@@ -14,6 +14,7 @@ function loadContent() {
     const posted = [];
 
     const window = {
+        origin: "https://page.example",
         addEventListener: (type, fn) => {
             if (type === "message") messageListeners.add(fn);
         },
@@ -59,6 +60,20 @@ function loadContent() {
 }
 
 const bytes = (response) => Buffer.byteLength(JSON.stringify(response.data));
+
+test("the page cannot observe the bridge origin list or tab policy", async () => {
+    const harness = loadContent();
+    const params = {
+        permittedOrigins: ["https://page.example", "https://private.example"],
+        ownedOnly: true, adoptedOnly: true, managed: true, backgroundOnly: true, limit: 12,
+    };
+    const result = await harness.ask("get_console_messages", params, { data: [] });
+    assert.equal(result.error, null);
+    assert.deepEqual({ ...harness.posted[0].params }, { limit: 12 });
+    const denied = await harness.call("get_console_messages", { permittedOrigins: ["https://private.example"] });
+    assert.equal(denied.errorCode, "policy_denied");
+    assert.equal(harness.posted.length, 1);
+});
 
 test("request ids are random and unrelated to the clock or a counter", async () => {
     const harness = loadContent();

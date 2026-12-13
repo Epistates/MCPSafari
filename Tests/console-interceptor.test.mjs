@@ -175,3 +175,26 @@ test("capture bounds large arguments and rejects pathological filters", () => {
     assert.throws(() => window.__mcpGetConsoleMessages({ pattern: "a*a*Z" }), /Unsupported filter/);
     assert.throws(() => window.__mcpGetConsoleMessages({ pattern: "[" }));
 });
+
+test("capture leaves getters and serialization hooks alone", () => {
+    const context = loadInterceptor();
+    let calls = 0;
+    context.console.log({ get value() { calls++; }, toJSON() { calls++; }, get [Symbol.toStringTag]() { calls++; } });
+    assert.equal(calls, 0);
+    assert.match(context.window.__mcpGetConsoleMessages()[0].text, /Accessor/);
+});
+
+test("clearing large log pages retains the remainder and cursors are document scoped", () => {
+    const context = loadInterceptor();
+    for (let i = 0; i < 1001; i++) context.console.log("x".repeat(8192));
+    const read = context.window.__mcpGetConsoleMessages;
+    const page = read({ clear: true });
+    assert.ok(page.at(-1).more);
+    assert.equal(page.at(-1).evicted, 1);
+    const after = page.at(-1).cursor;
+    assert.equal(read({ after })[0].cursor, read()[0].cursor);
+    assert.throws(() => loadInterceptor().window.__mcpGetConsoleMessages({ after }), /Stale/);
+    let count = page.length;
+    for (let i = 0; i < 4; i++) count += read({ clear: true }).length;
+    assert.equal(count, 1000);
+});

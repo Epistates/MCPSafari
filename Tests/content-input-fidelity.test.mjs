@@ -550,6 +550,7 @@ function dragHarness({ throwOn, fromRect, toRect, coverFrom, coverTo } = {}) {
     });
     const call = loadContent(el("body", {}, [fromEl, toEl]), {
         querySelector: (selector) => (selector === "#from" ? fromEl : toEl),
+        elementFromPoint: (x) => x < 50 ? fromEl : toEl,
     });
     return { fromEvents, toEvents, scrolled, call };
 }
@@ -689,4 +690,520 @@ test("force drags to a covered destination", async () => {
 
     assert.equal((await done).error, null);
     assert.ok(toEvents.some((event) => event.type === "drop"));
+});
+
+test("inactive typing edits a writable control once without focus, keyboard or selection", async () => {
+    const events = [];
+    const field = el("input", { extra: {
+        type: "text", value: "old", isConnected: true, matches: () => false,
+        focus() { events.push("focus"); },
+        dispatchEvent(event) { events.push(event.type); return true; },
+    } });
+    const call = loadContent(el("body", {}, [field]), {
+        activeElement: field, visibilityState: "hidden", hasFocus: () => false,
+        querySelectorAll: (s) => s === "#target" ? [field] : [],
+        execCommand() { events.push("execCommand"); },
+    });
+    const uid = (await call("find", { selector: "#target" })).data[0].uid;
+    const params = { uid, requireHidden: true, clearFirst: true, text: "new" };
+    const result = await call("type_text", params);
+    assert.equal(result.error, null);
+    assert.equal(field.value, "new");
+    assert.deepEqual(events, ["input", "change"]);
+    for (const override of [{ readOnly: true }, { isContentEditable: true }, { maxLength: 2 }]) {
+        Object.assign(field, { readOnly: false, isContentEditable: false }, override);
+        assert.equal((await call("type_text", params)).errorCode, "invalid_input");
+    }
+    assert.deepEqual(events, ["input", "change"]);
+});
+
+test("inactive click sends the press without manually shifting focus", async () => {
+    const events = [];
+    const button = el("button", { extra: {
+        isConnected: true,
+        focus() { events.push("focus"); },
+        dispatchEvent(event) { events.push(event.type); return true; },
+    } });
+    const call = loadContent(el("body", {}, [button]), {
+        visibilityState: "hidden", hasFocus: () => false, querySelectorAll: (s) => s === "#target" ? [button] : [],
+    });
+    const uid = (await call("find", { selector: "#target" })).data[0].uid;
+    const result = await call("click", { uid, requireHidden: true });
+    assert.equal(result.error, null);
+    assert.ok(events.includes("click"));
+    assert.ok(!events.includes("focus"));
+});
+
+function openMenu({ onChoose, standalone = false } = {}) {
+    const menuNode = (tag, attributes = {}, extra = {}) => el(tag, { attributes, extra: {
+        isConnected: true, getClientRects: () => [{}], matches: () => false,
+        querySelector: () => null, ...extra,
+    } });
+    const combo = menuNode("input", { role: "combobox", "aria-expanded": "true", "aria-controls": "portal" },
+        { type: "text", value: "", getRootNode: () => ({ querySelectorAll: (s) => s === '[id="portal"]' ? [list] : [] }) });
+    const list = menuNode("div", { role: "listbox" }, { querySelectorAll: () => options });
+    const events = [];
+    const option = (innerText) => {
+        const node = menuNode("div", { role: "option", "aria-selected": "false" }, {
+            innerText, parentElement: list,
+            closest: (s) => s === '[role="listbox"]' ? list : s.includes("aria-disabled") && node.disabled ? node : null,
+            dispatchEvent(event) {
+                events.push(event.type);
+                if (event.type === "click") onChoose?.(node, combo);
+                return true;
+            },
+        });
+        return node;
+    };
+    const options = [option("One"), option("Two\n  words")];
+    const targets = [standalone ? list : combo];
+    const call = loadContent(el("body"), { visibilityState: "visible", activeElement: combo, querySelectorAll: (s) => s === "#combo" ? targets : [] });
+    const read = () => call("read_page", { format: "options", selector: "#combo" });
+    const choose = (label = "Two words") => call("select_aria_option", {
+        selector: "#combo", label, aria: true, actionDeadlineMs: Date.now() + 2000,
+    });
+    return { call, read, choose, combo, list, options, events, option, targets };
+}
+
+test("open menu inspection reads bounded visible labels from the linked portal and never clicks", async () => {
+    const { read, options, option, events } = openMenu();
+    options[0].disabled = true;
+    options[1].attributes["aria-selected"] = "true";
+    options.push(Object.assign(option("secret"), { hidden: true }), option("x".repeat(257)));
+    Object.defineProperty(options[0], "value", { get() { throw Error("must not inspect hidden values"); } });
+    const result = await read();
+    assert.equal(result.error, null);
+    assert.deepEqual(JSON.parse(JSON.stringify(result.data)), { source: "rendered", truncated: true, multiple: false, items: [
+        { label: "One", selected: false, disabled: true }, { label: "Two words", selected: true, disabled: false },
+    ] });
+    assert.deepEqual(events, []);
+});
+
+test("one ARIA option click verifies a selected marker or a changed combobox display", async () => {
+    for (const via of ["aria-selected", "input", "display", "direct"]) {
+        const sibling = el("div", { extra: { isConnected: true, getClientRects: () => [{}], matches: () => false, querySelector: () => null, innerText: "Select…" } });
+        const menu = openMenu({ standalone: via === "aria-selected", onChoose(node, combo) {
+            if (via === "aria-selected") node.attributes["aria-selected"] = "true";
+            else {
+                combo.attributes["aria-expanded"] = "false";
+                if (via === "input") combo.value = "Two words";
+                else sibling.innerText = "Two words";
+            }
+        } });
+        if (via === "display") {
+            const wrapper = el("div");
+            menu.combo.parentElement = wrapper;
+            wrapper.parentElement = el("div", { extra: { querySelectorAll: () => [menu.combo] } }, [sibling, wrapper]);
+        }
+        if (via === "direct") {
+            menu.combo.parentElement = el("div", { extra: { querySelectorAll: () => [menu.combo] } }, [sibling, menu.combo]);
+        }
+        const result = await menu.choose();
+        assert.equal(result.error, null, result.error);
+        assert.equal(result.data.verifiedBy, via === "direct" ? "display" : via);
+        assert.equal(result.data.dispatched, true);
+        if (via === "aria-selected") assert.equal((await menu.choose()).data.dispatched, false);
+        assert.equal(menu.events.filter((type) => type === "click").length, 1);
+    }
+});
+
+test("icon-only ARIA options use the direct label and still reject duplicates", async () => {
+    const menu = openMenu({ onChoose(node) { node.attributes["aria-selected"] = "true"; } });
+    menu.options[1].innerText = " ";
+    menu.options[1].attributes["aria-label"] = " Two   words ";
+    menu.options[0].attributes["aria-label"] = "Two words";
+    assert.deepEqual(Array.from((await menu.read()).data.items, row => row.label), ["One", "Two words"]);
+    menu.options[0].innerText = "";
+    assert.equal((await menu.choose()).errorCode, "ambiguous_target");
+    assert.deepEqual(menu.events, []);
+    menu.options[0].innerText = "One";
+    assert.equal((await menu.choose()).data.verifiedBy, "aria-selected");
+});
+
+test("ARIA actions reject hidden, unlinked, ambiguous, sensitive, disabled or incomplete menus without dispatch", async () => {
+    for (const change of [
+        ({ targets }) => targets.push(targets[0]),
+        ({ options, option }) => options.push(option("Two words")),
+        ({ options }) => { options[1].disabled = true; },
+        ({ options }) => { options[1].hidden = true; },
+        ({ combo }) => { combo.attributes["aria-controls"] = "missing"; },
+        ({ combo }) => { combo.attributes["aria-expanded"] = "false"; },
+        ({ combo }) => { combo.type = "password"; },
+        ({ combo }) => { combo.tagName = "SELECT"; },
+        ({ list }) => { list.attributes["aria-multiselectable"] = "true"; },
+        ({ option, options }) => { while (options.length <= 200) options.push(option("Extra")); },
+    ]) {
+        const menu = openMenu();
+        change(menu);
+        assert.ok((await menu.choose()).error, change.toString());
+        assert.deepEqual(menu.events, []);
+    }
+});
+
+test("ARIA dispatch never claims success just because the menu closed or query already matched", async () => {
+    const menu = openMenu({ onChoose(_node, combo) { combo.attributes["aria-expanded"] = "false"; } });
+    menu.combo.value = "Two words";
+    const outcome = await menu.choose();
+    assert.equal(outcome.errorCode, "outcome_unverified");
+    assert.equal(outcome.retryable, false);
+    assert.equal(menu.events.filter((type) => type === "click").length, 1);
+});
+
+test("per-key input verifies edits and stops on a canceled event", async () => {
+    for (const cancel of [true, false]) {
+        const events = [];
+        const field = el("input", { extra: {
+            type: "text", isConnected: true, value: "", matches: () => false, getClientRects: () => [{}],
+            dispatchEvent(event) {
+                events.push(event.type);
+                return !(cancel && event.type === "keydown" && event.key === "b");
+            },
+        } });
+        const call = loadContent(el("body"), { activeElement: field, visibilityState: "visible", querySelectorAll: s => s === "#field" ? [field] : [] });
+        const result = await call("type_keys", { selector: "#field", perKey: true, text: "ab", actionDeadlineMs: Date.now() + 2000 });
+        assert.equal(result.errorCode ?? null, cancel ? "input_not_applied" : null, result.error);
+        assert.equal(field.value, cancel ? "a" : "ab");
+        const key = ["keydown", "keypress", "beforeinput", "input", "keyup"];
+        assert.deepEqual(events, [...key, ...(cancel ? ["keydown", "keyup"] : [...key, "change"])]);
+    }
+});
+
+test("form submission requires one unchanged submitter and retained field values", async () => {
+    for (const scenario of ["ok", "ambiguous", "invalid", "checkbox"]) {
+        const form = { isConnected: true };
+        let clicks = 0;
+        const common = { form, isConnected: true, matches: () => false, getClientRects: () => [{}] };
+        const field = el("input", { extra: { ...common, type: scenario === "checkbox" ? "checkbox" : "text", value: "", willValidate: true, validity: { valid: scenario !== "invalid" } } });
+        const button = el("button", { extra: { ...common, type: "submit", click() { clicks++; } } });
+        form.elements = [field, button];
+        if (scenario === "ambiguous") form.elements.push(button);
+        const call = loadContent(el("body"), { visibilityState: "visible", querySelector: () => field, querySelectorAll: s => s === "#field" ? [field] : [] });
+        const result = await call("form_submit", { fields: { "#field": "done" }, submit: true, strict: true, actionDeadlineMs: Date.now() + 2000 });
+        assert.equal(clicks, scenario === "ok" ? 1 : 0, result.error);
+        assert.equal(field.value, ["ambiguous", "checkbox"].includes(scenario) ? "" : "done");
+    }
+});
+
+test("open uses ArrowDown once and reads rendered combobox options", async () => {
+    const { call, combo } = openMenu();
+    combo.attributes["aria-expanded"] = "false";
+    const keys = [];
+    combo.dispatchEvent = (e) => {
+        keys.push(e.key);
+        combo.attributes["aria-expanded"] = "true";
+        return true;
+    };
+    const reply = await call("open_aria_option", { selector: "#combo", aria: true, open: true, actionDeadlineMs: Date.now() + 2000 });
+    assert.equal(reply.error, null, reply.error);
+    assert.equal(reply.data.items.length, 2);
+    assert.deepEqual(keys, ["ArrowDown", "ArrowDown"]);
+});
+
+function openForSelection(menu, label = "Two words") {
+    return menu.call("open_aria_option", {
+        selector: "#combo", aria: true, open: true, label, actionDeadlineMs: Date.now() + 2000,
+    });
+}
+
+test("open waits for the requested label even when a prior search still has results", async () => {
+    const menu = openMenu({ onChoose(node) { node.attributes["aria-selected"] = "true"; } });
+    const next = menu.option("New result");
+    const pending = openForSelection(menu, "New result");
+    setTimeout(() => menu.options.splice(0, 2, next), 75);
+    assert.equal((await pending).data?.verifiedBy, "aria-selected");
+    assert.equal(menu.events.filter(type => type === "click").length, 1);
+});
+
+test("a busy combobox keeps stale choices ineligible while the portal refreshes", async () => {
+    const menu = openMenu({ onChoose(node) { node.attributes["aria-selected"] = "true"; } });
+    menu.combo.attributes["aria-busy"] = "true";
+    assert.equal((await menu.read()).data.truncated, true);
+    assert.equal((await menu.choose()).errorCode, "invalid_input");
+    const pending = openForSelection(menu);
+    const next = menu.option("Two words");
+    setTimeout(() => {
+        menu.options[1] = next;
+        menu.combo.attributes["aria-busy"] = "false";
+    }, 75);
+    assert.equal((await pending).data?.verifiedBy, "aria-selected");
+    assert.equal(next.attributes["aria-selected"], "true");
+    assert.equal(menu.events.filter(type => type === "click").length, 1);
+});
+
+test("a search change cancels opening and pointer dispatch without clicking a recycled label", async () => {
+    const menu = openMenu();
+    const pending = openForSelection(menu);
+    menu.combo.value = "changed";
+    assert.equal((await pending).errorCode, "target_changed");
+    assert.deepEqual(menu.events, []);
+    const option = menu.options[1];
+    const send = option.dispatchEvent;
+    option.dispatchEvent = event => {
+        if (event.type === "pointerdown") menu.combo.value = "another search";
+        return send(event);
+    };
+    assert.equal((await menu.choose()).errorCode, "outcome_unverified");
+    assert.ok(!menu.events.includes("click"));
+});
+
+test("a portal can unmount before the selected label renders without replaying the click", async () => {
+    const menu = openMenu({ onChoose(_node, combo) {
+        menu.list.isConnected = false;
+        setTimeout(() => {
+            combo.attributes["aria-expanded"] = "false";
+            combo.value = "Two words";
+        }, 75);
+    } });
+    assert.equal((await menu.choose()).data?.verifiedBy, "input");
+    assert.equal(menu.events.filter(type => type === "click").length, 1);
+});
+
+test("mixed drag endpoints preserve viewport coordinates", async () => {
+    const { call, scrolled, toEvents } = dragHarness();
+    const done = call("drag_points", { fromSelector: "#from", toX: 103, toY: 106 });
+    setTimeout(() => FakeMutationObserver.active?.mutate(), 100);
+    const result = await done;
+    assert.equal(result.error, null, result.error);
+    assert.deepEqual(scrolled, []);
+    assert.equal(toEvents.find(e => e.type === "drop").clientX, 103);
+    assert.ok((await call("drag_points", { fromSelector: "#from", toX: 1800, toY: 106 })).error);
+});
+
+// A virtual listbox recycles the same three nodes. Consecutive windows
+// overlap, so counting distinct elements or labels would both be wrong.
+function virtualMenu({ names = ["A", "B", "C", "D", "E", "F", "G"], indexed = true,
+    size = names.length, onScroll, onChoose, start = 20, standalone = false } = {}) {
+    let selected = 0;
+    const menu = openMenu({ standalone, onChoose(node, combo) {
+        selected = Number(node.attributes["aria-posinset"]);
+        if (onChoose) onChoose(node, combo);
+        else node.attributes["aria-selected"] = "true";
+    } });
+    const { list, options, option } = menu;
+    options.push(option(""));
+    const scrolls = [];
+    const rect = (top, height) => ({ left: 0, top, width: 100, height });
+    function render(top) {
+        list.scrollTop = top;
+        options.forEach((node, i) => {
+            const row = Math.floor(top / 10) + i;
+            node.innerText = names[row];
+            node.attributes["aria-selected"] = String(selected === row + 1);
+            if (indexed) {
+                node.attributes["aria-posinset"] = String(row + 1);
+                node.attributes["aria-setsize"] = String(size);
+            }
+            node.getBoundingClientRect = () => rect(40 + row * 10 - list.scrollTop, 10);
+        });
+    }
+    Object.assign(list, {
+        getBoundingClientRect: () => rect(40, 30),
+        clientHeight: 30, scrollHeight: names.length * 10,
+        scrollTo({ top, behavior }) {
+            assert.equal(behavior, "instant");
+            scrolls.push(top);
+            render(top);
+            onScroll?.(menu, top);
+        },
+    });
+    render(start);
+    const scan = (extra = {}) => menu.call("traverse_aria_options", {
+        selector: "#combo", traverse: true, aria: true, actionDeadlineMs: Date.now() + 3000, ...extra,
+    });
+    return { ...menu, scan, scrolls };
+}
+
+test("passive option inspection marks partial ARIA windows without scrolling or selecting", async () => {
+    const menu = virtualMenu();
+    const data = (await menu.read()).data;
+    assert.equal(data.total, 7);
+    assert.equal(data.truncated, true);
+    assert.deepEqual(Array.from(data.items, item => item.position), [3, 4, 5]);
+    assert.equal((await menu.choose("D")).errorCode, "incomplete_options");
+    assert.deepEqual(menu.scrolls, []);
+    assert.deepEqual(menu.events, []);
+});
+
+test("traversal lists the indexed set in order and restores the list's original scroll", async () => {
+    const names = ["A", "Dup", "C", "D", "Dup", "F", "G"];
+    const { scan, scrolls, list, events } = virtualMenu({ names });
+    const result = await scan({ open: true });
+    assert.equal(result.error, null, result.error);
+    assert.equal(result.data.truncated, false);
+    assert.equal(result.data.total, 7);
+    assert.equal(result.data.restored, true);
+    assert.equal(list.scrollTop, 20);
+    assert.deepEqual(Array.from(result.data.items, row => row.label), names);
+    assert.deepEqual(scrolls, [0, 24, 40, 20]);
+    assert.equal((await scan({ label: "Dup" })).errorCode, "ambiguous_target");
+    assert.equal(list.scrollTop, 20);
+    assert.deepEqual(events, []);
+});
+
+test("a recycled indexed row is reacquired and verified exactly once", async () => {
+    const menu = virtualMenu({ standalone: true });
+    const result = await menu.scan({ label: "B" });
+    assert.equal(result.error, null, result.error);
+    assert.equal(result.data.verifiedBy, "aria-selected");
+    assert.equal(result.data.position, 2);
+    assert.equal(result.data.restored, true);
+    assert.deepEqual(menu.scrolls, [0, 24, 40, 0, 20]);
+    assert.equal((await menu.scan({ label: "B" })).data.dispatched, false);
+    assert.equal(menu.events.filter(e => e === "click").length, 1);
+});
+
+test("verification accepts an updated display without scrolling a closed menu", async () => {
+    const menu = virtualMenu({ onChoose(node, combo) {
+        combo.value = node.innerText;
+        combo.attributes["aria-expanded"] = "false";
+    } });
+    const result = await menu.scan({ label: "G" });
+    assert.equal(result.error, null, result.error);
+    assert.equal(result.data.verifiedBy, "input");
+    assert.equal(result.data.restored, false);
+    assert.equal(menu.scrolls.at(-1), 40);
+});
+
+test("traversal cannot infer a complete set from offsets or an unknown or overstated count", async () => {
+    for (const [settings, reason] of [[{ indexed: false }, "unindexed"], [{ size: -1 }, "unknown_size"], [{ size: 8 }, "missing_positions"]]) {
+        const menu = virtualMenu(settings);
+        const result = await menu.scan();
+        assert.equal(result.data.truncated, true);
+        assert.equal(result.data.reason, reason);
+        assert.equal(result.data.items.length, 7);
+        assert.equal((await menu.scan({ label: "B" })).errorCode, "incomplete_options");
+        assert.deepEqual(menu.events, []);
+    }
+});
+
+test("traversal aborts on a changed collection, label or list and never overrides a competing scroll", async () => {
+    for (const [change, reason, restore] of [
+        [({ options }) => { options[0].attributes["aria-posinset"] = "4"; }, "invalid_positions", true],
+        [({ options }) => { options[0].innerText = "changed"; }, "set_changed", true],
+        [({ combo }) => { combo.value = "another query"; }, "target_changed", false],
+        [({ targets, list }) => { targets[0] = list; }, "target_changed", false],
+        [({ list }) => { setTimeout(() => { list.scrollTop = 23; }, 0); }, "target_changed", false],
+    ]) {
+        const menu = virtualMenu({ onScroll(menu, top) { if (top === 24) change(menu); } });
+        const result = await menu.scan();
+        assert.equal(result.data.reason, reason);
+        assert.equal(result.data.restored, restore);
+        assert.equal(menu.scrolls.at(-1), restore ? 20 : 24);
+        assert.deepEqual(menu.events, []);
+    }
+});
+
+test("a traversal deadline bounds busy lists and restores the original offset", async () => {
+    const menu = virtualMenu();
+    menu.list.attributes["aria-busy"] = "true";
+    const result = await menu.scan({ actionDeadlineMs: Date.now() + 90 });
+    assert.equal(result.data.reason, "deadline");
+    assert.equal(result.data.restored, true);
+    assert.deepEqual(menu.events, []);
+});
+
+test("an option recycled during pointerdown is never clicked", async () => {
+    const menu = virtualMenu();
+    const target = menu.options[1];
+    const dispatch = target.dispatchEvent;
+    target.dispatchEvent = event => {
+        if (event.type === "pointerdown") target.innerText = "different";
+        return dispatch(event);
+    };
+    const reply = await menu.scan({ label: "B" });
+    assert.equal(reply.errorCode, "outcome_unverified");
+    assert.equal(reply.retryable, false);
+    assert.equal(menu.events.includes("click"), false);
+});
+
+test("the 200 option cap bounds untrusted declared totals", async () => {
+    const menu = virtualMenu({ names: Array.from({ length: 260 }, (_, i) => String(i)), start: 0 });
+    // Simulate a larger window with overscan.
+    const { list, options, option } = menu;
+    const render = top => {
+        list.scrollTop = top;
+        options.length = 0;
+        const first = Math.floor(top / 10);
+        for (let i = first; i < Math.min(first + 110, 260); ++i) {
+            const node = option(String(i));
+            node.attributes["aria-posinset"] = String(i + 1);
+            node.attributes["aria-setsize"] = "260";
+            options.push(node);
+        }
+    };
+    list.clientHeight = 1000;
+    list.scrollTo = ({ top }) => render(top);
+    render(0);
+    const { data } = await menu.scan();
+    assert.equal(data.items.length, 200);
+    assert.equal(data.total, 260);
+    assert.equal(data.reason, "option_limit");
+    assert.equal(data.truncated, true);
+    assert.equal(data.restored, true);
+});
+
+function perKeyEditor({ nested = false, scenario = "", clearFirst = false } = {}) {
+    const events = [];
+    const props = { isContentEditable: true, isConnected: true, matches: () => false, getClientRects: () => [{}] };
+    const leaf = el(nested ? "p" : "div", { extra: { ...props, textContent: "prior" } }, [text("prior")]);
+    const host = nested ? el("div", { extra: props }, [leaf]) : leaf;
+    if (scenario === "sensitive") host.attributes["aria-label"] = "Password";
+    if (scenario === "formatted") leaf.childNodes = [el("strong", {}, [text("prior")])];
+    host.dispatchEvent = event => {
+        events.push([event.type, event.key ?? event.data]);
+        if (event.type === "beforeinput") {
+            if (scenario === "cancelled") return false;
+            if (scenario === "remounted") host.childNodes = [];
+            if (scenario === "markup") leaf.childNodes.push(el("img"));
+        }
+        if (scenario === "rejected" && event.type === "input") leaf.textContent = "prior";
+        return true;
+    };
+    const call = loadContent(el("body"), {
+        activeElement: host, visibilityState: "visible", querySelectorAll: s => s === "#message" ? [host] : [],
+        addEventListener() {}, removeEventListener() {},
+    }, {
+        requestAnimationFrame(callback) {
+            return setTimeout(() => {
+                if (scenario === "rerender") leaf.textContent = "prior";
+                callback();
+            }, 0);
+        },
+        cancelAnimationFrame: clearTimeout,
+    });
+    const result = call("type_keys", {
+        selector: "#message", perKey: true, clearFirst, text: "a🌍", actionDeadlineMs: Date.now() + 2000,
+    });
+    return { events, leaf, result };
+}
+
+test("per-key typing into a text-only editor appends or replaces and dispatches each code point once", async () => {
+    for (const nested of [false, true]) {
+        const { events, leaf, result } = perKeyEditor({ nested, clearFirst: nested });
+        const reply = await result;
+        assert.equal(reply.error, null, reply.error);
+        assert.equal(reply.data.characters, 2);
+        assert.equal(leaf.textContent, nested ? "a🌍" : "priora🌍");
+        assert.deepEqual(events, Array.from("a🌍").flatMap(key =>
+            ["keydown", "keypress", "beforeinput", "input", "keyup"].map(type => [type, key])));
+    }
+});
+
+test("per-key editor typing detects a render that reverts the entire edit without retrying", async () => {
+    const { events, leaf, result } = perKeyEditor({ scenario: "rerender" });
+    assert.equal((await result).errorCode, "input_not_applied");
+    assert.equal(leaf.textContent, "prior");
+    assert.equal(events.filter(([type]) => type === "input").length, 2);
+});
+
+test("per-key editor typing refuses rich or sensitive fields and stops on cancellation, remount or rejected input", async () => {
+    for (const scenario of ["formatted", "sensitive", "cancelled", "remounted", "markup", "rejected"]) {
+        const { events, leaf, result } = perKeyEditor({ nested: true, scenario });
+        const reply = await result;
+        const refused = ["formatted", "sensitive"].includes(scenario);
+        assert.equal(reply.errorCode, refused ? "invalid_input" : "input_not_applied", scenario);
+        assert.equal(leaf.textContent, "prior");
+        assert.equal(events.filter(([type]) => type === "input").length, scenario === "rejected" ? 1 : 0);
+        assert.equal(events.filter(([type]) => type === "keydown").length, refused ? 0 : 1);
+    }
 });

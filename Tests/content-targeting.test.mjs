@@ -505,3 +505,48 @@ test("hover refuses a covered target", async () => {
     assert.equal(response.errorCode, "target_covered");
     assert.deepEqual(target.events, []);
 });
+
+test("selector assertions preserve false, zero and empty values without changing the target", async () => {
+    const input = Object.assign(el("input", { id: "a" }), { type: "checkbox", value: "", checked: false, matches: () => true });
+    const call = loadContent(el("body", {}, [input]));
+    for (const [key, value] of Object.entries({ expectChecked: false, expectValue: "", expectVisible: true, expectEnabled: false, expectCount: 1 })) {
+        const result = await call("wait", { selector: "#a", [key]: value, timeout: 0.3 });
+        assert.equal(result.error, null, key + " " + result.error);
+        assert.equal(result.data.assertion, key.slice(6).toLowerCase());
+        assert.equal(result.data.matched, true);
+    }
+    assert.equal((await call("wait", { selector: "#b", expectCount: 0 })).data.matched, true);
+    assert.deepEqual(input.events, []);
+    assert.ok(!input.focused);
+});
+
+test("text assertion waits for a unique visible match and normalizes whitespace", async () => {
+    const first = Object.assign(el("p", { id: "a" }), { innerText: "Saved\n  item" });
+    const second = el("p", { id: "a" });
+    const body = el("body", {}, [first, second]);
+    const call = loadContent(body);
+    const match = () => call("wait", { selector: "#a", expectText: " Saved item ", timeout: 0.01 });
+    assert.match((await match()).error, /Timeout/);
+    first.rendered = false;
+    body.childNodes.pop();
+    assert.match((await match()).error, /Timeout/);
+    setTimeout(() => { first.rendered = true; }, 5);
+    assert.equal((await call("wait", { selector: "#a", expectText: " Saved item ", timeout: 1 })).data.matched, true);
+});
+
+test("selector assertions retry property-only changes and mask expected values", async () => {
+    const input = Object.assign(el("input", { id: "a" }), { type: "text", value: "prior" });
+    const call = loadContent(el("body", {}, [input]));
+    setTimeout(() => { input.value = "next"; }, 5);
+    assert.equal((await call("wait", { selector: "#a", expectValue: "next", timeout: 1 })).data.matched, true);
+    const result = await call("wait", { selector: "#a", expectValue: "private", timeout: 0.01 });
+    assert.match(result.error, /Timeout/);
+    assert.doesNotMatch(result.error, /private|next/);
+    for (const type of ["hidden", "file", "password"]) {
+        input.type = type;
+        input.attributes.type = type;
+        Object.defineProperty(input, "value", { configurable: true, get() { throw Error("Value read!"); } });
+        assert.equal((await call("wait", { selector: "#a", expectValue: "private", timeout: 0.01 })).errorCode, "sensitive_target");
+    }
+    assert.equal((await call("wait", { selector: "#a", expectCount: 1, expectText: "" })).errorCode, "invalid_input");
+});

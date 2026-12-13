@@ -10,6 +10,13 @@
 
     const MAX_MESSAGES = 1000;
     const messages = [];
+    const documentId = Math.random().toString(36).slice(2);
+    let sequence = 0;
+    let evicted = 0;
+    function append(message) {
+        if (messages.length >= MAX_MESSAGES) { messages.shift(); evicted++; }
+        messages.push({ ...message, cursor: documentId + "." + (++sequence), evicted });
+    }
     const MAX_TEXT = 8192;
     const MAX_ERROR_STACK = 2048;
 
@@ -26,23 +33,28 @@
     }
     // END safe-truncate
 
-    // `JSON.stringify` has nothing to say about an Error (its fields are not
-    // enumerable, so it writes `{}`), which turned `console.error(err)` and
-    // every unhandled rejection into an empty message. The tag test rather than
-    // `instanceof` because the error may come from another realm, a frame's own.
-    function isError(value) {
-        if (value instanceof Error) return true;
-        const tag = Object.prototype.toString.call(value);
-        return tag === "[object Error]" || tag === "[object DOMException]";
+    // Never stringify the original object. Inspect data descriptors without
+    // invoking getters, toJSON or Symbol.toStringTag. Proxy traps remain possible.
+    const stackReader = Object.getOwnPropertyDescriptor(new Error(), "stack")?.get;
+    function dataString(value, key, fallback) {
+        for (let depth = 0; value && depth < 4; depth++, value = Object.getPrototypeOf(value)) {
+            const descriptor = Object.getOwnPropertyDescriptor(value, key);
+            if (key === "stack" && stackReader && descriptor?.get === stackReader) {
+                const stack = stackReader.call(value);
+                return typeof stack === "string" ? stack : fallback;
+            }
+            if (descriptor) return typeof descriptor.value === "string" ? descriptor.value : fallback;
+        }
+        return fallback;
     }
 
     // Safari's `stack` is frames only, Chrome's opens with the message, so the
     // header is added when it is missing and not repeated when it is there.
     function describeError(error, markCut) {
-        const name = String(error.name || "Error");
-        const message = String(error.message ?? "");
+        const name = dataString(error, "name", "Error");
+        const message = dataString(error, "message", "");
         const header = clipText(message ? `${name}: ${message}` : name, 1024);
-        const stack = typeof error.stack === "string" ? error.stack : "";
+        const stack = dataString(error, "stack", "");
         const frames = (stack.startsWith(header) ? stack.slice(header.length) : stack).replace(/^\n/, "");
         if (frames.length > MAX_ERROR_STACK) markCut();
         return frames ? `${header}\n${clipText(frames, MAX_ERROR_STACK)}` : header;
@@ -51,10 +63,10 @@
     // What JSON would drop or throw on, written so a reader sees that something
     // was there: a function, a symbol, a BigInt, an Error nested in an object.
     function describeNonJson(item, markCut) {
-        if (typeof item === "function") return `[Function ${item.name || "anonymous"}]`;
+        if (typeof item === "function") return `[Function ${dataString(item, "name", "anonymous")}]`;
         if (typeof item === "symbol") return String(item);
         if (typeof item === "bigint") return `${item}n`;
-        if (item && typeof item === "object" && isError(item)) return describeError(item, markCut);
+        if (item && typeof item === "object" && item instanceof Error) return describeError(item, markCut);
         return item;
     }
 
@@ -71,16 +83,24 @@
                 // JSON.stringify(undefined) is undefined, which join() would
                 // render as nothing at all.
                 if (value === undefined) return "undefined";
-                const plain = describeNonJson(value, markCut);
-                if (typeof plain === "string") return plain;
-                return JSON.stringify(plain, (_key, item) => {
+                function safe(item, depth) {
                     if (++visits > 128) throw new Error("capture budget");
-                    if (typeof item === "string" && item.length > 512) {
-                        truncated = true;
-                        return clipText(item, 512);
+                    if (typeof item === "string" && item.length > 512) markCut();
+                    if (typeof item === "string") return clipText(item, 512);
+                    const plain = describeNonJson(item, markCut);
+                    if (!plain || typeof plain !== "object") return plain;
+                    if (depth >= 2) { markCut(); return "[Object]"; }
+                    const summary = Object.create(null);
+                    for (const key in plain) {
+                        const descriptor = Object.getOwnPropertyDescriptor(plain, key);
+                        if (!descriptor) continue;
+                        if (++visits > 128) { markCut(); break; }
+                        summary[clipText(key, 128)] = "value" in descriptor ? safe(descriptor.value, depth + 1) : "[Accessor]";
                     }
-                    return describeNonJson(item, markCut);
-                }) ?? "[unserializable or oversized value]";
+                    return summary;
+                }
+                const plain = safe(value, 0);
+                return typeof plain === "string" ? plain : JSON.stringify(plain) ?? "[unserializable or oversized value]";
             } catch { truncated = true; return "[unserializable or oversized value]"; }
         });
         const text = parts.join(" ");
@@ -108,40 +128,35 @@
             originals[level](...args);
 
             // Capture the message
-            if (messages.length >= MAX_MESSAGES) {
-                messages.shift();
-            }
             const message = {
                 level,
                 timestamp: Date.now(),
                 ...captureText(args),
             };
-            messages.push(message);
+            append(message);
             recordTraceEvent(level, message.text, message.timestamp);
         };
     }
 
     // Capture unhandled errors
     window.addEventListener("error", (event) => {
-        if (messages.length >= MAX_MESSAGES) messages.shift();
         const message = {
             level: "error",
             timestamp: Date.now(),
-            ...captureText([`Uncaught ${event.error ? event.error.stack || event.error.message : event.message}`]),
+            ...captureText(["Uncaught", event.error ?? event.message]),
         };
-        messages.push(message);
+        append(message);
         recordTraceEvent("error", message.text, message.timestamp);
     });
 
     // Capture unhandled promise rejections
     window.addEventListener("unhandledrejection", (event) => {
-        if (messages.length >= MAX_MESSAGES) messages.shift();
         const message = {
             level: "error",
             timestamp: Date.now(),
             ...captureText(["Unhandled Promise Rejection:", event.reason]),
         };
-        messages.push(message);
+        append(message);
         recordTraceEvent("error", message.text, message.timestamp);
     });
 
@@ -165,6 +180,21 @@
             filtered = filtered.filter((entry) => regex.test(entry.text));
         }
 
+        if (params.after) {
+            const [doc, ordinal] = String(params.after).split(".");
+            if (doc !== documentId || !Number.isSafeInteger(Number(ordinal))) throw new Error("Stale console cursor. Start a new read.");
+            filtered = filtered.filter((entry) => Number(entry.cursor.split(".")[1]) > Number(ordinal));
+        }
+        // Stay below both isolated-world limits, including per-record keys.
+        let remaining = 3 * 1024 * 1024;
+        let count = 0;
+        for (const entry of filtered) {
+            remaining -= entry.text.length + 256;
+            if (remaining < 0 || count >= (params.maxResults ?? MAX_MESSAGES)) break;
+            count++;
+        }
+        const more = count < filtered.length;
+        filtered = filtered.slice(0, count);
         if (params.clear) {
             // Clear exactly what this call returned, so a level- or pattern-filtered
             // read never discards messages the caller never saw.
@@ -176,6 +206,7 @@
             }
         }
 
+        if (filtered.length) filtered[filtered.length - 1] = { ...filtered.at(-1), evicted, more };
         return filtered;
     };
 

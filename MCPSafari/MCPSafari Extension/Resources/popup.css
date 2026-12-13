@@ -3,7 +3,7 @@
 }
 
 body {
-    width: 240px;
+    width: 288px;
     padding: 12px;
     margin: 0;
     color: CanvasText;
@@ -50,9 +50,7 @@ body {
 .site-host {
     flex: 1;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
     font-weight: 600;
 }
 
@@ -82,6 +80,38 @@ body {
     line-height: 1.35;
     color: CanvasText;
     color: -apple-system-secondary-label;
+}
+
+#site-actions, #site-blocks, #site-error:not(:empty) {
+    margin-bottom: 12px;
+}
+
+#site-block, #site-list button {
+    background: -apple-system-quaternary-fill;
+    color: inherit;
+    border: 1px solid rgba(128, 128, 128, 0.5);
+}
+
+#site-check { width: 100%; margin-bottom: 6px; background: #0060bf; }
+#site-block { width: 100%; }
+#site-summary { cursor: pointer; }
+#site-list {
+    max-height: 160px;
+    overflow-y: auto;
+}
+#site-list .site-row {
+    align-items: center;
+    margin-top: 4px;
+}
+
+button[aria-disabled="true"] {
+    opacity: 0.65;
+    cursor: progress;
+}
+
+button:focus-visible, summary:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
 }
 
 /* --- Connection rows ------------------------------- */
@@ -146,8 +176,13 @@ body {
     font-weight: 500;
 }
 
-/* Only a row with a folder wraps, so a row without one lays out as it always has. */
-.conn-row:has(.conn-folder) {
+.protocol-note {
+    flex: 1 0 100%;
+    font-size: 12px;
+    line-height: 1.4;
+}
+
+.conn-row:has(.conn-folder, .protocol-note) {
     flex-wrap: wrap;
     row-gap: 2px;
 }
@@ -184,6 +219,8 @@ body {
     font-size: 14px;
     cursor: pointer;
     padding: 0 2px;
+    min-width: 24px;
+    min-height: 24px;
     line-height: 1;
     opacity: 0.8;
     transition: opacity 0.15s;
@@ -193,8 +230,12 @@ body {
     opacity: 1;
 }
 
-.btn-reconnect { color: #007aff; }
-.btn-remove { color: #ff3b30; }
+.btn-reconnect { color: #005bb5; }
+.btn-remove, #site-error { color: #b3261e; }
+
+@media (prefers-reduced-motion: reduce) {
+    .connecting .dot { animation: none; }
+}
 
 .empty {
     text-align: center;
@@ -224,18 +265,20 @@ body {
     padding: 5px 10px;
     border: none;
     border-radius: 6px;
-    background: #34c759;
+    background: #0066cc;
     color: white;
     font-size: 12px;
     font-weight: 500;
     cursor: pointer;
 }
 
-.btn-sm:hover { background: #2da44e; }
+.btn-sm:hover { background: #005bb5; }
 
 /* --- Dark mode ------------------------------------- */
 
 @media (prefers-color-scheme: dark) {
+    .btn-reconnect { color: #80c5ff; }
+    .btn-remove, #site-error { color: #f2b8b5; }
     .add-row input {
         background: #1c1c1e;
         border-color: #444;

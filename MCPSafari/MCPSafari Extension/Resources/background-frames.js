@@ -4,6 +4,49 @@
 
 // --- Content Script Communication ------------------------------------
 
+// Native file selection is bound to an installed top-frame listener. No
+// fallback, frame search, activation or second send after a missing reply.
+async function nativePickerMessage(action, params) {
+    const unavailable = () => Object.assign(new Error("Could not confirm the native file selection. Inspect Safari before repeating."), {
+        code: "outcome_unverified", retryable: false, recoveryAction: "inspect_error",
+    });
+    const { tabId, transfer } = params;
+    const arm = action === "picker_arm";
+    if (params.nativePicker !== true || params.userPicker || params.previewSelector || params.verifyPreview ||
+        typeof transfer?.id !== "string" || !transfer.id || transfer.frameId !== 0 ||
+        (params.frameId != null && params.frameId !== 0) || (params.uid != null && frameOfUid(params.uid) !== 0) ||
+        (arm && ((params.uid != null) === (params.selector != null)))) throw unavailable();
+    const tab = await browser.tabs.get(tabId);
+    if (!siteIsGranted(tab.url)) throw permissionRequiredError(originOfUrl(tab.url), false);
+    if (tab.id !== tabId || !tab.title || tab.active !== true || tab.incognito !== false ||
+        !tab.url?.startsWith("https://")) throw unavailable();
+    const win = await browser.windows.get(tab.windowId);
+    if (win.id !== tab.windowId || win.state === "minimized" || (arm && win.focused !== true)) throw unavailable();
+    const message = { action, frameId: 0, params: { ...params, permittedOrigins: [originOfUrl(tab.url)] } };
+    let data;
+    try {
+        data = unpackReply(await withDeadline(browser.tabs.sendMessage(tabId, message, { frameId: 0 }),
+            action === "picker_result" ? 46000 : 1000), message);
+    } catch (error) {
+        if (error?.code === "picker_cancelled") throw error;
+        throw unavailable();
+    }
+    const peers = (await browser.tabs.query({ windowId: tab.windowId })).filter(peer => peer.url === tab.url);
+    if (peers.length !== 1 || peers[0].id !== tabId || peers[0].active !== true || peers[0].windowId !== tab.windowId ||
+        peers[0].incognito !== false || peers[0].title !== tab.title) throw unavailable();
+    if (action === "picker_status" && data?.opened === true) return { opened: true };
+    if (action === "picker_result" && data?.pickerVerified === true && data.files === 1) return { pickerVerified: true, files: 1 };
+    if (!arm || data?.kind !== "file" || data.href !== tab.url || typeof data.id !== "string" || !data.id) throw unavailable();
+    const { x, y, width, height, pageWidth } = data;
+    if (![x,y,width,height,pageWidth].every(Number.isFinite) || width <= 0 || height <= 0 || pageWidth <= 0) throw unavailable();
+    return {
+        x, y, width, height, pageWidth, kind: "file",
+        idDigest: await sha256Hex(data.id), addressDigest: await sha256Hex(tab.url),
+        nativeTarget: { left: win.left, top: win.top, width: win.width, height: win.height,
+            title: tab.title, urlDigest: await sha256Hex(tab.url.split("#")[0]) },
+    };
+}
+
 // --- Frame Routing ---------------------------------------------------
 
 // content.js runs in every frame, each with its own uid counter, so a uid
@@ -83,12 +126,13 @@ const MAX_FIND_RESULTS = 50;
 async function findAcrossFrames(tabId, message) {
     const { frames, enumerated } = await listFrames(tabId);
     const matches = [];
+    const limit = message.params?.unique ? MAX_FIND_RESULTS : Math.min(MAX_FIND_RESULTS, message.params?.limit ?? MAX_FIND_RESULTS);
     const unreachable = enumerated ? [] : [{ ...FRAME_ENUMERATION_FAILED }];
     for (const frame of frames) {
-        if (matches.length >= MAX_FIND_RESULTS) break;
+        if (matches.length >= limit) break;
         try {
             const found = await sendToContentScript(tabId, message, frame.frameId);
-            matches.push(...(found || []).slice(0, MAX_FIND_RESULTS - matches.length));
+            matches.push(...(found || []).slice(0, limit - matches.length));
         } catch (err) {
             if (frame.frameId === 0) throw err;
             unreachable.push(unreachableFrame(frame));
@@ -134,10 +178,14 @@ async function sendToFirstMatchingFrame(tabId, message) {
     throw firstMiss || new Error("No frame handled the request");
 }
 
+let nextFrameWait = 0;
 async function waitInAnyFrame(tabId, message, frames) {
+    const waitId = String(++nextFrameWait) + "-" + Math.random().toString(36).slice(2);
+    const pending = new Set(frames.map((frame) => frame.frameId));
+    const request = { ...message, params: { ...message.params, waitId } };
     try {
         return await Promise.any(
-            frames.map((frame) => sendToContentScript(tabId, message, frame.frameId))
+            frames.map(({ frameId }) => sendToContentScript(tabId, request, frameId).finally(() => pending.delete(frameId)))
         );
     } catch (err) {
         // Every frame failed. The AggregateError itself carries no tool error
@@ -147,6 +195,13 @@ async function waitInAnyFrame(tabId, message, frames) {
         // realm than the one this code is evaluated in.
         const reasons = Array.isArray(err && err.errors) ? err.errors : [];
         throw reasons.find((reason) => reason && reason.code) || reasons[0] || err;
+    } finally {
+        // Best effort only. Never inject into a frame just to cancel a wait.
+        for (const frameId of pending) {
+            try {
+                void browser.tabs.sendMessage(tabId, { action: "cancel_wait", params: { waitId }, frameId }, { frameId }).catch(() => {});
+            } catch (_) {}
+        }
     }
 }
 
@@ -216,6 +271,11 @@ async function snapshotAcrossFrames(tabId, params) {
     return root;
 }
 
+function stripFrameSources(node) {
+    delete node.frameSrc;
+    for (const child of node.children ?? []) stripFrameSources(child);
+}
+
 function collectFrameHosts(node, hosts = []) {
     if (!node || typeof node !== "object") return hosts;
     if (typeof node.frameSrc === "string") hosts.push(node);
@@ -264,10 +324,40 @@ function spliceFrames(tree, frameId, childFrames, trees) {
 // else stays on the top frame where it always ran.
 async function dispatchToContent(action, params, message) {
     const payload = message || { action, params };
+    // A list search can move content before it misses. Never try another frame.
+    if (action === "scroll_into_view" || action === "type_keys" || action === "open_aria_option" || action === "traverse_aria_options") {
+        return sendToContentScript(params.tabId, payload, frameOfUid(params.uid) ?? params.frameId ?? 0);
+    }
+    // Old callers may omit frameId. Assertions, especially zero counts,
+    // must never race an unrelated empty frame.
+    if (action === "wait" && Object.keys(params).some((key) => key.startsWith("expect"))) {
+        return sendToContentScript(params.tabId, payload, params.frameId ?? 0);
+    }
+    // A strict locator examines just one document. Never advance to a
+    // different frame after a readiness failure or an ambiguous match.
+    if (["click", "hover", "type_text", "select_option"].includes(action)
+        && (params.actionTimeout !== undefined || params.role !== undefined || params.scope !== undefined)) {
+        const frame = frameOfUid(params.uid) ?? params.frameId ?? 0;
+        const deadline = Math.min(Date.now() + (params.actionTimeout ?? 3) * 1000,
+            params.expectDeadline ?? Infinity, params.actionDeadlineMs ?? Infinity);
+        return sendToContentScript(params.tabId, {
+            ...payload, params: { ...payload.params, actionDeadlineMs: deadline },
+        }, frame);
+    }
     // Files being sent are held by the content script of the frame `stage_files`
     // found the target in, so everything after it about them goes to that frame.
     if (params.transfer) return sendToContentScript(params.tabId, payload, params.transfer.frameId);
+    // A document-origin restriction disables frame searches. A UID already
+    // identifies its document, which must receive the same origin check.
     const targetFrame = frameOfTarget(params);
+    if (params.backgroundOnly || params.permittedOrigins || params.frameId !== undefined || (action === "snapshot" && params.selector)) {
+        const data = await sendToContentScript(params.tabId, payload, params.frameId ?? targetFrame ?? 0);
+        if ((action === "snapshot" || params.format === "snapshot") && data) {
+            delete data.budgetLeft;
+            stripFrameSources(data);
+        }
+        return data;
+    }
     if (targetFrame !== null) {
         return sendToContentScript(params.tabId, payload, targetFrame);
     }
@@ -397,10 +487,69 @@ const FRAME_SEARCHING_ACTIONS = new Set([
     "drop_file",
     "stage_files",
     "scroll",
+    "scroll_to",
     "wait",
 ]);
 
+// Passive reads never call ensureTabAccess, enumerate frames, execute a
+// script, or attempt injection after a lost reply. A stored grant alone
+// cannot tell whether this document has the current listener.
+async function sendPassiveRead(tabId, message, frameId) {
+    const { action, params } = message;
+    const tool = action === "get_console_messages" ? "read_console"
+        : action === "get_network_requests" ? "read_network" : action;
+    if (!params.requireHidden) assertBackgroundAction(tool, params);
+    let response;
+    let dispatched = false;
+    try {
+        const tab = await withDeadline(browser.tabs.get(tabId), PERMISSION_DEADLINE_MS);
+        if (params.requireHidden && (tab?.active !== false || tab.incognito)) throw passiveReadUnavailable();
+        const origin = originOfUrl(tab?.url);
+        if (siteBlocked(origin) || (blockedHosts?.size && frameId !== 0)) throw siteRuleError();
+        if (!origin || !grantedOrigins.has(origin)) throw passiveReadUnavailable();
+        // Pin a top-frame read to the origin we just checked. A redirect
+        // between the ping and the request must not inherit that check.
+        if ((frameId === 0 || params.requireHidden) && params.permittedOrigins && !params.permittedOrigins.includes(origin)) {
+            throw Object.assign(new Error("This frame is outside the allowed origins."),
+                { code: "policy_denied", retryable: false, recoveryAction: "ask_user" });
+        }
+        if (!(await withDeadline(contentScriptAnswers(tabId, frameId), PERMISSION_DEADLINE_MS))) {
+            throw passiveReadUnavailable();
+        }
+        if (params.requireHidden) {
+            // A selection or redirect can complete while the ping is in flight.
+            const current = await withDeadline(browser.tabs.get(tabId), PERMISSION_DEADLINE_MS);
+            if (current?.active !== false || current.incognito || originOfUrl(current.url) !== origin) throw passiveReadUnavailable();
+        }
+        const request = frameId === 0 ? { ...params, permittedOrigins: [origin] } : params;
+        dispatched = true;
+        response = await browser.tabs.sendMessage(tabId, { action, params: request, frameId }, { frameId });
+    } catch (error) {
+        if (dispatched && params.requireHidden && !isRepeatSafe(message)) throw replyLostError(action);
+        if (error instanceof DeadlineExceeded || isNoReceiverError(error)) throw passiveReadUnavailable();
+        throw error;
+    }
+    if (!response && params.requireHidden && !isRepeatSafe(message)) throw replyLostError(action);
+    if (!response) throw passiveReadUnavailable();
+    if (params.requireHidden && !response.error) {
+        // In particular a wait can span a tab selection. Safari can still
+        // report the document hidden if its now-active window is obscured.
+        let current;
+        try { current = await withDeadline(browser.tabs.get(tabId), PERMISSION_DEADLINE_MS); } catch { /* unverifiable */ }
+        if (response.pageVisibility !== "hidden" || current?.active !== false || current.incognito ||
+            !params.permittedOrigins.includes(originOfUrl(current.url))) {
+            if (isRepeatSafe(message)) throw passiveReadUnavailable();
+            throw Object.assign(new Error("Cannot verify the tab stayed inactive. Inspect the result before repeating."), {
+                code: "outcome_unverified", retryable: false, recoveryAction: "inspect_error",
+            });
+        }
+    }
+    notePageVisibility(tabId, response);
+    return unpackReply(response, message);
+}
+
 async function sendToContentScript(tabId, message, frameId = 0) {
+    if (message.params?.backgroundOnly || message.params?.requireHidden) return sendPassiveRead(tabId, message, frameId);
     // The router has named the tab by now (`withResolvedTab`). Not defaulted to
     // the active tab here: a path that arrived without one would act on a page
     // nobody chose, and ignore the tab a server pinned.
@@ -410,7 +559,12 @@ async function sendToContentScript(tabId, message, frameId = 0) {
     // the action keeps its own timing once access is established.
     await ensureTabAccess(resolvedTabId);
     // The frame learns its own id from the request it is answering.
-    message = { ...message, frameId };
+    // Observation state never crosses into the page. It arms only after
+    // listener preparation, immediately before a single mutation attempt.
+    const { observation, ...payload } = message;
+    message = { ...payload, frameId };
+    // A stale listener must also refuse a secondary press, never reinterpret it.
+    if (message.action === "click" && message.params?.contextClick) message.action = "context_click";
     const ask = () => browser.tabs.sendMessage(resolvedTabId, message, { frameId });
 
     // Safari's `tabs.sendMessage` does not throw when no content script is
@@ -420,8 +574,12 @@ async function sendToContentScript(tabId, message, frameId = 0) {
     // was enabled fails every action) or sends a click twice. So an action that
     // must not run twice asks first, with a message that changes nothing.
     const repeatable = isRepeatSafe(message);
-    if (!repeatable) await ensureListener(resolvedTabId, frameId);
+    if (!repeatable || message.params?.permittedOrigins) await ensureListener(resolvedTabId, frameId);
 
+    if (observation) {
+        await observation.arm();
+        observation.begin();
+    }
     let response;
     try {
         response = await ask();
@@ -434,10 +592,12 @@ async function sendToContentScript(tabId, message, frameId = 0) {
     } catch (err) {
         // The thrown form, which other engines use and the test fake does too.
         // The message never reached a page, so a second send repeats nothing.
-        if (!isNoReceiverError(err)) throw err;
+        if (observation || ["context_click", "paste_file", "select_aria_option", "scroll_into_view", "form_submit",
+            "type_keys", "open_aria_option", "traverse_aria_options", "upload_checked", "upload_picker", "drag_points"].includes(message.action) || !isNoReceiverError(err)) throw err;
         await injectContentScripts(resolvedTabId);
         response = await ask();
     }
+    if (observation) observation.actionStartedAt = response?.actionStartedAt;
     notePageVisibility(resolvedTabId, response);
     return unpackReply(response, message);
 }
@@ -517,7 +677,12 @@ async function holdsStaleContentScript(tabId, frameId) {
 async function contentScriptAnswers(tabId, frameId) {
     try {
         const response = await browser.tabs.sendMessage(tabId, { action: "ping", frameId }, { frameId });
-        return Boolean(response) && !response.error;
+        if (!response || response.error) return false;
+        // An older listener might reply without a readiness marker. Treat
+        // every unrecognized successful ping as stale before handing off a
+        // mutation or any operation subject to the per-document policy.
+        if (response.data?.ready !== true || response.data.generation !== BRIDGE_PROTOCOL_VERSION) throw pageNeedsReloadError();
+        return true;
     } catch (err) {
         if (isNoReceiverError(err)) return false;
         throw err;
