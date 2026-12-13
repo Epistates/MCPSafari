@@ -4,13 +4,25 @@ import Testing
 @testable import MCPSafari
 
 struct RunStepsTests {
+    @Test func invalidLastStepRefusesTheEntirePlan() {
+        for step: Value in [
+            ["tool": "click"], ["tool": "hover", "arguments": ["selector": " "]],
+            ["tool": "navigate"], ["tool": "drag", "arguments": ["fromUid": "f0e1"]],
+            ["tool": "select_option", "arguments": ["selector": "select"]],
+            ["tool": "wait"], ["tool": "form_input", "arguments": ["fields": [" ": "x"]]],
+            ["tool": "click", "selector": "#stray", "arguments": ["selector": "#ok"]],
+        ] {
+            #expect(errorMessage(["steps": [["tool": "type_text", "arguments": ["text": "x"]], step]])?.hasPrefix("steps[1]") == true)
+        }
+    }
+
     @Test func parsesStepsAndInheritsBatchTab() throws {
         let plan = try RunStepsPlan(arguments: [
             "tabId": "p0t42",
             "steps": [
                 ["tool": "navigate", "arguments": ["url": "https://example.com"]],
                 ["tool": "click", "arguments": ["selector": "#submit", "tabId": "p1t7"]],
-                ["tool": "wait"],
+                ["tool": "wait", "arguments": ["seconds": 0]],
             ],
         ])
 
@@ -25,9 +37,9 @@ struct RunStepsTests {
     @Test func rejectsTabIdsThatAreNotHandles() {
         // The integer form named a tab without saying which profile's, so the
         // same number meant a different page in each one.
-        #expect(errorMessage(["tabId": 42, "steps": [["tool": "wait"]]])?
+        #expect(errorMessage(["tabId": 42, "steps": [["tool": "wait", "arguments": ["seconds": 0]]]])?
             .hasPrefix("tabId must be a tab handle such as \"p0t5\"") == true)
-        #expect(errorMessage(["tabId": "42", "steps": [["tool": "wait"]]]) ==
+        #expect(errorMessage(["tabId": "42", "steps": [["tool": "wait", "arguments": ["seconds": 0]]]]) ==
             "tabId \"42\" is not a tab handle. Handles look like p0t5, meaning tab 5 of profile 0, "
             + "and come from tabs_context.")
         #expect(errorMessage(["steps": [["tool": "wait", "arguments": ["tabId": "t5"]]]]) ==
@@ -97,7 +109,7 @@ struct RunStepsTests {
         #expect(errorMessage([:]) == "steps must contain at least one step")
         #expect(errorMessage(["steps": []]) == "steps must contain at least one step")
         #expect(errorMessage([
-            "steps": .array((0...RunStepsPlan.maxSteps).map { _ in ["tool": "wait"] }),
+            "steps": .array((0...RunStepsPlan.maxSteps).map { _ in ["tool": "wait", "arguments": ["seconds": 0]] }),
         ]) == "steps cannot contain more than 10 steps")
         #expect(errorMessage(["steps": [["tool": "run_steps"]]]) ==
             "steps[0].tool does not support run_steps")
@@ -124,7 +136,7 @@ struct RunStepsTests {
         #expect(plan.timeout == RunStepsPlan.maxTimeout)
         #expect(errorMessage([
             "timeout": "soon",
-            "steps": [["tool": "wait"]],
+            "steps": [["tool": "wait", "arguments": ["seconds": 0]]],
         ]) == "timeout must be a number")
     }
 
@@ -194,6 +206,44 @@ struct RunStepsTests {
             return error.description
         } catch {
             return String(describing: error)
+        }
+    }
+}
+
+extension RunStepsTests {
+    @Test func tabReferencesBindDefaultsAndKeepOneOffOverridesLocal() throws {
+        let plan = try RunStepsPlan(arguments: ["steps": [
+            ["tool":"tabs_create"],
+            ["tool":"tabs_create"],
+            ["tool":"click","tabFrom":0,"arguments":["selector":"button","expectNewTab":true]],
+            ["tool":"wait","arguments":["selector":"#result"]],
+            ["tool":"select_tab","tabFrom":2,"arguments":["bringToFront":false]],
+            ["tool":"read_page"],
+            ["tool":"close_tab","tabFrom":1],
+            ["tool":"close_tab","tabFrom":0]
+        ]])
+        #expect(plan.steps.map(\.tabFrom) == [nil, 0, 0, 1, 2, 4, 1, 0])
+        #expect(plan.steps.allSatisfy { $0.arguments["tabId"] == nil })
+    }
+
+    @Test func danglingAndUnverifiedReferencesFailAtPreflight() {
+        let create: Value = ["tool":"tabs_create"]
+        let select: Value = ["tool":"select_tab","tabFrom":0]
+        let close: Value = ["tool":"close_tab","tabFrom":0]
+        for steps: [Value] in [
+            [select], [create, ["tool":"read_page","tabFrom":1]],
+            [create, ["tool":"select_tab","tabFrom":0,"arguments":["tabId":"p0t1"]]],
+            [create, ["tool":"select_tab","tabFrom":"0"]],
+            [create, ["tool":"select_tab","tabFrom":-1]],
+            [create, ["tool":"select_tab","tabFrom":true]],
+            [create, ["tool":"select_tab","tabFrom":.null]],
+            [create, ["tool":"select_tab"]],
+            [["tool":"wait","arguments":["newTab":true]], select],
+            [["tool":"click","arguments":["selector":"#new"]], select],
+            [["tool":"click","arguments":["selector":"#new","expectNewTab":true]], close],
+            [create, close, close], [create, close, select]
+        ] {
+            #expect(throws: RunStepsInputError.self) { try RunStepsPlan(arguments:["steps":.array(steps)]) }
         }
     }
 }

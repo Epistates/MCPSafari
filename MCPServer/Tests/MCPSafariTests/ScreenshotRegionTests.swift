@@ -224,3 +224,142 @@ struct ScreenshotRegionTests {
         ) == "Cropped to uid e1: the PNG covers viewport CSS px (10, 20) to (40, 60), 30x40 device px.")
     }
 }
+
+struct ScreenshotFullPageTests {
+    private func page(offset: Int = 60, count: Int = 2, ratio: Double = 1) throws -> FullPageCapture {
+        let frame = try twoToneFrame()
+        return FullPageCapture(
+            fullPage: true, width: 200, height: 100, pageWidth: 200, pageHeight: 160,
+            viewport: .init(width: 200, height: 100), devicePixelRatio: ratio, hasFocus: true, visible: true,
+            tiles: Array([.init(x: 0, y: 0, image: frame), .init(x: 0, y: offset, image: frame)].prefix(count))
+        )
+    }
+
+    @Test func finalOverlapPreservesEarlierPixels() throws {
+        let result = try page().render(scale: 1)
+        let decoded = try Decoded(result.png)
+        #expect((decoded.width, decoded.height) == (200, 160))
+        #expect(decoded.tone(x: 150, y: 0) == "red")
+        #expect(decoded.tone(x: 150, y: 99) == "blue")
+        #expect(decoded.tone(x: 150, y: 100) == "red")
+        #expect(decoded.tone(x: 150, y: 159) == "blue")
+        #expect(result.details["tileCount"]?.intValue == 2)
+        #expect(result.details["tiles"] == nil)
+        let scaled = try Decoded(page().render(scale: 0.5).png)
+        #expect((scaled.width, scaled.height) == (100, 80))
+        #expect(scaled.tone(x: 75, y: 79) == "blue")
+    }
+
+    @Test func missingMisplacedAndWrongSizeTilesAreRefused() throws {
+        for capture in try [page(count: 1), page(offset: 59), page(ratio: 2)] {
+            #expect(throws: ToolFailure.self) { try capture.render(scale: 1) }
+        }
+    }
+
+    @Test func invalidFullPageTargetsFailBeforeAnyScroll() throws {
+        for key in ["selector", "uid", "padding"] {
+            #expect(throws: SafariMCPServer.ToolInputError.self) {
+                try SafariMCPServer.preflight(tool: "screenshot", arguments: ["fullPage": true, key: "value"])
+            }
+        }
+        try SafariMCPServer.preflight(tool: "screenshot", arguments: ["fullPage": true, "scale": 0.5])
+    }
+}
+
+struct ScreenshotPDFTests {
+    @Test func visualPageHasMatchingExtentAndOrientation() async throws {
+        let pdf = try await VisualPDF.render(twoToneFrame(), capture: [:], scale: 1)
+        #expect((pdf.pixelWidth, pdf.pixelHeight) == (200, 100))
+        let provider = try #require(CGDataProvider(data: pdf.data as CFData))
+        let document = try #require(CGPDFDocument(provider))
+        #expect(document.numberOfPages == 1)
+        let page = try #require(document.page(at: 1))
+        #expect(page.getBoxRect(.mediaBox) == CGRect(x: 0, y: 0, width: 150, height: 75))
+
+        var bytes = [UInt8](repeating: 0, count: 150 * 75 * 4)
+        try bytes.withUnsafeMutableBytes { samples in
+            let context = try #require(CGContext(
+                data: samples.baseAddress, width: 150, height: 75, bitsPerComponent: 8, bytesPerRow: 600,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            context.drawPDFPage(page)
+        }
+        let upper = (10 * 150 + 120) * 4
+        let lower = (65 * 150 + 120) * 4
+        #expect(bytes[upper] > bytes[upper + 2])
+        #expect(bytes[lower] < bytes[lower + 2])
+    }
+
+    @Test func cropAtRetinaScalePreservesOriginalSizeAfterRounding() async throws {
+        let clip = CGRect(x: 10, y: 5, width: 113, height: 49)
+        let raster = try SafariMCPServer.renderCapture(twoToneFrame(), clip: clip, scale: 0.01)
+        let pdf = try await VisualPDF.render(raster.png, capture: ["devicePixelRatio": AnyCodable(2)],
+                                             scale: 0.01, sourceSize: raster.clip.size)
+        #expect((pdf.pixelWidth, pdf.pixelHeight) == (1, 1))
+        #expect(pdf.pageWidth == 113 * 0.375)
+        #expect(pdf.pageHeight == 49 * 0.375)
+    }
+
+    @Test func exceptionalPageSizeIsReducedProportionally() async throws {
+        let pdf = try await VisualPDF.render(twoToneFrame(), capture: [
+            "fullPage": AnyCodable(true), "pageWidth": AnyCodable(40_000), "pageHeight": AnyCodable(20_000),
+        ], scale: 0.005)
+        #expect(pdf.pageWidth == 14_400)
+        #expect(pdf.pageHeight == 7_200)
+    }
+
+    @Test func incompleteImageAndOversizedStreamAreRefused() async throws {
+        let png = try twoToneFrame()
+        await #expect(throws: FileAttachmentError.self) {
+            try await VisualPDF.render(png.prefix(16), capture: [:], scale: 1)
+        }
+        let image = try SafariMCPServer.decodedCapture(png)
+        #expect(throws: FileAttachmentError.self) {
+            try VisualPDF.encode(image, size: CGSize(width: 150, height: 75), maximumBytes: 16)
+        }
+    }
+
+    @Test func formatRequiresMatchingFreshFileBeforeCallingSafari() throws {
+        for args: [String: Value] in [
+            ["format": "pdf"], ["format": "pdf", "filePath": "wrong.png"],
+            ["format": "png", "filePath": "wrong.pdf"], ["format": "jpeg"],
+        ] {
+            #expect(throws: SafariMCPServer.ToolInputError.self) {
+                try SafariMCPServer.preflight(tool: "screenshot", arguments: args)
+            }
+        }
+        #expect(try SafariMCPServer.captureFormat([:]) == .png)
+    }
+
+    @Test func pdfPathsStayProtectedAndConcurrentWritersCannotClobber() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("visual.PDF")
+        let args: [String: Value] = ["format": "pdf", "filePath": .string(url.path), "fullPage": true]
+        try SafariMCPServer.preflight(tool: "screenshot", arguments: args)
+        #expect(throws: FileAttachmentError.self) {
+            try SafariMCPServer.captureDestination(url.path, format: .pdf, protectedRoots: ProtectedPaths.roots(for: [root]))
+        }
+        let pdf = try await VisualPDF.render(twoToneFrame(), capture: [:], scale: 1)
+        let writes = await withTaskGroup(of: Bool.self) { group in
+            for _ in 0..<8 {
+                group.addTask {
+                    (try? SafariMCPServer.writeCapture(pdf.data, to: url.path, format: .pdf)) != nil
+                }
+            }
+            var successes = 0
+            for await saved in group where saved { successes += 1 }
+            return successes
+        }
+        #expect(writes == 1)
+        #expect(try Data(contentsOf: url) == pdf.data)
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        #expect(throws: SafariMCPServer.ToolInputError.self) {
+            try SafariMCPServer.preflight(tool: "screenshot", arguments: args)
+        }
+        let files = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        #expect(files == [url.lastPathComponent])
+    }
+}

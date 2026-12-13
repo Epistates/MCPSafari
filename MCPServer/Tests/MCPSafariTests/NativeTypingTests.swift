@@ -110,7 +110,7 @@ struct NativeTypingTests {
         init(
             loseFocusOnCheck: Int? = nil,
             locked: @escaping @Sendable (Int) -> Bool = { _ in false },
-            place: @escaping @Sendable (Int) -> SafariMCPServer.KeyboardPlace = { _ in .unknown },
+            place: @escaping @Sendable (Int) -> SafariMCPServer.KeyboardPlace = { _ in .page(FakeKeyboard.page) },
             pointer: @escaping @Sendable (Int) -> Double = { _ in .infinity },
             onText: (@Sendable (Int) -> Void)? = nil
         ) {
@@ -199,27 +199,35 @@ struct NativeTypingTests {
         #expect(message == "Typed 5 character(s) with native input then pressed Enter")
     }
 
+    @Test func focusLostAfterSelectAllPreventsDelete() async throws {
+        let fake = FakeKeyboard(loseFocusOnCheck: 2)
+        let input = try plan(["text": "hello", "clearFirst": true])
+        let failed = await failure { try await SafariMCPServer.typeNativeText(input, keyboard: fake.keyboard) }
+        #expect(fake.posted.count == 1)
+        #expect(failed?.retryable == false)
+    }
+
     @Test func safariLosingFocusMidTextStopsTheTypingAndSaysHowMuchWentOut() async throws {
-        // Checks: once before typing, then before characters 16, 32 and so on.
+        // Checks: once before typing, then before every further character.
         let fake = FakeKeyboard(loseFocusOnCheck: 3)
         let input = try plan(["text": .string(String(repeating: "x", count: 100))])
 
         let failed = await failure { try await SafariMCPServer.typeNativeText(input, keyboard: fake.keyboard) }
 
-        #expect(fake.posted.count == 32)
+        #expect(fake.posted.count == 2)
         #expect(failed?.code == "native_input_focus_lost")
         #expect(failed?.retryable == false)
-        #expect(failed?.message.contains("Delivered 32 of 100 characters") == true)
+        #expect(failed?.message.contains("Delivered 2 of 100 characters") == true)
     }
 
-    @Test func focusIsCheckedEverySixteenCharactersAndOnceAtEachEnd() async throws {
+    @Test func focusIsCheckedBeforeEveryCharacterAndOnceAtEachEnd() async throws {
         let fake = FakeKeyboard()
         let input = try plan(["text": .string(String(repeating: "x", count: 40))])
 
         _ = try await SafariMCPServer.typeNativeText(input, keyboard: fake.keyboard)
 
-        // Before typing, before characters 16 and 32, and after the last one.
-        #expect(fake.checks == 4)
+        // Before typing, before each further character, and after the last one.
+        #expect(fake.checks == 41)
     }
 
     @Test func focusMissingUpFrontSendsNothingAndCanBeRetried() async throws {
@@ -253,23 +261,22 @@ struct NativeTypingTests {
     }
 
     @Test func focusLeavingThePageMidTextStopsAtTheNextCheckAndSaysHowMuchWentOut() async throws {
-        // In the page at the first key, out of it at the check before character 16.
+        // In the page at the first key, out of it at the check before the next character.
         let fake = FakeKeyboard(pageFocus: { $0 >= 2 ? false : true })
         let input = try plan(["text": .string(String(repeating: "x", count: 100))])
 
         let failed = await failure { try await SafariMCPServer.typeNativeText(input, keyboard: fake.keyboard) }
 
-        #expect(fake.posted.count == 16)
+        #expect(fake.posted.count == 1)
         #expect(failed?.code == "native_input_focus_lost")
         #expect(failed?.retryable == false)
         #expect(failed?.message.contains("Keyboard focus left the page") == true)
-        #expect(failed?.message.contains("Delivered 16 of 100 characters") == true)
+        #expect(failed?.message.contains("Delivered 1 of 100 characters") == true)
     }
 
     @Test func theSubmitKeyIsNotSentOnAStaleCheck() async throws {
-        // Fewer than sixteen characters, so the loop never rechecks. The check before
-        // the Enter is what catches focus that left the page while typing.
-        let fake = FakeKeyboard(pageFocus: { $0 >= 2 ? false : true })
+        // The page loses focus after the fifth character, just before Enter.
+        let fake = FakeKeyboard(pageFocus: { $0 >= 6 ? false : true })
         let input = try plan(["text": "hello", "submitKey": "Enter"])
 
         let failed = await failure { try await SafariMCPServer.typeNativeText(input, keyboard: fake.keyboard) }
@@ -291,15 +298,15 @@ struct NativeTypingTests {
 
         let failed = await failure { try await SafariMCPServer.typeNativeText(input, keyboard: fake.keyboard) }
 
-        #expect(fake.posted.count == 16)
+        #expect(fake.posted.count == 1)
         #expect(failed?.code == "native_input_focus_lost")
         #expect(failed?.retryable == false)
         #expect(failed?.message.contains("moved to another page") == true)
-        #expect(failed?.message.contains("Delivered 16 of 100 characters") == true)
+        #expect(failed?.message.contains("Delivered 1 of 100 characters") == true)
     }
 
     @Test func theSubmitKeyIsNotSentIntoAnotherPage() async throws {
-        let fake = FakeKeyboard(place: { $0 >= 2 ? .page(FakeKeyboard.otherPage) : .page(FakeKeyboard.page) })
+        let fake = FakeKeyboard(place: { $0 >= 6 ? .page(FakeKeyboard.otherPage) : .page(FakeKeyboard.page) })
         let input = try plan(["text": "hello", "submitKey": "Enter"])
 
         let failed = await failure { try await SafariMCPServer.typeNativeText(input, keyboard: fake.keyboard) }
@@ -312,7 +319,7 @@ struct NativeTypingTests {
     /// Accessibility. That is the submit working, not the keyboard straying.
     @Test func aNewPageAfterTheSubmitKeyIsNotAFailure() async throws {
         // Checks: before typing, before the Enter, and after it.
-        let fake = FakeKeyboard(place: { $0 >= 3 ? .page(FakeKeyboard.otherPage) : .page(FakeKeyboard.page) })
+        let fake = FakeKeyboard(place: { $0 >= 7 ? .page(FakeKeyboard.otherPage) : .page(FakeKeyboard.page) })
         let input = try plan(["text": "hello", "submitKey": "Enter"])
 
         let message = try await SafariMCPServer.typeNativeText(input, keyboard: fake.keyboard)
@@ -321,14 +328,12 @@ struct NativeTypingTests {
         #expect(message == "Typed 5 character(s) with native input then pressed Enter")
     }
 
-    @Test func aPageAccessibilityCannotNameDoesNotStopTheTyping() async throws {
+    @Test func losingPageIdentityStopsTyping() async throws {
         let fake = FakeKeyboard(place: { $0 == 1 ? .page(FakeKeyboard.page) : .page(nil) })
-        let input = try plan(["text": .string(String(repeating: "x", count: 40))])
-
-        let message = try await SafariMCPServer.typeNativeText(input, keyboard: fake.keyboard)
-
-        #expect(fake.posted.count == 40)
-        #expect(message == "Typed 40 character(s) with native input")
+        let input = try plan(["text": "hello"])
+        let failed = await failure { try await SafariMCPServer.typeNativeText(input, keyboard: fake.keyboard) }
+        #expect(fake.posted.count == 1)
+        #expect(failed?.retryable == false)
     }
 
     // MARK: - Someone using the pointer
@@ -377,15 +382,12 @@ struct NativeTypingTests {
         #expect(fake.posted.count == 41)
     }
 
-    @Test func whenAccessibilityCannotAnswerTypingGoesAheadAsItDidBefore() async throws {
+    @Test func unverifiableFocusPreventsTyping() async throws {
         let fake = FakeKeyboard(pageFocus: { _ in nil })
-        let input = try plan(["text": .string(String(repeating: "x", count: 40)), "submitKey": "Enter"])
-
-        let message = try await SafariMCPServer.typeNativeText(input, keyboard: fake.keyboard)
-
-        #expect(fake.posted.count == 41)
-        #expect(message == "Typed 40 character(s) with native input then pressed Enter")
-        #expect(fake.pageFocusChecks > 0, "the question was never asked")
+        let input = try plan(["text": "hello", "submitKey": "Enter"])
+        let failed = await failure { try await SafariMCPServer.typeNativeText(input, keyboard: fake.keyboard) }
+        #expect(fake.posted.isEmpty)
+        #expect(failed?.code == "native_input_focus_lost")
     }
 
     @Test func safariNotBeingFrontmostIsStillReportedAsThat() async throws {
@@ -423,10 +425,10 @@ struct NativeTypingTests {
 
         let failed = await failure { try await SafariMCPServer.typeNativeText(input, keyboard: fake.keyboard) }
 
-        #expect(fake.posted.count == 16)
+        #expect(fake.posted.count == 1)
         #expect(failed?.retryable == false)
         #expect(failed?.message.contains("The screen locked during native input") == true)
-        #expect(failed?.message.contains("Delivered 16 of 100 characters") == true)
+        #expect(failed?.message.contains("Delivered 1 of 100 characters") == true)
     }
 
     @Test func nativeInputIsRefusedBeforeAnythingIsPreparedWhileTheScreenIsLocked() {
@@ -510,16 +512,17 @@ struct NativeTypingTests {
     }
 
     @Test func aCancelledCallStopsTypingAndReportsWhatWasDelivered() async throws {
-        let fake = FakeKeyboard(onText: { count in
-            if count == 5 { withUnsafeCurrentTask { $0?.cancel() } }
-        })
-        let input = try plan(["text": .string(String(repeating: "x", count: 100))])
-
-        let failed = await failure { try await SafariMCPServer.typeNativeText(input, keyboard: fake.keyboard) }
-
-        #expect(fake.posted.count == 5)
-        #expect(failed?.code == "native_input_cancelled")
-        #expect(failed?.message.contains("5 of 100 characters") == true)
+        // Cancel only the child performing the operation, never the test runner.
+        try await Task {
+            let fake = FakeKeyboard(onText: { count in
+                if count == 5 { withUnsafeCurrentTask { $0?.cancel() } }
+            })
+            let input = try plan(["text": .string(String(repeating: "x", count: 100))])
+            let failed = await failure { try await SafariMCPServer.typeNativeText(input, keyboard: fake.keyboard) }
+            #expect(fake.posted.count == 5)
+            #expect(failed?.code == "native_input_cancelled")
+            #expect(failed?.message.contains("5 of 100 characters") == true)
+        }.value
     }
 
     @Test func anExpiredBatchDeadlineSendsNothing() async throws {

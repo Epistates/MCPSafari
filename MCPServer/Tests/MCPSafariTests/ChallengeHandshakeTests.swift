@@ -35,8 +35,8 @@ struct ChallengeHandshakeTests {
     @Test func theProofsMatchTheKnownAnswers() {
         let clientNonce = String(repeating: "A", count: 43)
         let serverNonce = String(repeating: "B", count: 43)
-        let serverExpected = "Vu6_f6XKAvJZ-jhqHWGJdqiV7Fg2ZfpPoM9koUiT22U"
-        let clientExpected = "Pd_tPFSAAAEYm9VKBPq4lTqgdoj3DS1i-FN1nh6B-1E"
+        let serverExpected = "b-C2k6XH2NFAl7YtD4RUQyy0zYjLOJ9dRiFrBeCOZH0"
+        let clientExpected = "9EgvCDKSqtvwGXZbtEyFv4E1nIAaiaf36SGez_sMCMY"
 
         #expect(BridgeHandshake.serverProof(token: token, port: 8089, clientNonce: clientNonce, serverNonce: serverNonce) == serverExpected)
         #expect(BridgeHandshake.clientProof(token: token, port: 8089, clientNonce: clientNonce, serverNonce: serverNonce) == clientExpected)

@@ -16,13 +16,30 @@ import UniformTypeIdentifiers
 /// touches the bridge or any other actor state, which is why the tests drive
 /// these functions directly.
 extension SafariMCPServer {
+    enum CaptureFormat: String, Sendable {
+        case png, pdf
+    }
+
+    static func captureFormat(_ args: [String: Value]) throws -> CaptureFormat {
+        let raw = try optionalString("format", in: args) ?? "png"
+        guard let format = CaptureFormat(rawValue: raw) else {
+            throw ToolInputError("format must be png or pdf")
+        }
+        if format == .pdf, try optionalString("filePath", in: args) == nil {
+            throw ToolInputError("PDF capture requires filePath ending in .pdf")
+        }
+        return format
+    }
+
+    static func capturePermissions(_ mode: mode_t) -> mode_t { mode & 0o777 }
+
     /// Writes a capture to the caller's path. A batch of full-resolution frames
     /// does not fit through the client inline, and only the server can reach
     /// the filesystem, so the write happens here rather than in the extension.
     ///
-    /// The destination is held to what a screenshot save is for. It must be named
-    /// `.png`, it may replace only a regular file that already begins with the PNG
-    /// signature, and it may not be inside the bridge token directories. Without
+    /// A PNG may replace only a regular file with a PNG signature. A visual
+    /// PDF must be new, since an existing PDF might be a valuable document.
+    /// Neither may be inside the bridge token directories. Without
     /// that, `filePath` was a way to overwrite any file the account could write:
     /// `~/.zshrc`, a SSH key, a LaunchAgent. The write is a rename of a finished
     /// file, so a failure part way leaves the old frame in place, and a new file
@@ -30,15 +47,16 @@ extension SafariMCPServer {
     /// anything. A replaced frame keeps its permission bits, but not setuid,
     /// setgid or sticky, which mean nothing on an image.
     static func writeCapture(
-        _ png: Data,
+        _ data: Data,
         to path: String,
+        format: CaptureFormat = .png,
         protectedRoots: [String] = ProtectedPaths.defaultRoots
     ) throws -> URL {
-        let url = try captureDestination(path, protectedRoots: protectedRoots)
+        let url = try captureDestination(path, format: format, protectedRoots: protectedRoots)
         var existing = stat()
-        let mode = lstat(url.path, &existing) == 0 ? existing.st_mode & 0o777 : 0o600
+        let mode = format == .png && lstat(url.path, &existing) == 0 ? capturePermissions(existing.st_mode) : 0o600
         do {
-            try writeAtomically(png, to: url, mode: mode)
+            try writeAtomically(data, to: url, mode: mode, exclusive: format == .pdf, protectedRoots: protectedRoots)
         } catch {
             throw FileAttachmentError("Cannot write screenshot to \(url.path) (\(error.localizedDescription))")
         }
@@ -49,21 +67,27 @@ extension SafariMCPServer {
     /// call can be refused before the extension scrolls anything into view.
     static func captureDestination(
         _ path: String,
+        format: CaptureFormat = .png,
         protectedRoots: [String] = ProtectedPaths.defaultRoots
     ) throws -> URL {
         guard !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw FileAttachmentError("filePath must not be empty")
         }
         let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL
-        guard url.pathExtension.lowercased() == "png" else {
-            throw FileAttachmentError("filePath must end in .png, because the capture is a PNG: \(url.path)")
+        try ClientPolicy.checkPath(url.path, under: ClientPolicy.current?.artifactRoot)
+        guard url.pathExtension.lowercased() == format.rawValue else {
+            throw FileAttachmentError("filePath must end in .\(format.rawValue) for this capture")
         }
         guard !ProtectedPaths.isProtected(url.path, roots: protectedRoots) else {
             throw FileAttachmentError("Refusing to write \(url.path): it is in a directory where MCPSafari keeps its bridge token")
         }
 
         var info = stat()
-        guard lstat(url.path, &info) == 0 else { return url }
+        guard lstat(url.path, &info) == 0 else {
+            guard errno == ENOENT else { throw FileAttachmentError("Cannot inspect screenshot destination") }
+            return url
+        }
+        guard format == .png else { throw FileAttachmentError("PDF filePath must be a new file") }
         switch info.st_mode & S_IFMT {
         case S_IFDIR:
             throw FileAttachmentError("filePath is a directory, not a file: \(url.path)")
@@ -101,17 +125,29 @@ extension SafariMCPServer {
     /// Writes beside the destination and renames over it, so the destination is
     /// either the old file or the whole new one. The temporary file is created
     /// exclusively and without following a link, then given its final mode.
-    private static func writeAtomically(_ data: Data, to url: URL, mode: mode_t) throws {
-        let temporary = url.deletingLastPathComponent()
-            .appendingPathComponent(".mcpsafari-\(UUID().uuidString).tmp")
-        let descriptor = Darwin.open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    static func writeAtomically(
+        _ data: Data, to url: URL, mode: mode_t, exclusive: Bool, protectedRoots: [String]
+    ) throws {
+        // Keep both the temporary and final name relative to the same verified
+        // directory, even if the path is renamed while an image is being saved.
+        let directory = Darwin.open(url.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard directory >= 0 else { throw posixError() }
+        defer { Darwin.close(directory) }
+        try ClientPolicy.checkDescriptor(directory, under: ClientPolicy.current?.artifactRoot, allowDirectory: true)
+        let temporary = ".mcpsafari-\(UUID().uuidString).tmp"
+        let descriptor = openat(directory, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { throw posixError() }
         var renamed = false
         defer {
             Darwin.close(descriptor)
-            if !renamed { unlink(temporary.path) }
+            if !renamed { unlinkat(directory, temporary, 0) }
         }
 
+        // Verify the actual file as well as the requested path in case a
+        // parent symlink changed between the path check and opening it.
+        guard !ProtectedPaths.isProtected(descriptor: descriptor, roots: protectedRoots) else {
+            throw FileAttachmentError("Refusing a screenshot inside a protected directory")
+        }
         try data.withUnsafeBytes { buffer in
             var written = 0
             while written < buffer.count {
@@ -122,7 +158,11 @@ extension SafariMCPServer {
             }
         }
         guard fchmod(descriptor, mode) == 0, fsync(descriptor) == 0 else { throw posixError() }
-        guard rename(temporary.path, url.path) == 0 else { throw posixError() }
+        // Recheck absence atomically. A file created after preflight wins.
+        let result = exclusive
+            ? renameatx_np(directory, temporary, directory, url.lastPathComponent, UInt32(RENAME_EXCL))
+            : renameat(directory, temporary, directory, url.lastPathComponent)
+        guard result == 0 else { throw posixError() }
         renamed = true
     }
 
@@ -176,14 +216,32 @@ extension SafariMCPServer {
         return scale
     }
 
+    /// Validate the source before decoding, including when the caller asks
+    /// to scale a large viewport down to a tiny output image.
+    static func decodedCapture(_ png: Data) throws -> CGImage {
+        guard png.count <= 128 * 1024 * 1024, png.starts(with: pngSignature),
+              let source = CGImageSourceCreateWithData(png as CFData, nil),
+              CGImageSourceGetType(source) as String? == UTType.png.identifier,
+              CGImageSourceGetStatus(source) == .statusComplete,
+              CGImageSourceGetCount(source) == 1,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
+              let width = properties[kCGImagePropertyPixelWidth as String] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight as String] as? Int,
+              width > 0, height > 0, width <= FullPageCapture.maxPixels / height,
+              let image = CGImageSourceCreateImageAtIndex(source, 0,
+                  [kCGImageSourceShouldCacheImmediately: true] as CFDictionary),
+              image.width == width, image.height == height,
+              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else {
+            throw FileAttachmentError("Safari returned an incomplete PNG or an image exceeding the 32 million pixel limit")
+        }
+        return image
+    }
+
     /// Crops the frame to `clip` (device px, clamped to the frame) and scales
     /// the result. Both happen on the server because the extension only has
     /// captureVisibleTab, which returns the whole viewport at device scale.
     static func renderCapture(_ png: Data, clip: CGRect?, scale: Double) throws -> RenderedCapture {
-        guard let source = CGImageSourceCreateWithData(png as CFData, nil),
-              var image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-            throw FileAttachmentError("Safari returned a PNG that cannot be decoded")
-        }
+        var image = try decodedCapture(png)
         let frame = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         var region = frame
         if let clip {
@@ -332,7 +390,7 @@ extension SafariMCPServer {
     /// world, out of the page's reach, so a value past this means a modified
     /// extension or a peer that is not one, and believing it would map every
     /// crop to nonsense.
-    private static func devicePixelRatio(of capture: [String: AnyCodable]?) -> Double {
+    static func devicePixelRatio(of capture: [String: AnyCodable]?) -> Double {
         guard let ratio = number(capture?["devicePixelRatio"]), (1.0 / 16...16).contains(ratio) else { return 1 }
         return ratio
     }

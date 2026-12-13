@@ -510,7 +510,7 @@ struct ProfileConnectionTests {
         }
     }
 
-    @Test func aPinnedProfileGoingAwayFallsThroughRatherThanBreakingEveryCall() async throws {
+    @Test func aDisconnectedPinNeverRoutesToAnotherProfile() async throws {
         try await withStartedBridge(port: 0) { bridge, port in
             let token = await bridge.authToken
 
@@ -528,11 +528,28 @@ struct ProfileConnectionTests {
                 profiles = await bridge.connectedProfiles()
             }
 
-            // Closing the pinned profile's window must not leave every untargeted
-            // call failing until someone calls select_tab again.
             #expect(profiles.map(\.id) == ["default"])
-            #expect(profiles.first { $0.selected }?.id == "default")
+            #expect(profiles.first { $0.selected } == nil)
+            #expect(await bridge.status().pinnedProfile == "p1")
+            do {
+                _ = try await bridge.send(action: "click", timeout: 0.1)
+                Issue.record("Routed to the wrong account")
+            } catch WebSocketBridge.BridgeError.profileNotConnected(1) {}
 
+            let reconnect = makeTask(port: port)
+            try await authenticate(port: port, token: token, profileId: "WORK-UUID", task: reconnect)
+            async let action = bridge.send(action: "click", timeout: 5)
+            let request = try await receiveRequest(on: reconnect)
+            reconnect.cancel(with: .goingAway, reason: nil)
+            do {
+                _ = try await action
+                Issue.record("Lost reply reported as success")
+            } catch let error as WebSocketBridge.BridgeError {
+                #expect(error.toolFailure.code == "outcome_unknown")
+                #expect(error.toolFailure.operationId == request["id"] as? String)
+                #expect(!error.toolFailure.retryable)
+                #expect(error.description.contains(try #require(request["id"] as? String)))
+            }
             personal.cancel()
         }
     }

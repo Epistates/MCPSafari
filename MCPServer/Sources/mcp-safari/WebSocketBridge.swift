@@ -18,6 +18,7 @@ actor WebSocketBridge {
     /// each instance evicted the last one, whose reconnect then evicted it back, and a
     /// two-profile setup flapped instead of working (#54).
     private var connections: [String: BridgeConnection] = [:]
+    private var reloadIssued = false
     /// Reverse lookup so a connection's own callbacks can find their profile.
     private var profileIDsByConnection: [UInt64: String] = [:]
     /// Handed out at accept time. See `BridgeConnection` for why this is not an
@@ -29,7 +30,7 @@ actor WebSocketBridge {
     /// handle in `status` does not shuffle under the caller.
     private var profileOrder: [String] = []
     /// Profile pinned by `select_tab`, driving every call that names no tab.
-    private var selectedProfileIndex: Int?
+    private(set) var selectedProfileIndex: Int?
     /// Accepted connections that have not completed the token handshake, oldest first.
     /// Kept as a list rather than a single slot for the same reason as `connections`:
     /// a second profile dialing in must not cancel the first one mid-handshake.
@@ -56,6 +57,7 @@ actor WebSocketBridge {
     private var rebindAttempts = 0
     private struct PendingRequest {
         let connectionID: UInt64
+        let action: String
         let continuation: CheckedContinuation<BridgeResponse, any Error>
         let timeoutTask: Task<Void, Never>
     }
@@ -238,17 +240,9 @@ actor WebSocketBridge {
 
     /// The profile that tool calls target when the caller names none.
     ///
-    /// Safari gives an extension no way to ask which profile is frontmost, so this
-    /// takes `select_tab`'s pin when that profile is still connected, then prefers
-    /// the default profile, then the earliest to connect. The point is that it is
-    /// deterministic and that `status` marks the winner, rather than silently
-    /// picking a different one between calls.
+    /// Once selected, a disconnected profile remains the only implicit target.
     private var activeProfileID: String? {
-        if let selectedProfileIndex,
-           let pinned = profileID(atIndex: selectedProfileIndex),
-           connections[pinned] != nil {
-            return pinned
-        }
+        if let selectedProfileIndex { return profileID(atIndex: selectedProfileIndex) }
         if connections[Self.defaultProfileID] != nil { return Self.defaultProfileID }
         return profileOrder.first { connections[$0] != nil }
     }
@@ -258,8 +252,7 @@ actor WebSocketBridge {
     }
 
     /// Pins the profile that untargeted calls drive. `select_tab` sets this from the
-    /// handle it was given; it is never cleared, because a disconnected pin falls
-    /// through in `activeProfileID` and comes back if that profile reconnects.
+    /// handle it was given. Only another explicit selection replaces it.
     func selectProfile(atIndex index: Int) throws {
         guard let profileID = profileID(atIndex: index), connections[profileID] != nil else {
             throw BridgeError.profileNotConnected(index)
@@ -319,6 +312,7 @@ actor WebSocketBridge {
             extensionVersion: reported?.version,
             extensionProtocolVersion: reported?.protocolVersion,
             profiles: profileStatuses(),
+            pinnedProfile: selectedProfileIndex.map { "p\($0)" },
             lastError: lastError
         )
     }
@@ -690,7 +684,7 @@ actor WebSocketBridge {
         listenerStatus = .stopped
         rejectedExtension = nil
         failAllConnectionWaiters()
-        drainPendingRequests(error: BridgeError.notConnected)
+        drainPendingRequests()
         logger.info("WebSocket server stopped")
     }
 
@@ -797,6 +791,69 @@ actor WebSocketBridge {
         }
     }
 
+    /// Pin both requests to the original authenticated socket. A reconnect
+    /// alone proves nothing about a worker restart, even on the same profile.
+    func reloadExtension(profileIndex: Int, timeout: TimeInterval = 20) async throws {
+        guard !reloadIssued, profileDiscoveryTimeLeft() == nil,
+              let profile = profileID(atIndex: profileIndex), let original = connections[profile],
+              connections.count == 1, authenticatingConnections.isEmpty, pendingRequests.isEmpty else {
+            throw ExtensionReload.unavailable
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
+        func budget() -> Double {
+            let remaining = (deadline - ContinuousClock.now).components
+            return Double(remaining.seconds) + Double(remaining.attoseconds) / 1e18
+        }
+        let probe: BridgeResponse
+        do {
+            probe = try await send(action: "worker_identity", params: [:], timeout: min(3, timeout),
+                                   on: original, checkOnTimeout: false)
+        } catch {
+            try Task.checkCancellation()
+            throw ExtensionReload.unavailable
+        }
+        let window = min(budget(), 5)
+        guard probe.success, let worker = probe.data?.stringValue, BridgeHandshake.isWellFormedNonce(worker),
+              !reloadIssued, window > 0, connections.count == 1, connections[profile]?.id == original.id,
+              authenticatingConnections.isEmpty, pendingRequests.isEmpty else { throw ExtensionReload.unavailable }
+        try Task.checkCancellation()
+        reloadIssued = true
+        do {
+            let ack = try await send(action: "reload_extension", params: [
+                "confirm": AnyCodable(true), "workerId": AnyCodable(worker),
+                "deadlineMs": AnyCodable((Date().timeIntervalSince1970 + window) * 1000),
+            ], timeout: window, on: original, checkOnTimeout: false)
+            if !ack.success && ack.errorCode == "maintenance_unavailable" {
+                reloadIssued = false
+                throw ExtensionReload.unavailable
+            }
+            guard ack.success, ack.data?.stringValue == worker else { throw ExtensionReload.uncertain }
+            while budget() > 0 {
+                try Task.checkCancellation()
+                if !connections.isEmpty {
+                    guard connections.count == 1, let replacement = connections[profile] else {
+                        throw ExtensionReload.uncertain
+                    }
+                    if replacement.id != original.id {
+                        let proof = try await send(action: "worker_identity", params: [:], timeout: min(3, budget()),
+                                                   on: replacement, checkOnTimeout: false)
+                        guard budget() > 0, proof.success, let current = proof.data?.stringValue,
+                              BridgeHandshake.isWellFormedNonce(current), current != worker,
+                              connections.count == 1, connections[profile]?.id == replacement.id else {
+                            throw ExtensionReload.uncertain
+                        }
+                        return
+                    }
+                }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            throw ExtensionReload.uncertain
+        } catch {
+            try Task.checkCancellation()
+            throw reloadIssued ? ExtensionReload.uncertain : ExtensionReload.unavailable
+        }
+    }
+
     /// Send a request to one profile's extension instance and await the correlated
     /// response. `profileIndex` nil drives `activeProfileID`.
     ///
@@ -816,6 +873,7 @@ actor WebSocketBridge {
         profileIndex: Int? = nil,
         endBy: TimeInterval? = nil
     ) async throws -> BridgeResponse {
+        let profileIndex = profileIndex ?? selectedProfileIndex
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         try await waitForConnection(profileIndex: profileIndex, timeout: .seconds(timeout))
         guard pendingRequests.count < Self.maxPendingRequests else {
@@ -826,7 +884,17 @@ actor WebSocketBridge {
         let left = deadline - ProcessInfo.processInfo.systemUptime
         guard left > 0 else { throw noConnectionError(profileIndex: profileIndex) }
         let connection = try connection(forProfileIndex: profileIndex)
-        return try await send(action: action, params: params, timeout: timeout, on: connection, replyWithin: left, checkBy: endBy)
+        let budget = min(left, (endBy ?? .infinity) - ProcessInfo.processInfo.systemUptime)
+        guard budget > 0 else { throw BridgeError.timeout(action: action, seconds: timeout) }
+        var params = params
+        if ["click", "context_click", "hover", "type_text", "select_option"].contains(action),
+           params["actionTimeout"] != nil || params["role"] != nil || params["scope"] != nil {
+            params["actionDeadlineMs"] = AnyCodable((Date().timeIntervalSince1970 + budget) * 1000)
+        }
+        if params["expectNewTab"] != nil || params["expectResponsePattern"] != nil {
+            params["expectDeadline"] = AnyCodable((Date().timeIntervalSince1970 + budget) * 1000)
+        }
+        return try await send(action: action, params: params, timeout: timeout, on: connection, replyWithin: budget, checkBy: endBy)
     }
 
     /// Sends on one connection, whichever profile it serves now. A request that
@@ -879,13 +947,14 @@ actor WebSocketBridge {
                 }
                 self.pendingRequests[request.id] = PendingRequest(
                     connectionID: connectionID,
+                    action: action,
                     continuation: responseContinuation,
                     timeoutTask: timeoutTask
                 )
 
                 connection.socket.send(content: data, contentContext: context, isComplete: true, completion: .contentProcessed { [weak self] error in
-                    if let error {
-                        Task { await self?.removePendingAndResume(id: request.id, error: error) }
+                    if error != nil {
+                        Task { await self?.removePendingAndResume(id: request.id, error: BridgeError.outcomeUnknown(action, request.id)) }
                     }
                 })
                 self.logger.debug("Sent bridge request: \(request.action) [\(request.id)]")
@@ -996,8 +1065,8 @@ actor WebSocketBridge {
         removePendingAndResume(
             id: id,
             error: answering
-                ? BridgeError.timeout(action: action, seconds: seconds)
-                : BridgeError.stoppedAnswering(action: action, seconds: seconds)
+                ? BridgeError.timeout(action: action, seconds: seconds, operationId: id)
+                : BridgeError.stoppedAnswering(action: action, seconds: seconds, operationId: id)
         )
     }
 
@@ -1031,22 +1100,13 @@ actor WebSocketBridge {
         }
     }
 
-    private func drainPendingRequests(error: any Error) {
-        for (_, pending) in pendingRequests {
-            pending.timeoutTask.cancel()
-            pending.continuation.resume(throwing: error)
-        }
-        pendingRequests.removeAll()
-    }
-
-    /// Fails only the work that was in flight on one connection. One profile going
-    /// away must not fail another profile's requests, which is what a blanket drain
-    /// would do now that several are held at once.
-    private func drainPendingRequests(for conn: BridgeConnection, error: any Error) {
-        for (id, pending) in pendingRequests where pending.connectionID == conn.id {
+    /// Registration and send run in one actor turn. Once registered, even a
+    /// socket write failure cannot prove that the extension did no work.
+    private func drainPendingRequests(for conn: BridgeConnection? = nil) {
+        for (id, pending) in pendingRequests where conn == nil || pending.connectionID == conn?.id {
             pendingRequests.removeValue(forKey: id)
             pending.timeoutTask.cancel()
-            pending.continuation.resume(throwing: error)
+            pending.continuation.resume(throwing: BridgeError.outcomeUnknown(pending.action, id))
         }
     }
 
@@ -1185,7 +1245,7 @@ actor WebSocketBridge {
             logger.info("Safari extension disconnected (profile \(profileID))")
         }
 
-        drainPendingRequests(for: conn, error: BridgeError.notConnected)
+        drainPendingRequests(for: conn)
     }
 
     private nonisolated func receiveMessages(from conn: BridgeConnection) {
@@ -1384,7 +1444,7 @@ actor WebSocketBridge {
             profileIDsByConnection.removeValue(forKey: existing.id)
             existing.socket.stateUpdateHandler = nil
             existing.socket.cancel()
-            drainPendingRequests(for: existing, error: BridgeError.notConnected)
+            drainPendingRequests(for: existing)
         }
 
         connections[profileID] = conn

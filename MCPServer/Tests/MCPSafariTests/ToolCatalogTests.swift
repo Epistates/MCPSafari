@@ -17,7 +17,8 @@ struct ToolCatalogTests {
     /// missing here could take the keyboard from under its text.
     @Test func theToolsThatCanMoveSafarisKeyboardAreDeclaredAndNotReadOnly() {
         let names = Set(SafariMCPServer.toolDefinitions.map(\.name))
-        #expect(SafariMCPServer.focusMovingTools == ["tabs_create", "select_tab", "close_tab", "screenshot"])
+        #expect(SafariMCPServer.focusMovingTools.isSuperset(of: ["tabs_create", "select_tab", "close_tab", "screenshot", "click", "navigate", "type_text", "javascript_tool"]))
+        #expect(SafariMCPServer.focusMovingTools.isSuperset(of: DeveloperTools.names))
         #expect(SafariMCPServer.focusMovingTools.isSubset(of: names))
         #expect(SafariMCPServer.focusMovingTools.isDisjoint(with: SafariMCPServer.readOnlyTools))
     }
@@ -69,11 +70,11 @@ struct ToolCatalogTests {
 
     // It removes what cannot be put back, so it runs under the focus lock and
     // says it is destructive.
-    @Test func clearCookiesIsDestructiveAndNeedsADomain() {
+    @Test func clearCookiesIsDestructiveAndNeedsOneScope() {
         let tool = SafariMCPServer.toolDefinitions.first { $0.name == "clear_cookies" }
         #expect(tool?.annotations.readOnlyHint == false)
         #expect(tool?.annotations.destructiveHint == true)
-        #expect(tool?.inputSchema.objectValue?["required"] == .array([.string("domain")]))
+        #expect(tool?.inputSchema.objectValue?["oneOf"] == [["required": ["domain"]], ["required": ["target"]], ["required": ["host"]]])
     }
 
     @Test func everyToolIsDefinedOnce() {

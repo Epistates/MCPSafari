@@ -16,7 +16,7 @@ const binary = process.env.MCPSAFARI_TEST_BINARY
     ?? fileURLToPath(new URL("../../MCPServer/.build/debug/MCPSafari", import.meta.url));
 /// The bridge protocol both sides speak. `Diagnostics.swift` and `background-config.js`
 /// declare it too; the handshake below only works if all three agree.
-const BRIDGE_PROTOCOL_VERSION = 2;
+const BRIDGE_PROTOCOL_VERSION = 3;
 const png ="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1XkAAAAASUVORK5CYII=";
 
 /// Every action the server asked the extension to perform during this run.
@@ -47,7 +47,8 @@ async function extensionRoutableActions() {
 /// extension finds a server by the token files in the standard location, so a test
 /// server must not write there.
 function serverEnvironment(tokenRoot) {
-    return { ...process.env, MCP_SAFARI_TOKEN_ROOT: tokenRoot };
+    const { HOME, PATH, TMPDIR, USER, LANG } = process.env;
+    return { HOME, PATH, TMPDIR, USER, LANG, MCP_SAFARI_TOKEN_ROOT: tokenRoot };
 }
 
 function bounded(promise, label, ms = 10000) {
@@ -65,7 +66,7 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
     // user's real browser from the test. A directory of their own inside it, because
     // the files the tool tests use have to lie outside the protected token root.
     const tokenRoot = join(directory, "token-root");
-    const server = spawn(binary, ["--port", "0"], { stdio: ["pipe", "pipe", "pipe"], env: serverEnvironment(tokenRoot) });
+    const server = spawn(binary, ["--port", "0"], { stdio: ["pipe", "pipe", "pipe"], env: { ...serverEnvironment(tokenRoot), MCP_SAFARI_OUTPUT_SCHEMAS: "1" } });
     const exited = once(server, "exit");
     const lines = createInterface({ input: server.stdout });
     let stderr = "";
@@ -104,6 +105,7 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
         });
         return bounded(response, method).finally(() => pending.delete(id));
     };
+    const schemas = new Map();
     const exercised = new Set();
     /// A listing's content without the note a newly started server adds.
     const withoutDiscoveryNote = (result) => result.content.filter((item) => !/a profile may not be listed yet/.test(item.text));
@@ -112,6 +114,16 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
         assert.equal(result.isError === true, !success, `${name}: ${JSON.stringify(result)}`);
         assert.ok(result.structuredContent && typeof result.structuredContent === "object"
             && !Array.isArray(result.structuredContent), `${name} has no structured object`);
+        const schema = schemas.get(name);
+        if (schema) {
+            assert.ok(schema.anyOf.some((branch) => branch.required.every((key) => key in result.structuredContent)), name);
+            for (const [key, property] of Object.entries(schema.properties)) {
+                if (!(key in result.structuredContent) || !property.type) continue;
+                const value = result.structuredContent[key];
+                assert.equal(Array.isArray(value) ? "array" : Number.isInteger(value) ? "integer" : typeof value,
+                    property.type, name + "." + key);
+            }
+        }
         exercised.add(name);
         return result;
     };
@@ -146,6 +158,7 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
     let jsText = "42";
     // `failAction` is refused with `failWith`, by default a site that isn't granted.
     let failAction;
+    let legacyResize = false;
     const refusal = { error: "Fixture refusal", errorCode: "permission_required", retryable: true, recoveryAction: "ask_user" };
     let failWith = refusal;
     // `malformedAction` is answered with a reply the server cannot read.
@@ -195,11 +208,39 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
         return `Completed ${action}`;
     };
     const responseData = (action, params) => {
+        if (params.expectNewTab) {
+            assert.ok(params.expectDeadline > Date.now());
+            return { action: "Opened", observation: { kind: "new_tab", newTabId: 14, openerVerified: true, verified: true } };
+        }
+        if (params.expectResponsePattern && params.expectResponsePattern !== "/missing") {
+            assert.ok(params.expectDeadline > Date.now());
+            assert.equal(params.expectTimeout, 4);
+            assert.equal(params.expectResponseStatus, 201);
+            return { action: "Saved", observation: { kind: "response", response: { url: "/save", status: 201 },
+                cursor: "a.n.1", source: "page", verified: true } };
+        }
+        if (action === "snapshot" && params.revision) return { base: params.revision, revision: "next", changes: [] };
         switch (action) {
-            case "stage_files": return stage(params);
+            case "stage_files":
+                if (params.userPicker) {
+                    assert.equal(params.frameId, 0);
+                    assert.equal(params.intent, "upload_picker");
+                }
+                return stage(params);
             case "file_chunk": return addChunk(params);
             case "discard_files": discarded.push(params.transfer.id); return { discarded: true };
-            case "upload_file": case "drop_file": return handOver(action, params.transfer);
+            case "upload_picker":
+                assert.equal(params.userPicker, true);
+                // Swift timestamps include fractional milliseconds. Date.now() truncates.
+                const remaining = Math.floor(params.actionDeadlineMs) - Date.now();
+                assert.ok(remaining > 0 && remaining <= 45000, "Unexpected picker budget " + remaining);
+                return handOver(action, params.transfer);
+            case "upload_file": case "drop_file": case "paste_file": return handOver(action, params.transfer);
+            case "replace_editor":
+                assert.ok(params.editDeadlineMs > Date.now());
+                assert.equal(params.expectEditorText, "");
+                assert.equal(params.clearFirst, true);
+                return { changed: true, modelVerified: true, editor: params.editor, source: "page" };
             case "tabs_query": return queryTabs;
             case "tabs_create": return { id: tab.id, access: "granted", url: tab.url, title: tab.title };
             case "select_tab": return { id: tab.id, selected: true, access: "granted", url: tab.url, title: tab.title };
@@ -210,10 +251,39 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
             case "read_network": return [{ url: "https://example.com/", status: 200 }];
             case "start_trace": return traceId;
             case "stop_trace": return trace;
+            case "lookup_receipt": return { operationId: params.operationId, state: "returned", tabId: 7 };
             case "javascript_tool": return jsText;
             case "screenshot": return { image: png, viewport: { width: 1, height: 1 }, devicePixelRatio: 1, visible: true, hasFocus: true };
-            case "wait": return { matched: true };
-            case "clear_cookies": return { removed: 3 };
+            case "wait": {
+                for (const [key, value] of Object.entries({ expectCount: 0, expectChecked: false, expectValue: "" })) {
+                    if (params[key] === undefined) continue;
+                    assert.equal(params[key], value);
+                    assert.equal(params.frameId, 0);
+                    if (params.selector === "#legacy") return { matched: true };
+                    return { assertion: key.slice(6).toLowerCase(), matched: true };
+                }
+                return { matched: true };
+            }
+            case "scroll_into_view": return { matched: false, partial: true, steps: 2, reason: "step_limit" };
+            case "scroll_to": return { requested: { x: params.x, y: params.y }, actual: { x: 0, y: 10 }, matched: false, partial: true };
+            case "measure_insets": return { mode: "safe-area", insets: { top: 0, right: 0, bottom: 0, left: 0 }, unit: "css-px" };
+            case "restore_window": return { mode: "restore", matched: true, partial: false };
+            case "resize_window": return legacyResize || params.viewportWidth === undefined
+                ? "Resized window to " + params.width + "x" + params.height
+                : { mode: "viewport", requested: { width: params.viewportWidth, height: params.viewportHeight },
+                    viewport: { width: 500, height: 700 }, matched: false, partial: true, reason: "size_limit" };
+            case "clear_cookies":
+                if (params.host?.domain === "stale.example.com") return { hostOnly: true, removed: 1 };
+                if (params.host?.domain === "qa.example.com") {
+                    assert.equal(params.domain, undefined);
+                    assert.equal(params.host.confirm, true);
+                    return params.host.pageRoot ? { pageRoot: true, removed: 1 } : { hostOnly: true, removed: 2 };
+                }
+                if (params.target && params.target.name === "Demo") {
+                    assert.equal(params.domain, undefined);
+                    return { exact: true, removed: 1 };
+                }
+                return { removed: 3 };
             default: return `Completed ${action}`;
         }
     };
@@ -274,7 +344,8 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
     await connect("default", async ({ action, params }) => {
         sentActions.add(action);
         received.push(action);
-        requests.push({ action, tabId: params.tabId, selector: params.selector, domain: params.domain });
+        requests.push({ action, tabId: params.tabId, selector: params.selector, domain: params.domain,
+            ...(action === "scroll_into_view" ? { params } : {}) });
         inFlight.set(action, (inFlight.get(action) ?? 0) + 1);
         peakInFlight.set(action, Math.max(peakInFlight.get(action) ?? 0, inFlight.get(action)));
         if (answerDelayMs) await new Promise((resolve) => setTimeout(resolve, answerDelayMs));
@@ -294,6 +365,27 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
     });
 
     const { tools } = await call("tools/list");
+    for (const item of tools) {
+        assert.equal(item.outputSchema.type, "object", item.name);
+        schemas.set(item.name, item.outputSchema);
+    }
+    const operationId = "12345678-1234-4234-8234-123456789ABC";
+    const statusWithReceipt = await tool("status", { operationId });
+    assert.deepEqual(statusWithReceipt.structuredContent.receipt, { operationId, state: "returned", tabId: "p0t7" });
+    const eventResult = await tool("click", { tabId: "p0t7", role: "button", name: "Open", expectNewTab: true,
+        actionTimeout: 1, includeSnapshot: true, snapshotRevision: "previous" });
+    assert.equal(eventResult.structuredContent.observation.tabId, "p0t14");
+    assert.equal(eventResult.structuredContent.result, "Opened");
+    assert.equal(eventResult.structuredContent.snapshot.base, "previous");
+    assert.ok(!JSON.stringify(eventResult).includes("newTabId"));
+    for (const [name, args] of [["form_input", { fields: { "#a": "x" } }], ["click", { role: "button", name: "Save" }]]) {
+        const saved = await tool(name, { tabId: "p0t7", ...args, expectResponsePattern: "/save", expectResponseStatus: 201, expectTimeout: 4 });
+        assert.equal(saved.structuredContent.observation.response.status, 201);
+        assert.equal(saved.structuredContent.result, "Saved");
+    }
+    const missingEvent = await tool("click", { tabId: "p0t7", selector: "button", expectResponsePattern: "/missing" }, false);
+    assert.equal(missingEvent.structuredContent.code, "outcome_unverified");
+    assert.equal(missingEvent.structuredContent.retryable, false);
     const tabs = await tool("tabs_context");
     assert.equal(tabs.structuredContent.tabs[0].id, "p0t7");
     assert.deepEqual(tabs.structuredContent.profileFailures, []);
@@ -354,6 +446,11 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
         jsText = JSON.stringify(value);
         assert.deepEqual((await tool("javascript_tool", { code: "fixture" })).structuredContent.result, value);
     }
+    jsText = JSON.stringify({ world: "ISOLATED", kind: "json", value: 42, warning: "CSP" });
+    const isolatedResult = await tool("javascript_tool", { code: "fixture" });
+    assert.equal(isolatedResult.structuredContent.result, 42);
+    assert.equal(isolatedResult.structuredContent.world, "ISOLATED");
+    assert.match(isolatedResult.content[0].text, /CSP/);
     jsText = '42\n\n[Ran in the extension\'s isolated world]';
     assert.equal((await tool("javascript_tool", { code: "fixture" })).structuredContent.result, jsText);
 
@@ -397,11 +494,65 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
     assert.equal(outdated.structuredContent.recoveryAction, "ask_user");
     assert.match(outdated.structuredContent.message, /Update the MCPSafari app/);
     await tool("resize_window", { width: 800, height: 600 });
+    const absolute = await tool("scroll", { x: 0, y: 180 });
+    assert.equal(requests.at(-1).action, "scroll_to");
+    assert.deepEqual(absolute.structuredContent.result.requested, { x: 0, y: 180 });
+    const list = await tool("scroll", { itemSelector: ".row", findText: "Final row", maxSteps: 2 });
+    assert.equal(requests.at(-1).action, "scroll_into_view");
+    assert.equal(requests.at(-1).params.maxSteps, 2);
+    assert.ok(Number.isFinite(requests.at(-1).params.actionDeadlineMs));
+    assert.equal(list.structuredContent.result.reason, "step_limit");
+    await tool("scroll", { intoView: true, selector: "#feed", block: "nearest" });
+    assert.equal(requests.at(-1).action, "scroll_into_view");
+    assert.equal(requests.at(-1).params.block, "nearest");
+    const area = await tool("resize_window", { measureInsets: true });
+    assert.equal(requests.at(-1).action, "measure_insets");
+    assert.equal(area.structuredContent.window.insets.top, 0);
+    const restoredSize = await tool("resize_window", { restore: true });
+    assert.equal(requests.at(-1).action, "restore_window");
+    assert.equal(restoredSize.structuredContent.window.matched, true);
+    const phone = await tool("resize_window", { device: "phone" });
+    assert.deepEqual(phone.structuredContent.window.requested, { width: 390, height: 844 });
+    assert.equal(phone.structuredContent.window.partial, true);
+    const custom = await tool("resize_window", { viewportWidth: 750, viewportHeight: 650 });
+    assert.deepEqual(custom.structuredContent.window.requested, { width: 750, height: 650 });
+    legacyResize = true;
+    const unmeasured = await tool("resize_window", { device: "tablet" }, false);
+    assert.equal(unmeasured.structuredContent.code, "viewport_unavailable");
+    legacyResize = false;
     // Clears a profile, not a tab: a handle only picks the profile and no tab id is sent.
     for (const args of [{ domain: "IdP.Example.com" }, { domain: "idp.example.com", tabId: "p0t7" }]) {
         assert.deepEqual((await tool("clear_cookies", args)).structuredContent.cookies, { removed: 3 });
         assert.deepEqual(requests.at(-1), { action: "clear_cookies", tabId: undefined, selector: undefined, domain: "idp.example.com" });
     }
+    const host = { domain: "qa.example.com", confirm: true };
+    assert.deepEqual((await tool("clear_cookies", { host })).structuredContent.cookies, { hostOnly: true, removed: 2 });
+    assert.deepEqual((await tool("clear_cookies", { host: { ...host, pageRoot: true } })).structuredContent.cookies,
+        { pageRoot: true, removed: 1 });
+    const wrongScope = await tool("clear_cookies", { host: { domain:"stale.example.com", confirm:true, pageRoot:true } }, false);
+    assert.equal(wrongScope.structuredContent.code, "outcome_unverified");
+    const staleHost = await tool("clear_cookies", { host: { ...host, domain: "other.example.com" } }, false);
+    assert.equal(staleHost.structuredContent.code, "outcome_unverified");
+    const target = { domain: "idp.example.com", name: "Demo", path: "/", hostOnly: true, confirm: true };
+    assert.deepEqual((await tool("clear_cookies", { target })).structuredContent.cookies, { exact: true, removed: 1 });
+    const stale = await tool("clear_cookies", { target: { ...target, name: "Legacy" } }, false);
+    assert.equal(stale.structuredContent.code, "outcome_unverified");
+    for (const [key, value] of Object.entries({ expectCount: 0, expectChecked: false, expectValue: "" })) {
+        const assertion = await tool("wait", { selector: "#field", [key]: value });
+        assert.deepEqual(assertion.structuredContent.wait, { assertion: key.slice(6).toLowerCase(), matched: true });
+    }
+    const unverified = await tool("wait", { selector: "#legacy", expectCount: 0 }, false);
+    assert.match(unverified.content[0].text, /did not confirm/);
+    const edit = await tool("type_text", { selector: "#code", editor: "ace", text: "a", clearFirst: true, expectEditorText: "" });
+    assert.deepEqual(edit.structuredContent.result, { editor: "ace", changed: true, modelVerified: true, source: "page" });
+    const choice = await tool("select_option", { selector: "#combo", aria: true, label: "One" });
+    assert.equal(choice.structuredContent.result, "Completed select_aria_option");
+    for (const args of [{}, { open: true, label: "One" }]) {
+        const scan = await tool("select_option", { selector: "#combo", aria: true, traverse: true, ...args });
+        assert.equal(scan.structuredContent.result, "Completed traverse_aria_options");
+    }
+    const context = await tool("click", { selector: "#menu", contextClick: true });
+    assert.equal(context.structuredContent.result, "Completed context_click");
     assert.deepEqual((await tool("wait", { seconds: 0 })).structuredContent.wait, { seconds: 0 });
     assert.deepEqual((await tool("wait", { selector: "body" })).structuredContent.wait, { matched: true });
 
@@ -415,6 +566,14 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
     assert.equal(saved.structuredContent.screenshot.byteCount, Buffer.from(png, "base64").length);
     assert.deepEqual(await readFile(filePath), Buffer.from(png, "base64"));
 
+    const pdfPath = join(directory, "capture.pdf");
+    const visual = await tool("screenshot", { format: "pdf", filePath: pdfPath });
+    assert.equal(visual.structuredContent.screenshot.mimeType, "application/pdf");
+    assert.equal(visual.structuredContent.screenshot.pageWidthPoints, 0.75);
+    assert.equal((await readFile(pdfPath)).subarray(0, 5).toString(), "%PDF-");
+    const callsBeforeOverwrite = requests.length;
+    await tool("screenshot", { format: "pdf", filePath: pdfPath }, false);
+    assert.equal(requests.length, callsBeforeOverwrite);
     const batch = await tool("run_steps", {
         steps: [{ tool: "click", arguments: { selector: "body" } }, { tool: "wait", arguments: { seconds: 0 } }],
         includeSnapshot: true, trace: true, traceDuration: 0,
@@ -472,7 +631,18 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
     // used to run after the deadline, so a one-second batch took more than two.
     answerDelayMs = 1500;
     const overdueStart = Date.now();
-    const overdue = await tool("run_steps", { timeout: 1, steps: [{ tool: "click", arguments: { selector: "#late" } }] }, false);
+    const pendingBatch = tool("run_steps", { timeout: 1, steps: [{ tool: "click", arguments: { selector: "#late" } }] }, false);
+    for (let i = 0; i < 100 && requests.at(-1)?.selector !== "#late"; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.equal(requests.at(-1)?.selector, "#late");
+    const expired = await tool("run_steps", { timeout: 0.1, steps: [{ tool: "click", arguments: { selector: "#queued" } }] }, false);
+    assert.equal(expired.structuredContent.code, "batch_timeout");
+    assert.equal(expired.structuredContent.retryable, true);
+    const overdue = await pendingBatch;
+    assert.ok(!requests.some((request) => request.selector === "#queued"));
+    assert.match(overdue.structuredContent.operationId, /^[0-9A-F-]{36}$/);
+    assert.equal(overdue.structuredContent.retryable, false);
     const overdueTook = Date.now() - overdueStart;
     assert.equal(overdue.structuredContent.code, "bridge_timeout");
     assert.ok(overdueTook < 2000, `a one-second batch took ${overdueTook} ms`);
@@ -584,6 +754,10 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
         assert.match(refused.structuredContent.message, expected, name);
         assert.equal(received.length, before, `${name} reached the extension`);
     };
+    await refuse("run_steps", { steps: [
+        { tool: "type_text", arguments: { text: "must not run" } },
+        { tool: "click", arguments: {} },
+    ] }, /click requires exactly one/);
     await refuse("select_tab", { tabId: "p0t7", bringToFront: "false" }, /bringToFront must be a boolean/);
     await refuse("read_network", { status: "500" }, /status must be an integer/);
     await refuse("read_console", { pattern: 5, clear: true }, /pattern must be a string/);
@@ -674,6 +848,13 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
     await writeFile(second, "second file");
     await tool("drop_file", { selector: "body", filePaths: [input, second] });
     assert.deepEqual(delivered.at(-1).map(({ bytes }) => bytes.toString()), ["attached file", "second file"]);
+    start = requests.length;
+    await tool("drop_file", { selector: "#composer", paste: true, filePath: input });
+    assert.deepEqual(sentSince(start), ["stage_files:-", "file_chunk:7", "paste_file:7"]);
+    assert.equal(delivered.at(-1)[0].bytes.toString(), "attached file");
+    start = requests.length;
+    await tool("upload_file", { selector: "#document", filePath: input, tabId: "p0t7", userPicker: true });
+    assert.deepEqual(sentSince(start), ["stage_files:7", "file_chunk:7", "upload_picker:7"]);
     // Over the limit is refused by its size before the page is asked for anything.
     const huge = join(directory, "huge.mov");
     await writeFile(huge, "");
@@ -836,10 +1017,10 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
 ///
 /// `initialize: false` leaves the MCP client unintroduced, for a test that has
 /// it introduce itself later. The server answers tool calls before that.
-async function startServer(t, name, { initialize = true } = {}) {
+async function startServer(t, name, { initialize = true, settings = {}, args = [] } = {}) {
     // Its own token root, so no running Safari extension can find this server.
     const tokenRoot = await mkdtemp(join(tmpdir(), "mcpsafari-server-"));
-    const server = spawn(binary, ["--port", "0"], { stdio: ["pipe", "pipe", "pipe"], env: serverEnvironment(tokenRoot) });
+    const server = spawn(binary, ["--port", "0", ...args], { stdio: ["pipe", "pipe", "pipe"], env: { ...serverEnvironment(tokenRoot), ...settings } });
     const exited = new Promise((resolve) => server.once("exit", (code, by) => resolve({ code, by })));
     const lines = createInterface({ input: server.stdout });
     let stderr = "";
@@ -880,7 +1061,7 @@ async function startServer(t, name, { initialize = true } = {}) {
     const directory = join(tokenRoot, "tokens");
     const port = status.port;
     return {
-        server, exited, ask, port,
+        server, exited, ask, port, logs: () => stderr,
         tokenFile: join(directory, String(port)),
         ownerFile: join(directory, `${port}.pid`),
     };
@@ -1056,4 +1237,338 @@ test("a trace stop that found no connection is sent when Safari is back", { time
         await new Promise((resolve) => setTimeout(resolve, 50));
     }
     assert.deepEqual(stops(), [["trace-a", 7]]);
+});
+
+test("launch policy limits discovery, direct calls and batches before connecting", async (t) => {
+    const { ask } = await startServer(t, "policy", { settings: { MCP_SAFARI_TOOLS: "status,run_steps,click" } });
+    const tools = (await ask("tools/list")).tools.map(({ name }) => name);
+    assert.deepEqual(tools.sort(), ["click", "run_steps", "status"]);
+    for (const request of [
+        { name: "navigate", arguments: { action: "reload" } },
+        { name: "run_steps", arguments: { steps: [{ tool: "click", arguments: { selector: "a" } }, { tool: "navigate" }] } },
+    ]) {
+        const result = await ask("tools/call", request);
+        assert.equal(result.isError, true);
+        assert.equal(result.structuredContent.code, "policy_denied");
+    }
+});
+
+test("audit records correlate tool calls without copying fixture content", async (t) => {
+    const { ask, logs } = await startServer(t, "audit", { settings: { MCP_SAFARI_MODE: "read-only", MCP_SAFARI_AUDIT: "1" } });
+    const refused = await ask("tools/call", { name: "type_text", arguments: { text: "SENSITIVE_FIXTURE", selector: "#PRIVATE_LOCATOR" } });
+    assert.equal(refused.structuredContent.code, "policy_denied");
+    const entries = logs().split("\n").filter((line) => line.includes("audit v=1"));
+    assert.ok(entries.some((line) => /tool=status outcome=success/.test(line)));
+    assert.ok(entries.some((line) => /run=[0-9A-F-]{36} action=[0-9A-F-]{36} mode=read-only tool=type_text outcome=refused ms=\d+/.test(line)));
+    assert.doesNotMatch(entries.join("\n"), /SENSITIVE_FIXTURE|PRIVATE_LOCATOR/);
+});
+
+test("QA discovery and authorized storage batches use bounded policy-checked bridge requests", async (t) => {
+    const { ask, port, tokenFile } = await startServer(t, "site-qa", { settings: {
+        MCP_SAFARI_MODE: "owned", MCP_SAFARI_ORIGINS: "https://qa.example", MCP_SAFARI_QA: "1",
+        MCP_SAFARI_STORAGE_KEYS: "theme,other,idb/demo/items/demo,demo:*,cookie/demo-*,idb/demo/public",
+    } });
+    const { tools } = await ask("tools/list");
+    const names = tools.map(({ name }) => name);
+    assert.ok(names.includes("page_fixture") && names.includes("site_storage"));
+    assert.ok(!names.includes("download") && !names.includes("javascript_tool"));
+    const context = await startExtension(t, port, await readFile(tokenFile, "utf8"));
+    runInContext(`const requests = [];
+        handleRequest = async (request) => {
+            requests.push(request);
+            return { id: request.id, resolvedTabId: 7, success: true, data: JSON.stringify({ value: "light" }) };
+        }`, context);
+    const get = (key) => ({ tool: "site_storage", arguments: { area: "local", operation: "get", key } });
+    const call = (...steps) => ask("tools/call", { name: "run_steps", arguments: { tabId: "p0t7", steps } });
+    const refused = await call(get("theme"), get("different"));
+    assert.equal(refused.structuredContent.code, "policy_denied");
+    assert.equal(runInContext("requests.length", context), 0);
+    const result = await call(get("theme"));
+    assert.equal(result.structuredContent.completedSteps, 1, JSON.stringify(result));
+    const request = JSON.parse(runInContext("JSON.stringify(requests[0])", context));
+    assert.equal(request.action, "site_storage");
+    assert.equal(request.params.tabId, 7);
+    assert.equal(request.params.ownedOnly, true);
+    assert.deepEqual(request.params.permittedOrigins, ["https://qa.example"]);
+    assert.equal(request.params.key, "theme");
+    assert.equal(request.params._batchDeadline, undefined);
+    assert.ok(request.params.qaDeadlineMs > Date.now());
+    const send = async (name, args) => {
+        const result = await ask("tools/call", { name, arguments: { tabId: "p0t7", ...args } });
+        assert.ok(!result.isError, JSON.stringify(result));
+        const { params } = JSON.parse(runInContext("JSON.stringify(requests.at(-1))", context));
+        assert.equal(params.qaDeadlineMs, undefined);
+        return params;
+    };
+    const values = { theme: "", other: "🌿" };
+    assert.deepEqual((await send("site_storage", { area: "session", operation: "import", values })).values, values);
+    assert.deepEqual((await send("site_storage", { area: "local", operation: "export", keys: ["theme", "other"] })).keys, ["theme", "other"]);
+    assert.deepEqual((await send("site_storage", { area: "indexedDB", operation: "list" })).databases, ["demo"]);
+    const fixture = await send("page_fixture", { operation: "location", latitude: 0, longitude: -122.43, seconds: 1 });
+    assert.equal(fixture.latitude, 0);
+    assert.equal(fixture.longitude, -122.43);
+    const malformed = await call(get("theme"), { tool: "site_storage", arguments: { area: "local", operation: "get", key: "idb/demo/items/demo" } });
+    assert.equal(malformed.structuredContent.code, "invalid_input");
+    assert.equal(runInContext("requests.length", context), 5);
+    const bulk = { area: "local", operation: "export", prefix: "demo:", limit: 10, offset: 20 };
+    const refusedPrefix = await ask("tools/call", { name: "site_storage",
+        arguments: { tabId: "p0t7", ...bulk, prefix: "other:" } });
+    assert.equal(refusedPrefix.structuredContent.code, "policy_denied");
+    assert.equal(runInContext("requests.length", context), 5);
+    const page = await send("site_storage", bulk);
+    assert.equal(page.prefix, "demo:");
+    assert.equal(page.offset, 20);
+    assert.equal(page.limit, 10);
+    assert.equal(page.keys, undefined);
+    const clear = await send("site_storage", { area: "session", operation: "clear", confirm: true });
+    assert.deepEqual(clear.keys, ["other", "theme"]);
+    const state = { origin: "https://qa.example", local: { "demo:cart": "[]" }, session: {}, cookie: { "cookie/demo-view": "compact" } };
+    assert.deepEqual((await send("site_storage", { area: "state", operation: "verify", state })).state, state);
+    const records = await send("site_storage", { area: "indexedDB", operation: "get", key: "idb/demo/public", offset: 12 });
+    assert.equal(records.offset, 12);
+});
+
+test("batches bind to the confirmed tab instead of the opener and stop on missing proof", async (t) => {
+    const { ask, port, tokenFile } = await startServer(t, "tab-batch");
+    const context = await startExtension(t, port, await readFile(tokenFile, "utf8"));
+    runInContext(`const actions = [];
+        let created = { id: 9 };
+        handleRequest = async ({ id, action, params }) => {
+            actions.push([action, params.tabId]);
+            const data = action === "select_popup" ? { id: 12, selected: true, openerVerified: true } :
+                action === "tabs_create" ? created : { id: 8, selected: true };
+            return { id, resolvedTabId: params.tabId, success: true, data: JSON.stringify(data) };
+        }`, context);
+    const batch = (first, last) => ask("tools/call", { name: "run_steps", arguments: {
+        tabId: "p0t7", steps: [first, { tool: "javascript_tool", arguments: { code: "1" } }, ...last],
+    } });
+    const actions = () => JSON.parse(runInContext("JSON.stringify(actions.splice(0))", context));
+    const create = { tool: "tabs_create" };
+    const result = await batch(create, [{ tool: "close_tab" }]);
+    assert.equal(result.structuredContent.completedSteps, 3, JSON.stringify(result));
+    assert.deepEqual(actions(), [["tabs_create",7],["javascript_tool",9],["tabs_close",9]]);
+    const popup = await batch({ tool: "select_tab", arguments: { newTab: true, bringToFront: false } }, []);
+    assert.equal(popup.structuredContent.completedSteps, 2, JSON.stringify(popup));
+    assert.deepEqual(actions(), [["select_popup",7],["javascript_tool",12]]);
+    for (const reply of [{}, { id: 7 }, { id: "p1t42" }, { id: -1 }, { id: 1.25 }]) {
+        runInContext("created = " + JSON.stringify(reply), context);
+        const failed = await batch(create, []);
+        assert.equal(failed.structuredContent.code, "outcome_unverified");
+        assert.deepEqual(actions(), [["tabs_create",7]]);
+    }
+    const mismatched = await batch({ tool: "select_tab" }, []);
+    assert.equal(mismatched.structuredContent.code, "outcome_unverified");
+    assert.deepEqual(actions(), [["select_tab",7]]);
+});
+
+test("step references preserve profile-qualified targets and require verified popup evidence", async (t) => {
+    const { ask, port, tokenFile } = await startServer(t, "step-references");
+    const context = await startExtension(t, port, await readFile(tokenFile, "utf8"));
+    runInContext(`const actions = [];
+        let next = 10;
+        let popup = 22;
+        handleRequest = async ({ id, action, params }) => {
+            actions.push([action, params.tabId]);
+            const data = action === "tabs_create" ? { id: next++ } :
+                action === "select_tab" ? { id: params.tabId, selected: true } :
+                action === "click" ? { action: "Clicked", observation: {
+                    verified: true, kind: "new_tab", newTabId: popup, openerVerified: true
+                } } : {};
+            return { id, resolvedTabId: params.tabId, success: true, data: JSON.stringify(data) };
+        }`, context);
+    const batch = (...steps) => ask("tools/call", { name: "run_steps", arguments: { tabId: "p0t7", steps } });
+    const actions = () => JSON.parse(runInContext("JSON.stringify(actions.splice(0))", context));
+    const create = { tool: "tabs_create" };
+    const click = { tool: "click", arguments: { selector: "#open", expectNewTab: true } };
+    const read = { tool: "read_page", arguments: { format: "text" } };
+    const select = tabFrom => ({ tool: "select_tab", tabFrom, arguments: { bringToFront: false } });
+    const close = tabFrom => ({ tool: "close_tab", tabFrom });
+    const refused = await batch(create, click, select(2));
+    assert.equal(refused.structuredContent.code, "invalid_input");
+    assert.deepEqual(actions(), []);
+    const result = await batch(create, create, { ...click, tabFrom: 0 }, read, select(2), read, select(0), read, close(1), close(0));
+    assert.equal(result.structuredContent.completedSteps, 10, JSON.stringify(result));
+    assert.deepEqual(actions(), [
+        ["tabs_create",7], ["tabs_create",10], ["click",10], ["read_page",11], ["select_tab",22],
+        ["read_page",22], ["select_tab",10], ["read_page",10], ["tabs_close",11], ["tabs_close",10]
+    ]);
+    runInContext("popup = 7", context);
+    const invalid = await batch(click, select(0));
+    assert.equal(invalid.structuredContent.code, "outcome_unverified");
+    assert.deepEqual(actions(), [["click",7]]);
+});
+
+test("exact network reads reject a successor when the requested row has been removed", async (t) => {
+    const { ask, port, tokenFile } = await startServer(t, "request-evidence");
+    const context = await startExtension(t, port, await readFile(tokenFile, "utf8"));
+    runInContext(`const actions = [];
+        handleRequest = async ({ id, params }) => {
+            actions.push(params);
+            const row = { cursor:"doc.n.9", type:"fetch", status:200, details:{ encoding:"br" } };
+            return { id, resolvedTabId:7, success:true, data:JSON.stringify({ requests:[row], cursor:row.cursor }) };
+        }`, context);
+    const read = requestId => ask("tools/call", { name:"read_network", arguments:{ tabId:"p0t7", requestId } });
+    const success = await read("doc.n.9");
+    assert.equal(success.structuredContent.requests[0].details.encoding, "br");
+    const sent = JSON.parse(runInContext("JSON.stringify(actions[0])", context));
+    assert.equal(sent.after, "doc.n.8");
+    assert.equal(sent.details, true);
+    assert.equal(sent.maxResults, 1);
+    const stale = await read("doc.n.8");
+    assert.equal(stale.structuredContent.code, "network_cursor_lost");
+    assert.doesNotMatch(JSON.stringify(stale), /doc\.n\.9/);
+});
+
+test("wait requires the extension to confirm the requested quiet interval", async (t) => {
+    const { ask, port, tokenFile } = await startServer(t, "network-idle");
+    const context = await startExtension(t, port, await readFile(tokenFile, "utf8"));
+    runInContext(`handleRequest = async ({ id, params }) => ({
+        id, resolvedTabId:7, success:true,
+        data:JSON.stringify(params.networkIdleMs === 500 ? { networkIdleMs:500, pending:0, source:"page" } : {matched:true})
+    })`, context);
+    const wait = networkIdleMs => ask("tools/call", { name:"wait", arguments:{ tabId:"p0t7", networkIdleMs } });
+    assert.equal((await wait(500)).structuredContent.wait.networkIdleMs, 500);
+    assert.equal((await wait(400)).structuredContent.code, "network_cursor_lost");
+});
+
+test("header capture rejects a checkpoint from an extension that ignored the setting", async (t) => {
+    const { ask, port, tokenFile } = await startServer(t, "header-capture");
+    const context = await startExtension(t, port, await readFile(tokenFile, "utf8"));
+    runInContext(`handleRequest = async ({ id, params }) => ({
+        id, resolvedTabId:7, success:true, data:JSON.stringify({
+            cursor:"doc.n.0", requests:[], headerSeconds:params.headerSeconds === 2 ? undefined : params.headerSeconds,
+        })
+    })`, context);
+    const change = headerSeconds => ask("tools/call", { name:"read_network", arguments:{ tabId:"p0t7", after:"latest", headerSeconds } });
+    assert.equal((await change(30)).structuredContent.headerSeconds, 30);
+    assert.equal((await change(0)).structuredContent.headerSeconds, 0);
+    assert.equal((await change(2)).structuredContent.code, "outcome_unverified");
+});
+
+test("fixture Web Storage is projected, origin-checked and sent as a distinct bridge area", async t => {
+    const site = "http://127.0.0.1:53001";
+    const { ask, port, tokenFile } = await startServer(t, "fixture-origin", { settings: {
+        MCP_SAFARI_MODE: "owned", MCP_SAFARI_ORIGINS: site, MCP_SAFARI_QA: "1",
+        MCP_SAFARI_FIXTURE_STORAGE: site,
+    } });
+    const { tools } = await ask("tools/list");
+    const schema = tools.find(tool => tool.name === "site_storage").inputSchema;
+    assert.equal(schema.properties.fixtureOrigin.const, site);
+    assert.ok(schema.required.includes("fixtureOrigin"));
+    const context = await startExtension(t, port, await readFile(tokenFile, "utf8"));
+    runInContext(`const fixtureRequests = [];
+        handleRequest = async request => {
+            fixtureRequests.push(request);
+            return { id: request.id, resolvedTabId: 7, success: true, data: JSON.stringify({ count: 1 }) };
+        }`, context);
+    const clear = fixtureOrigin => ask("tools/call", { name:"site_storage", arguments:{
+        tabId:"p0t7", fixtureOrigin, area:"session", operation:"clear", confirm:true,
+    } });
+    assert.equal((await clear("http://127.0.0.1:53002")).isError, true);
+    assert.equal(runInContext("fixtureRequests.length", context), 0);
+    const response = await clear(site);
+    assert.ok(!response.isError, JSON.stringify(response));
+    const { params } = JSON.parse(runInContext("JSON.stringify(fixtureRequests[0])", context));
+    assert.equal(params.area, "fixture");
+    assert.equal(params.store, "session");
+    assert.equal(params.fixtureOrigin, site);
+    assert.deepEqual(params.permittedOrigins, [site]);
+    assert.equal(params.confirm, true);
+    assert.equal(params.ownedOnly, true);
+});
+
+test("confirmed Web Storage discovery advertises one HTTPS site and refuses a different origin", async t => {
+    const site = "https://qa.example";
+    const { ask } = await startServer(t, "confirmed-origin", { settings: {
+        MCP_SAFARI_MODE: "owned", MCP_SAFARI_ORIGINS: site, MCP_SAFARI_QA: "1",
+        MCP_SAFARI_CONFIRMED_STORAGE: site,
+    } });
+    const { tools } = await ask("tools/list");
+    const storage = tools.find(tool => tool.name === "site_storage");
+    assert.match(storage.description, /local approval/);
+    const fields = storage.inputSchema.properties;
+    assert.equal(fields.fixtureOrigin.const, site);
+    assert.deepEqual(fields.area.enum, ["local", "session"]);
+    for (const op of ["set","get","remove","clear"]) assert.ok(fields.operation.enum.includes(op));
+    assert.ok(fields.value);
+    for (const field of ["cookiePath","expiresAt","confirmedStorage","qaDeadlineMs"]) assert.equal(fields[field], undefined);
+    const response = await ask("tools/call", { name: "site_storage", arguments: {
+        tabId: "p0t7", fixtureOrigin: "https://other.example", area: "session", operation: "get",
+    } });
+    assert.equal(response.isError, true);
+});
+
+test("all four companion exports launch a managed server with the intended catalog", async t => {
+    const source = await readFile(new URL("../../MCPSafari/MCPSafari/Resources/Setups.js", import.meta.url), "utf8");
+    const build = runInContext(source.slice(0, source.indexOf("async function startSetups")) + "configuration", createContext({ URL }));
+    for (const mode of ["passive", "read-only", "owned", "adopted"]) {
+        const setup = { name: "review", mode, origins: "https://docs.example" };
+        const { env, args } = JSON.parse(build(setup, "mcp-safari", "json").text);
+        const { ask } = await startServer(t, mode, { settings: env, args });
+        const names = new Set((await ask("tools/list")).tools.map(tool => tool.name));
+        assert.ok(names.has("read_page"), mode);
+        assert.equal(names.has("clear_cookies"), false, mode);
+        assert.equal(names.has("click"), mode === "owned" || mode === "adopted", mode);
+    }
+});
+
+test("combined state grants are supplied only by the launcher and stay out of the public schema", async t => {
+    const site = "https://qa.example";
+    const { ask, port, tokenFile } = await startServer(t, "combined-grants", { settings: {
+        MCP_SAFARI_MODE: "owned", MCP_SAFARI_ORIGINS: site, MCP_SAFARI_QA: "1",
+        MCP_SAFARI_STORAGE_KEYS: "theme,cart:*,cookie/demo-*,idb/catalog",
+    } });
+    const { tools } = await ask("tools/list");
+    const fields = tools.find(tool => tool.name === "site_storage").inputSchema.properties;
+    assert.equal(fields.allApproved.type, "boolean");
+    assert.equal(fields.prefixes, undefined);
+    const context = await startExtension(t, port, await readFile(tokenFile, "utf8"));
+    runInContext(`const combinedRequests = [];
+        handleRequest = async request => {
+            combinedRequests.push(request.params);
+            return { id: request.id, resolvedTabId: 7, success: true, data: JSON.stringify({ area:"state" }) };
+        }`, context);
+    const call = extra => ask("tools/call", { name:"site_storage", arguments:{
+        tabId:"p0t7", area:"state", operation:"export", allApproved:true, ...extra,
+    } });
+    assert.equal((await call({ prefixes:["other:"] })).isError, true);
+    assert.equal(runInContext("combinedRequests.length", context), 0);
+    const result = await call({ limit: 5 });
+    assert.ok(!result.isError, JSON.stringify(result));
+    const params = JSON.parse(runInContext("JSON.stringify(combinedRequests[0])", context));
+    assert.deepEqual(params.keys, ["theme"]);
+    assert.deepEqual(params.prefixes, ["cart:", "cookie/demo-"]);
+    assert.equal(params.area, "approvedPage");
+    assert.equal(params.store, "state");
+    assert.equal(params.limit, 5);
+    assert.equal(params.ownedOnly, true);
+
+    // Exercise both endpoints. Emulate the isolated page and cookie jar.
+    runInContext(`
+        const pageOrigin = "https://qa.example";
+        const location = { origin:pageOrigin, pathname:"/cart/edit" };
+        const window = { origin:pageOrigin, localStorage:{length:0,getItem:()=>null}, sessionStorage:{length:0,getItem:()=>null} };
+        let scopedCookie = "__Secure-MCPSafari-%2Fcart$demo-ui=wide";
+        const document = {
+            get cookie() { return "__Host-MCPSafari-demo-ui=root; " + scopedCookie; },
+            set cookie(value) { scopedCookie = value.split(";")[0]; }
+        };
+        handleRequest = async request => {
+            const input = request.params;
+            const reply = developerInputAllowed("site_storage", input, pageOrigin) && testStorage(pageOrigin, input);
+            return { id:request.id, resolvedTabId:7, success:!!reply?.ok, data:JSON.stringify(reply?.result ?? {}) };
+        };`, context);
+    const exported = await call({ cookiePath:"/cart" });
+    assert.ok(!exported.isError, JSON.stringify(exported));
+    const { state } = exported.structuredContent.result;
+    assert.equal(state.cookiePath, "/cart");
+    assert.deepEqual(state.cookie, { "cookie/demo-ui":"wide" });
+    runInContext('scopedCookie = ""', context);
+    for (const operation of ["import","verify"]) {
+        const reply = await ask("tools/call", { name:"site_storage", arguments:{ tabId:"p0t7", area:"state", operation, state } });
+        assert.ok(!reply.isError, JSON.stringify(reply));
+        if (operation === "verify") assert.equal(reply.structuredContent.result.matched, true);
+        else assert.equal(reply.structuredContent.result.changed, 1);
+    }
+    assert.equal(runInContext("scopedCookie", context), "__Secure-MCPSafari-%2Fcart$demo-ui=wide");
 });

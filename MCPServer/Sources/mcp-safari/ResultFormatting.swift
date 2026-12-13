@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 import MCP
 
@@ -46,8 +47,7 @@ extension SafariMCPServer {
     /// `structuredContent` to be a JSON object. Bare arrays became legal in
     /// 2026-07-28, which the SDK cannot speak yet.
     ///
-    /// Output schemas remain optional until the result contracts stabilize; once
-    /// declared, every structured result must conform to its schema.
+    /// The launcher can opt in to versioned envelope schemas.
     func textResult(
         _ response: BridgeResponse,
         as key: String,
@@ -56,8 +56,9 @@ extension SafariMCPServer {
         guard response.success else {
             return Self.failureResult(response.toolFailure)
         }
+        let omitDuplicate = ClientPolicy.current?.structuredReads == true && ["page", "snapshot"].contains(key)
         return CallTool.Result(
-            content: [Self.textContent(responseText(response))],
+            content: [Self.textContent(omitDuplicate ? "Read \(key). See structuredContent.\(key)." : responseText(response))],
             structuredContent: .object([key: Self.structuredPayload(response.data, decoding: decoding)]),
             isError: false
         )
@@ -105,10 +106,30 @@ extension SafariMCPServer {
             return (try? Value(data)) ?? .null
         }
         guard decoding != .text,
-              let parsed = try? JSONDecoder().decode(Value.self, from: Data(text.utf8)),
+              let json = try? JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed]),
+              let parsed = try? jsonValue(json, depth: 0),
               decoding == .json || Self.isStructured(parsed)
         else { return .string(text) }
         return parsed
+    }
+
+    // Avoid trying every Decodable alternative at every node of a large
+    // snapshot. NSNumber also boxes booleans, including values equal to 0/1.
+    private static func jsonValue(_ json: Any, depth: Int) throws -> Value {
+        guard depth <= 256 else { throw ToolInputError("Nested JSON exceeds depth limit") }
+        switch json {
+        case let text as String: return .string(text)
+        case let number as NSNumber:
+            if CFGetTypeID(number) == CFBooleanGetTypeID() { return .bool(number.boolValue) }
+            if let int = number as? Int { return .int(int) }
+            guard number.doubleValue.isFinite else { throw ToolInputError("Non-finite JSON number") }
+            return .double(number.doubleValue)
+        case let object as [String: Any]:
+            return .object(try object.mapValues { try jsonValue($0, depth: depth + 1) })
+        case let items as [Any]:
+            return .array(try items.map { try jsonValue($0, depth: depth + 1) })
+        default: return .null
+        }
     }
 
     /// Legacy action replies mix JSON containers with confirmation prose. A bare
@@ -161,6 +182,7 @@ extension SafariMCPServer {
         details: [String: Value] = [:]
     ) -> CallTool.Result {
         var structuredContent = details
+        if let id = failure.operationId { structuredContent["operationId"] = .string(id) }
         structuredContent["code"] = .string(failure.code)
         structuredContent["message"] = .string(failure.message)
         structuredContent["retryable"] = .bool(failure.retryable)
@@ -196,7 +218,8 @@ extension SafariMCPServer {
             code: failure.code,
             message: failure.message,
             retryable: false,
-            recoveryAction: "inspect_batch_result"
+            recoveryAction: "inspect_batch_result",
+            operationId: failure.operationId
         )
     }
 
@@ -218,7 +241,8 @@ extension SafariMCPServer {
             code: details?["code"]?.stringValue ?? "step_failed",
             message: details?["message"]?.stringValue ?? "Step \(step) (\(tool)) failed",
             retryable: details?["retryable"]?.boolValue ?? false,
-            recoveryAction: details?["recoveryAction"]?.stringValue ?? "inspect_batch_result"
+            recoveryAction: details?["recoveryAction"]?.stringValue ?? "inspect_batch_result",
+            operationId: details?["operationId"]?.stringValue
         )
     }
 

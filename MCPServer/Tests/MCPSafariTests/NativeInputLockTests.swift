@@ -226,7 +226,7 @@ struct NativeInputLockTests {
         let typing = await hold(url)
 
         let ran = OSAllocatedFlag()
-        for tool in ["navigate", "read_page", "click"] {
+        for tool in ["read_page", "snapshot", "find"] {
             try await SafariMCPServer.whileNoServerTypes(tool, timeout: 0.2, lockURL: url) { ran.set() }
         }
         try await typing.release()

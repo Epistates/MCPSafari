@@ -113,6 +113,20 @@ jobs:
           swift build --package-path MCPServer --force-resolved-versions -c release
           python3 .github/scripts/smoke_mcp.py MCPServer/.build/release/MCPSafari
 
+      # Assert routing, single dispatch and compact result sizes. Timing is
+      # informational because hosted runner load varies between builds.
+      - name: Check the release CLI with simulated Safari profiles
+        env:
+          MCP_SAFARI_CATALOG: ${{ matrix.xcode == '27.1' && 'core' || 'full' }}
+          MCP_SAFARI_READ_RESULTS: ${{ matrix.xcode == '27.1' && 'structured' || 'both' }}
+        run: node .github/scripts/benchmark_mcp.mjs
+
+      - name: Check compact dispatch and profile routing
+        if: matrix.xcode == '27.1'
+        env:
+          MCP_SAFARI_CATALOG: compact
+        run: node .github/scripts/benchmark_mcp.mjs
+
       - name: Build Safari Extension
         run: |
           cd MCPSafari

@@ -15,7 +15,7 @@ extension SafariMCPServer {
 
     nonisolated static let allowedURLSchemes: Set<String> = ["http", "https", "about", "file"]
     nonisolated static let allowedNavActions: Set<String> = ["goto", "back", "forward", "reload"]
-    nonisolated static let allowedPageFormats: Set<String> = ["text", "html", "snapshot"]
+    nonisolated static let allowedPageFormats: Set<String> = ["text", "html", "snapshot", "links", "tables", "metadata", "analysis", "forms", "style", "viewport", "performance", "storage", "compatibility", "options", "images", "frames", "pwa", "css"]
     nonisolated static let allowedConsoleLevels: Set<String> = ["all", "log", "warn", "error", "info", "debug"]
     nonisolated static let allowedNetworkTypes: Set<String> = ["all", "xhr", "fetch", "resource"]
 
@@ -48,15 +48,30 @@ extension SafariMCPServer {
             _ = try optionalBool("includeSnapshot", in: args)
         }
         switch tool {
+        case "clipboard": _ = try ClipboardRequest(args)
+        case "reload_extension": _ = try ExtensionReload(args)
+        case "status":
+            if let id = try optionalString("operationId", in: args), UUID(uuidString: id) == nil {
+                throw ToolInputError("operationId must be a request UUID from a timeout or outcome_unknown")
+            }
         case "run_steps":
             _ = try traceOptions(args)
             _ = try optionalBool("includeSnapshot", in: args)
         case "type_text":
             // The permission is not checked here: whether this process holds
             // Accessibility is a fact about the machine, not about the arguments.
-            if try optionalBool("native", in: args) == true { _ = try nativeInputPlan(args, permission: {}) }
+            if try optionalBool("native", in: args) == true, args["axSetValue"]?.boolValue != true {
+                _ = try nativeInputPlan(args, permission: {})
+            }
         case "press_key":
-            if try optionalBool("native", in: args) == true { _ = try nativeKeyCombo(requiredKey(args)) }
+            if args["axSetValue"] == true {
+                _ = try AXTextEdit(keyPress: args)
+            } else {
+                guard ["uid", "axExpectedValue", "axSelectionStart", "axSelectionEnd"].allSatisfy({ args[$0] == nil }) else {
+                    throw ToolInputError("press_key targeting and selection checks require axSetValue=true.")
+                }
+                if try optionalBool("native", in: args) == true { _ = try nativeKeyCombo(requiredKey(args)) }
+            }
         case "upload_file", "drop_file":
             let inputs = try fileAttachmentInputs(args)
             // The files are opened and checked now, so a missing or protected one
@@ -72,11 +87,16 @@ extension SafariMCPServer {
         case "form_input": _ = try formInputFields(args)
         case "close_tab": _ = try requiredTabHandle(args, tool: tool)
         case "screenshot":
+            let format = try captureFormat(args)
+            if try optionalBool("fullPage", in: args) == true,
+               ["uid", "selector", "padding"].contains(where: { args[$0] != nil }) {
+                throw ToolInputError("fullPage cannot be combined with uid, selector or padding")
+            }
             _ = try capturePadding(args)
             _ = try captureScale(args)
             if let path = try optionalString("filePath", in: args) {
                 do {
-                    _ = try captureDestination(path)
+                    _ = try captureDestination(path, format: format)
                 } catch let error as FileAttachmentError {
                     throw ToolInputError(error.description)
                 }
@@ -98,6 +118,290 @@ extension SafariMCPServer {
         default: break
         }
         try validateAgainstSchema(tool: tool, arguments: args)
+        if DeveloperTools.names.contains(tool) { try DeveloperTools.validate(tool, args) }
+        try validateCombinations(tool, args)
+    }
+
+    /// Check alternatives after schema types so a mistyped target is diagnosed
+    /// as such. This is shared by direct calls and every step of a batch.
+    private nonisolated static func validateCombinations(_ tool: String, _ args: [String: Value]) throws {
+        func present(_ key: String) -> Bool { args[key] != nil && args[key] != .null }
+        func requireOne(_ keys: [String]) throws {
+            guard keys.filter(present).count == 1 else {
+                throw ToolInputError("\(tool) requires exactly one of \(keys.joined(separator: ", "))")
+            }
+        }
+        if present("snapshotRevision") && args["includeSnapshot"]?.boolValue != true {
+            throw ToolInputError("snapshotRevision requires includeSnapshot=true")
+        }
+        for key in ["snapshotRevision", "revision"] {
+            if let revision = args[key]?.stringValue, revision.isEmpty || revision.utf8.count > 128 {
+                throw ToolInputError("A snapshot revision must be between 1 and 128 bytes")
+            }
+        }
+        if ["expectName", "expectRole", "expectOrigin"].contains(where: present),
+           !present("uid") || args["native"]?.boolValue == true {
+            throw ToolInputError("Target verification requires a synthetic action with uid")
+        }
+        if present("settle") && args["native"]?.boolValue == true {
+            throw ToolInputError("settle applies to synthetic actions only")
+        }
+        var nonempty = ["previewSelector", "submitSelector", "uid", "selector", "fromSelector", "toSelector", "fromUid", "toUid", "urlContains", "label", "key", "submitKey", "waitForSelector", "waitForText"]
+        if ["click", "hover", "wait", "find"].contains(tool) { nonempty.append("text") }
+        if tool == "site_storage" && present("fixtureOrigin") { nonempty.removeAll { $0 == "key" } }
+        for key in nonempty where args[key]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true {
+            throw ToolInputError("\(key) must not be empty")
+        }
+        if let frame = args["frameId"], frame != .null {
+            guard let n = numberValue(frame), n >= 0, n <= Double(Int32.max) else { throw ToolInputError("Invalid frameId") }
+        }
+        if ["click", "hover", "type_text", "select_option"].contains(tool) {
+            for key in ["role", "scope"] where args[key]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true {
+                throw ToolInputError("\(key) must not be empty")
+            }
+            if present("name") && !present("role") { throw ToolInputError("name requires role") }
+            if let timeout = try optionalNumber("actionTimeout", in: args), timeout <= 0 || timeout > 15 {
+                throw ToolInputError("actionTimeout must be positive and at most 15 seconds")
+            }
+            if present("frameId") && (args["native"]?.boolValue == true || present("uid")) {
+                throw ToolInputError("A UID already names its frame. Native actions require the top frame.")
+            }
+            if present("actionTimeout") || present("role") || present("scope") {
+                try requireOne(["uid", "selector", "role"])
+                guard args["native"]?.boolValue != true, args["force"]?.boolValue != true, !present("x"),
+                      tool == "type_text" || !present("text"), !(present("scope") && present("uid")) else {
+                    throw ToolInputError("Use a synthetic UID, selector or role for readiness checks. Scope requires selector or role.")
+                }
+            }
+        }
+        if ["expectNewTab", "expectResponsePattern", "expectResponseStatus", "expectTimeout"].contains(where: present) {
+            try requireOne(["expectNewTab", "expectResponsePattern"])
+            guard !present("expectNewTab") || args["expectNewTab"]?.boolValue == true,
+                  args["native"]?.boolValue != true, (try optionalInt("frameId", in: args) ?? 0) == 0,
+                  args["uid"]?.stringValue.map({ $0.hasPrefix("f0e") }) ?? true else {
+                throw ToolInputError("Event confirmation requires a top-frame synthetic action. Use expectNewTab=true or expectResponsePattern.")
+            }
+            if let pattern = args["expectResponsePattern"]?.stringValue {
+                guard !pattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw ToolInputError("expectResponsePattern must not be empty")
+                }
+                _ = try validatedFilterPattern(pattern, name: "expectResponsePattern")
+            }
+            if let status = try optionalInt("expectResponseStatus", in: args),
+               !present("expectResponsePattern") || !(0...599).contains(status) {
+                throw ToolInputError("expectResponseStatus requires a response pattern and a status from 0 to 599")
+            }
+            if let timeout = try optionalNumber("expectTimeout", in: args), timeout <= 0 || timeout > 20 {
+                throw ToolInputError("expectTimeout must be positive and at most 20 seconds")
+            }
+        }
+        if args["axPress"]?.boolValue == true || args["axSetValue"]?.boolValue == true {
+            let selector = tool == "click" && args["axPress"] == true &&
+                (1...1024).contains(args["selector"]?.stringValue?.utf16.count ?? 0)
+            let point = tool == "click" && args["axPress"] == true && !present("uid") &&
+                AXPressPoint.requested(args) != nil
+            let uid = args["uid"]?.stringValue ?? ""
+            let topFrame = uid.hasPrefix("f0e") && uid.count > 3 &&
+                uid.dropFirst(3).allSatisfy { $0.isASCII && $0.isNumber }
+            guard args["native"]?.boolValue == true, present("tabId"), topFrame || point || selector else {
+                throw ToolInputError("Direct Accessibility actions require native=true, tabId and a top-frame UID or, for axPress, a unique selector up to 1024 UTF-16 units or a viewport point.")
+            }
+        }
+        switch tool {
+        case "find":
+            if present("name") && (!present("role") || present("selector") || present("text")) {
+                throw ToolInputError("name requires role alone")
+            }
+            if !["selector", "role", "text"].contains(where: present) { throw ToolInputError("find requires selector, role or text") }
+        case "click", "hover":
+            try requireOne(["uid", "selector", "role", "text", "x"])
+            if args["axPress"]?.boolValue == true, args["doubleClick"]?.boolValue == true || args["force"]?.boolValue == true {
+                throw ToolInputError("Use one Accessibility press without force.")
+            }
+            if args["contextClick"]?.boolValue == true &&
+                (args["doubleClick"]?.boolValue == true || args["native"]?.boolValue == true) {
+                throw ToolInputError("contextClick requires a single synthetic click")
+            }
+        case "drag":
+            if let from = args["fromUid"]?.stringValue, let to = args["toUid"]?.stringValue,
+               from.split(separator: "e").first != to.split(separator: "e").first {
+                throw ToolInputError("Both drag targets must belong to the same frame")
+            }
+            try requireOne(["fromUid", "fromSelector", "fromX"])
+            try requireOne(["toUid", "toSelector", "toX"])
+            if ["fromX","fromY","toX","toY"].contains(where: present) {
+                guard present("fromX") == present("fromY"), present("toX") == present("toY"),
+                      args["native"]?.boolValue != true, args["force"]?.boolValue != true,
+                      ["fromUid","toUid"].allSatisfy({ args[$0]?.stringValue?.hasPrefix("f0e") ?? true }) else {
+                    throw ToolInputError("Coordinate drags require synthetic top-frame targets, paired coordinates and no force")
+                }
+                for key in ["fromX","fromY","toX","toY"] where present(key) {
+                    guard let n = numberValue(args[key]), n >= 0, n.isFinite else { throw ToolInputError("Use nonnegative viewport coordinates") }
+                }
+            }
+        case "form_input":
+            if present("submitSelector") && args["submit"]?.boolValue != true {
+                throw ToolInputError("submitSelector requires submit=true")
+            }
+            if args["submit"]?.boolValue == true, args["strict"]?.boolValue == false || present("expectNewTab") || present("expectResponsePattern") {
+                throw ToolInputError("Form submission requires strict verification and separate event checks")
+            }
+        case "select_option":
+            try requireOne(["uid", "selector", "role"])
+            if args["reactSelect"]?.boolValue == true {
+                let incompatible = ["scope", "actionTimeout", "settle", "expectNewTab", "expectResponsePattern"]
+                guard present("selector"), (try optionalInt("frameId", in: args) ?? 0) == 0,
+                      !incompatible.contains(where: present),
+                      !["aria", "open", "traverse"].contains(where: { args[$0]?.boolValue == true }),
+                      !(present("label") && present("value")),
+                      (args["label"]?.stringValue?.utf16.count ?? 0) <= 256,
+                      (args["value"]?.stringValue?.utf16.count ?? 0) <= 256 else {
+                    throw ToolInputError("Use reactSelect with a top-frame selector alone to list or one label or value up to 256 UTF-16 units. Omit ARIA, readiness and event options.")
+                }
+                break
+            }
+            let listOptions = args["open"]?.boolValue == true || args["traverse"]?.boolValue == true
+            if listOptions {
+                guard args["aria"]?.boolValue == true, !present("value") else { throw ToolInputError("open and traverse require aria=true and no value") }
+            } else { try requireOne(["value", "label"]) }
+            if args["aria"]?.boolValue == true {
+                let incompatible = ["role", "uid", "scope", "actionTimeout", "expectNewTab", "expectResponsePattern"]
+                guard present("selector"), (listOptions || present("label")), !incompatible.contains(where: present),
+                      args["settle"]?.stringValue != "navigation",
+                      (args["label"]?.stringValue?.utf16.count ?? 0) <= 256 else {
+                    throw ToolInputError("Use an ARIA selector, a label of up to 256 characters or open/traverse for listing. Omit readiness, event and navigation options.")
+                }
+            }
+        case "upload_file", "drop_file":
+            try requireOne(["uid", "selector"])
+            if args["nativePicker"] == true {
+                guard let path = args["filePath"]?.stringValue, path.hasPrefix("/"),
+                      !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+                      path == path.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !["filePaths","userPicker","mimeType","includeSnapshot"].contains(where: present) else {
+                    throw ToolInputError("nativePicker accepts one absolute filePath. Omit filePaths, userPicker, mimeType and includeSnapshot.")
+                }
+            }
+            if args["userPicker"] == true || args["nativePicker"] == true {
+                guard tool == "upload_file", present("tabId"), (try optionalInt("frameId", in: args) ?? 0) == 0,
+                      args["uid"]?.stringValue.map({ uid in
+                          uid.hasPrefix("f0e") && uid.count > 3 && uid.dropFirst(3).allSatisfy { $0.isASCII && $0.isNumber }
+                      }) ?? true,
+                      !["previewSelector", "verifyPreview", "trace", "expectNewTab", "expectResponsePattern",
+                        "actionTimeout", "settle", "_batchDeadline"].contains(where: present) else {
+                    throw ToolInputError("A file picker requires tabId and a top-frame file input. Omit preview, trace, event, batch and settle options.")
+                }
+            }
+        case "navigate":
+            if (args["action"]?.stringValue ?? "goto") == "goto" {
+                guard present("url") else { throw ToolInputError("navigate needs url for goto") }
+            } else if present("url") { throw ToolInputError("url is only valid with goto") }
+        case "scroll":
+            if present("uid") && present("selector") { throw ToolInputError("Choose uid or selector") }
+            if present("uid") && present("frameId") { throw ToolInputError("A UID already names its frame") }
+            if !present("findText") && (present("itemSelector") || present("maxSteps")) {
+                throw ToolInputError("itemSelector and maxSteps require findText")
+            }
+            if present("intoView") || present("findText") {
+                try requireOne(["intoView", "findText"])
+                guard !["direction", "amount", "x", "y"].contains(where: present) else {
+                    throw ToolInputError("Targeted scrolling cannot use direction, amount, x or y")
+                }
+                if present("intoView") {
+                    guard args["intoView"]?.boolValue == true else { throw ToolInputError("intoView must be true") }
+                    try requireOne(["uid", "selector"])
+                } else {
+                    for key in ["findText", "itemSelector"] {
+                        guard let text = args[key]?.stringValue, text.utf8.count <= 1024,
+                              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                            throw ToolInputError("List search requires nonempty findText and itemSelector up to 1024 bytes each")
+                        }
+                    }
+                    if let count = try optionalInt("maxSteps", in: args), !(1...30).contains(count) {
+                        throw ToolInputError("maxSteps must be between 1 and 30")
+                    }
+                }
+                break
+            }
+            if present("block") { throw ToolInputError("block requires intoView or findText") }
+            try requireCoordinatePair(args)
+            if present("x") {
+                if present("direction") || present("amount") {
+                    throw ToolInputError("Absolute scroll uses x and y without direction or amount")
+                }
+            } else if !present("direction") {
+                throw ToolInputError("direction is required")
+            }
+        case "type_text", "screenshot":
+            if args["axSetValue"]?.boolValue == true {
+                if present("submitKey") { throw ToolInputError("Omit submitKey with axSetValue.") }
+                _ = try AXTextEdit(args)
+            } else if present("axExpectedValue") || present("axSelectionStart") || present("axSelectionEnd") {
+                throw ToolInputError("Accessibility value and selection checks require axSetValue=true")
+            }
+            if present("expectEditorText") && !present("editor") {
+                throw ToolInputError("expectEditorText requires editor")
+            }
+            if args["verifyOnly"]?.boolValue == true && (!present("editor") || present("expectEditorText") || present("clearFirst")) {
+                throw ToolInputError("verifyOnly requires editor and text without clearFirst or expectEditorText")
+            }
+            if args["perKey"]?.boolValue == true {
+                let incompatible = ["editor","role","scope","actionTimeout","submitKey","settle","expectNewTab","expectResponsePattern"]
+                guard present("uid") || present("selector"), !incompatible.contains(where: present),
+                      args["native"]?.boolValue != true, args["strict"]?.boolValue != false,
+                      let text = args["text"]?.stringValue, (1...512).contains(text.utf16.count),
+                      !text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+                else { throw ToolInputError("perKey requires a UID or selector and 1 to 512 printable UTF-16 units, without native, submit, readiness or event options") }
+            }
+            if present("editor") {
+                let incompatible = ["uid", "role", "name", "scope", "actionTimeout", "submitKey", "settle",
+                                    "expectNewTab", "expectResponsePattern", "expectResponseStatus", "expectTimeout"]
+                guard present("selector"), (args["clearFirst"]?.boolValue == true || args["verifyOnly"]?.boolValue == true),
+                      args["native"]?.boolValue != true, args["requireHidden"]?.boolValue != true,
+                      (try optionalInt("frameId", in: args) ?? 0) == 0, !incompatible.contains(where: present) else {
+                    throw ToolInputError("Editor replacement requires clearFirst=true and a top-frame CSS selector alone. Native, hidden, readiness, submit and event options are unavailable.")
+                }
+            }
+            if present("uid") && present("selector") { throw ToolInputError("Choose uid or selector") }
+            if args["strict"]?.boolValue == true && args["native"]?.boolValue == true {
+                throw ToolInputError("Strict text verification requires synthetic typing")
+            }
+        case "wait":
+            try requireOne(["seconds", "selector", "text", "urlContains", "responsePattern", "networkIdleMs", "newTab"])
+            if let idle = try optionalInt("networkIdleMs", in: args) {
+                let timeout = try optionalNumber("timeout", in: args) ?? 10
+                guard (100...10_000).contains(idle), Double(idle) < timeout * 1000 else {
+                    throw ToolInputError("networkIdleMs must be 100 to 10000 milliseconds and shorter than timeout")
+                }
+            }
+            if present("newTab") && args["newTab"]?.boolValue != true { throw ToolInputError("newTab must be true") }
+            if present("frameId") && !present("selector") && !present("text") {
+                throw ToolInputError("frameId requires selector or text")
+            }
+            if let pattern = args["responsePattern"]?.stringValue {
+                guard !pattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw ToolInputError("responsePattern must not be empty")
+                }
+                _ = try validatedFilterPattern(pattern, name: "responsePattern")
+                if let status = try optionalInt("responseStatus", in: args), !(0...599).contains(status) {
+                    throw ToolInputError("responseStatus must be between 0 and 599")
+                }
+                if let after = args["after"]?.stringValue { try validateNetworkCursor(after, resource: false) }
+            } else if present("responseStatus") || present("after") {
+                throw ToolInputError("responseStatus and after require responsePattern")
+            }
+            if present("state") && !present("selector") { throw ToolInputError("state requires selector") }
+            if selectorAssertions.contains(where: present) {
+                try requireOne(selectorAssertions)
+                guard present("selector"), !present("state") else {
+                    throw ToolInputError("A selector assertion requires selector and replaces state")
+                }
+                if let count = try optionalInt("expectCount", in: args), !(0...10_000).contains(count) {
+                    throw ToolInputError("expectCount must be between 0 and 10000")
+                }
+            }
+        default: break
+        }
     }
 
     /// `close_tab` and `select_tab` act on one named tab and have no selected-tab
@@ -192,6 +496,9 @@ extension SafariMCPServer {
 
         var fields: [String: String] = [:]
         for (selector, value) in object {
+            guard !selector.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw ToolInputError("fields contains an empty selector")
+            }
             if let string = value.stringValue { fields[selector] = string }
             else if let int = value.intValue { fields[selector] = String(int) }
             else if let double = value.doubleValue { fields[selector] = String(double) }
@@ -223,11 +530,34 @@ extension SafariMCPServer {
         if try optionalBool("newWindow", in: args) == true {
             params["newWindow"] = AnyCodable(true)
         }
+        if try optionalBool("background", in: args) == true {
+            guard params["newWindow"] == nil else { throw ToolInputError("background and newWindow cannot be combined") }
+            params["background"] = true
+        }
         return params
     }
 
     nonisolated static func selectTabParams(_ args: [String: Value]) throws -> [String: AnyCodable] {
         var params: [String: AnyCodable] = [:]
+        if let popup = try optionalBool("newTab", in: args) {
+            let timeout = try optionalNumber("timeout", in: args) ?? 10
+            guard popup, timeout.isFinite, timeout > 0, timeout <= 30,
+                  args["adopt"] == nil, args["release"] == nil else {
+                throw ToolInputError("Use newTab=true with a 0–30 second positive timeout and no adoption or release")
+            }
+            params["timeout"] = AnyCodable(timeout)
+            if let url = try optionalString("popupUrlContains", in: args) {
+                guard (1...512).contains(url.utf8.count) else { throw ToolInputError("Use a popup URL substring of 1–512 bytes") }
+                params["popupUrlContains"] = AnyCodable(url)
+            }
+        } else if args["popupUrlContains"] != nil || args["timeout"] != nil {
+            throw ToolInputError("popupUrlContains and timeout require newTab=true")
+        }
+        if try optionalBool("adopt", in: args) == true { params["adopt"] = AnyCodable(true) }
+        if try optionalBool("release", in: args) == true {
+            guard params["adopt"] == nil else { throw ToolInputError("Choose adopt or release") }
+            params["release"] = AnyCodable(true)
+        }
         if let bringToFront = try optionalBool("bringToFront", in: args) {
             params["bringToFront"] = AnyCodable(bringToFront)
         }
@@ -238,6 +568,10 @@ extension SafariMCPServer {
         var params: [String: AnyCodable] = [:]
         if let url = try optionalString("url", in: args) {
             params["url"] = AnyCodable(try validatedNavigationURL(url))
+        }
+        if let bypass = try optionalBool("bypassCache", in: args) {
+            guard args["action"]?.stringValue == "reload" else { throw ToolInputError("bypassCache requires reload") }
+            params["bypassCache"] = AnyCodable(bypass)
         }
         if let action = try optionalString("action", in: args) {
             guard allowedNavActions.contains(action) else {
@@ -254,9 +588,44 @@ extension SafariMCPServer {
         var params: [String: AnyCodable] = [:]
         if let format = try optionalString("format", in: args) {
             guard allowedPageFormats.contains(format) else {
-                throw ToolInputError("Invalid page format: \(format). Use text, html, or snapshot.")
+                throw ToolInputError("Invalid page format: \(format). Use \(allowedPageFormats.sorted().joined(separator: ", ")).")
+            }
+            if format == "frames", try optionalInt("frameId", in: args) != nil {
+                throw ToolInputError("frames describes the entire tab")
             }
             params["format"] = AnyCodable(format)
+        }
+        if let details = try optionalBool("details", in: args) {
+            guard ["metadata", "frames", "css", "style"].contains(args["format"]?.stringValue ?? "") else {
+                throw ToolInputError("details requires metadata, frames, css or style")
+            }
+            params["details"] = AnyCodable(details)
+        }
+        if let raw = args["properties"], raw != .null {
+            guard args["format"] == "style", args["details"] != true, let items = raw.arrayValue, (1...32).contains(items.count) else {
+                throw ToolInputError("Use 1 to 32 CSS properties with format style and omit details")
+            }
+            let names = items.compactMap(\.stringValue)
+            guard names.count == items.count, Set(names).count == names.count, names.allSatisfy({
+                !$0.isEmpty && $0.utf8.count <= 80 && !$0.hasPrefix("--") && $0.lowercased() != "content"
+                    && $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+            }) else { throw ToolInputError("Use distinct CSS property names. Custom properties and generated content are unavailable.") }
+            params["properties"] = AnyCodable(names)
+        }
+        if let filter = try optionalString("filter", in: args) {
+            guard args["format"] == "links", (1...256).contains(filter.utf8.count) else {
+                throw ToolInputError("filter requires links and 1 to 256 UTF-8 bytes")
+            }
+            params["filter"] = AnyCodable(filter)
+        }
+        let selector = try optionalString("selector", in: args)
+        if let format = args["format"]?.stringValue, ["style", "options"].contains(format) {
+            guard let selector, !selector.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw ToolInputError("\(format) requires selector")
+            }
+            params["selector"] = AnyCodable(selector)
+        } else if selector != nil {
+            throw ToolInputError("read_page selector requires format style or options")
         }
         if let maxChars = try optionalPositiveInt("maxChars", in: args, maximum: maxPageChars) {
             params["maxChars"] = AnyCodable(maxChars)
@@ -269,6 +638,10 @@ extension SafariMCPServer {
 
     nonisolated static func snapshotParams(_ args: [String: Value]) throws -> [String: AnyCodable] {
         var params: [String: AnyCodable] = [:]
+        if let interactive = args["interactive"]?.boolValue { params["interactive"] = AnyCodable(interactive) }
+        for key in ["selector", "revision"] {
+            if let value = try optionalString(key, in: args) { params[key] = AnyCodable(value) }
+        }
         if let maxNodes = try optionalPositiveInt("maxNodes", in: args, maximum: maxSnapshotNodes) {
             params["maxNodes"] = AnyCodable(maxNodes)
         }
@@ -277,7 +650,15 @@ extension SafariMCPServer {
 
     nonisolated static func findParams(_ args: [String: Value]) throws -> [String: AnyCodable] {
         var params: [String: AnyCodable] = [:]
-        for key in ["selector", "text", "role"] {
+        if let unique = args["unique"]?.boolValue { params["unique"] = AnyCodable(unique) }
+        if let details = try optionalBool("details", in: args) { params["details"] = AnyCodable(details) }
+        if let limit = try optionalInt("limit", in: args) {
+            guard (1...50).contains(limit), args["unique"] != true else {
+                throw ToolInputError("Use a limit of 1 to 50 or require a unique match")
+            }
+            params["limit"] = AnyCodable(limit)
+        }
+        for key in ["selector", "text", "role", "name"] {
             if let value = try optionalString(key, in: args) { params[key] = AnyCodable(value) }
         }
         return params
@@ -293,6 +674,8 @@ extension SafariMCPServer {
 
     nonisolated static func readConsoleParams(_ args: [String: Value]) throws -> [String: AnyCodable] {
         var params: [String: AnyCodable] = [:]
+        if let after = try optionalString("after", in: args) { params["after"] = AnyCodable(after) }
+        if let count = try optionalPositiveInt("maxResults", in: args, maximum: 1000) { params["maxResults"] = AnyCodable(count) }
         if let level = try optionalString("level", in: args) {
             guard allowedConsoleLevels.contains(level) else {
                 throw ToolInputError("Invalid console level: \(level). Use all, log, warn, error, info, or debug.")
@@ -306,13 +689,52 @@ extension SafariMCPServer {
         return params
     }
 
+    private nonisolated static func validateNetworkCursor(_ after: String, resource: Bool) throws {
+        if after == "start" || after == "latest" { return }
+        let stream = resource ? "r" : "n"
+        guard after.utf8.count <= 52,
+              after.range(of: "^[a-z0-9]{1,32}\\.\(stream)\\.[0-9]{1,16}\\z", options: .regularExpression) != nil else {
+            throw ToolInputError("after must be start, latest or a cursor for this network stream")
+        }
+    }
+
     nonisolated static func readNetworkParams(_ args: [String: Value]) throws -> [String: AnyCodable] {
         var params: [String: AnyCodable] = [:]
+        if let seconds = try optionalInt("headerSeconds", in: args) {
+            guard (0...300).contains(seconds), args["after"] == "latest",
+                  ["requestId","type","clear","maxResults","urlPattern","status","details"].allSatisfy({ args[$0] == nil }) else {
+                throw ToolInputError("Use headerSeconds from 0 to 300 with after=latest, without filters or read options")
+            }
+            params["headerSeconds"] = AnyCodable(seconds)
+        }
+        if let details = try optionalBool("details", in: args) { params["details"] = AnyCodable(details) }
+        if let id = try optionalString("requestId", in: args) {
+            let resource = id.contains(".r.")
+            try validateNetworkCursor(id, resource: resource)
+            guard let dot = id.lastIndex(of: "."), let number = Int(id[id.index(after:dot)...]),
+                  (1...9_007_199_254_740_991).contains(number), String(number) == id[id.index(after:dot)...],
+                  ["after","type","clear","maxResults","urlPattern","status"].allSatisfy({ args[$0] == nil }),
+                  args["details"] != false else {
+                throw ToolInputError("Use one record cursor as requestId without other network filters")
+            }
+            // Resume from the immediate predecessor. A gap or older worker
+            // can return a different row, so verify the exact ID on receipt.
+            params["after"] = AnyCodable(String(id[...dot]) + String(number - 1))
+            params["type"] = AnyCodable(resource ? "resource" : "all")
+            params["maxResults"] = AnyCodable(1)
+            params["details"] = AnyCodable(true)
+            return params
+        }
         if let type = try optionalString("type", in: args) {
             guard allowedNetworkTypes.contains(type) else {
                 throw ToolInputError("Invalid network type: \(type). Use all, xhr, fetch, or resource.")
             }
             params["type"] = AnyCodable(type)
+        }
+        if let after = try optionalString("after", in: args) {
+            try validateNetworkCursor(after, resource: args["type"]?.stringValue == "resource")
+            guard args["clear"]?.boolValue != true else { throw ToolInputError("Cursor reads cannot clear network history") }
+            params["after"] = AnyCodable(after)
         }
         if let urlPattern = try optionalString("urlPattern", in: args) {
             params["urlPattern"] = AnyCodable(try validatedFilterPattern(urlPattern, name: "urlPattern"))
@@ -332,9 +754,40 @@ extension SafariMCPServer {
 
     // MARK: Window
 
+    nonisolated static let viewportSizes: [String: (width: Int, height: Int)] = [
+        "phone": (390, 844), "tablet": (768, 1024), "desktop": (1280, 720),
+    ]
+
     nonisolated static func resizeWindowParams(_ args: [String: Value]) throws -> [String: AnyCodable] {
+        let device = try optionalString("device", in: args)
+        let outer = ["width", "height"]
+        let viewport = ["viewportWidth", "viewportHeight"]
+        let hasOuter = outer.contains { args[$0] != nil && args[$0] != .null }
+        let hasViewport = viewport.contains { args[$0] != nil && args[$0] != .null }
+        if let restore = try optionalBool("restore", in: args) {
+            guard restore, !hasOuter, !hasViewport, device == nil, args["measureInsets"] == nil else {
+                throw ToolInputError("Use restore=true without dimensions, device or measureInsets")
+            }
+            return ["restore": AnyCodable(true)]
+        }
+        if let insets = try optionalBool("measureInsets", in: args) {
+            guard insets, !hasOuter, !hasViewport, device == nil else {
+                throw ToolInputError("Use measureInsets=true without dimensions or device")
+            }
+            return ["measureInsets": AnyCodable(true)]
+        }
+        guard [hasOuter, hasViewport, device != nil].filter({ $0 }).count <= 1 else {
+            throw ToolInputError("Use width and height, viewportWidth and viewportHeight, or a device preset separately.")
+        }
+        if let device {
+            guard let size = viewportSizes[device] else {
+                throw ToolInputError("Unknown device. Choose phone, tablet or desktop.")
+            }
+            return ["viewportWidth": AnyCodable(size.width), "viewportHeight": AnyCodable(size.height),
+                    "device": AnyCodable(device)]
+        }
         var params: [String: AnyCodable] = [:]
-        for key in ["width", "height"] {
+        for key in hasViewport ? viewport : outer {
             guard let size = try optionalInt(key, in: args) else {
                 throw ToolInputError("\(key) is required: a positive integer of at most \(maxWindowDimension)")
             }
@@ -352,7 +805,26 @@ extension SafariMCPServer {
     /// A single label is refused, except `localhost`, so a public suffix such as
     /// `com` cannot clear every site under it.
     nonisolated static func clearCookiesParams(_ args: [String: Value]) throws -> [String: AnyCodable] {
-        guard let raw = try optionalString("domain", in: args) else {
+        guard Set(args.keys).isSubset(of: ["domain", "target", "host", "tabId"]) else {
+            throw ToolInputError("Choose domain, host or target, with optional tabId.")
+        }
+        let host = args["host"]?.objectValue
+        if args["host"] != nil {
+            guard args["domain"] == nil, args["target"] == nil, let host,
+                  Set(host.keys).isSubset(of: ["domain", "confirm", "pageRoot"]),
+                  host["pageRoot"] == nil || host["pageRoot"] == true, host["confirm"]?.boolValue == true else {
+                throw ToolInputError("Use host alone with domain and confirm=true to expire host-only cookies.")
+            }
+        }
+        let target = args["target"]?.objectValue
+        if args["target"] != nil {
+            guard args["domain"] == nil, let target,
+                  Set(target.keys) == ["domain", "name", "path", "hostOnly", "confirm"],
+                  target["confirm"]?.boolValue == true else {
+                throw ToolInputError("Use target alone with domain, name, path, hostOnly and confirm=true.")
+            }
+        }
+        guard let raw = try optionalString("domain", in: host ?? target ?? args) else {
             throw ToolInputError("domain is required: a bare hostname such as idp.example.com")
         }
         let domain = raw.lowercased()
@@ -368,7 +840,30 @@ extension SafariMCPServer {
         else {
             throw ToolInputError("Invalid domain: \(raw). Use a bare hostname such as idp.example.com, with no scheme, port, path or leading dot.")
         }
-        return ["domain": AnyCodable(domain)]
+        if host != nil {
+            guard raw.utf8.allSatisfy({ $0 < 128 }) else { throw ToolInputError("Use an ASCII hostname.") }
+            var fields = ["domain": AnyCodable(domain), "confirm": AnyCodable(true)]
+            if host?["pageRoot"] == true { fields["pageRoot"] = AnyCodable(true) }
+            return ["host": AnyCodable(fields)]
+        }
+        guard let target else { return ["domain": AnyCodable(domain)] }
+        func valid(_ value: String, extra: String) -> Bool {
+            value.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || extra.contains($0)) }
+        }
+        guard raw.utf8.allSatisfy({ $0 < 128 }),
+              let name = target["name"]?.stringValue, (1...256).contains(name.utf8.count),
+              valid(name, extra: "!#$%&'*+-.^_`|~"),
+              let path = target["path"]?.stringValue, path.hasPrefix("/"), path.utf8.count <= 1024,
+              valid(path, extra: "/._~!$&'()*+,=:@-"), !path.contains("//"),
+              !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }),
+              let hostOnly = target["hostOnly"]?.boolValue else {
+            throw ToolInputError("Use an ASCII cookie name, literal absolute cookie path and boolean hostOnly.")
+        }
+        // An older extension requires a top-level domain. Never send one for an exact request.
+        return ["target": AnyCodable([
+            "domain": AnyCodable(domain), "name": AnyCodable(name), "path": AnyCodable(path),
+            "hostOnly": AnyCodable(hostOnly), "confirm": AnyCodable(true),
+        ])]
     }
 
     // MARK: Action options
@@ -430,6 +925,10 @@ extension SafariMCPServer {
 
     // MARK: Waiting
 
+    nonisolated static let selectorAssertions = [
+        "expectCount", "expectText", "expectValue", "expectChecked", "expectEnabled", "expectVisible"
+    ]
+
     /// The two things `wait` can do: sleep, or poll for a condition.
     enum WaitRequest: Equatable {
         case duration(seconds: Double)
@@ -479,6 +978,9 @@ extension SafariMCPServer {
             throw ToolInputError("Invalid URL or disallowed scheme. Only http, https, about, and file are allowed.")
         }
         if scheme.lowercased() == "file" {
+            if let policy = ClientPolicy.current, policy.mode != .personal || policy.uploadRoot != nil || policy.artifactRoot != nil {
+                throw ToolInputError("File navigation is disabled by the launch policy")
+            }
             return try validatedFileURL(normalized, protectedRoots: protectedRoots)
         }
         guard URL(string: normalized) != nil else {
