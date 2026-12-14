@@ -22,6 +22,7 @@ class ViewController: NSViewController, WKNavigationDelegate, WKScriptMessageHan
         self.webView.navigationDelegate = self
 
         self.webView.configuration.userContentController.add(self, name: "controller")
+        self.webView.configuration.userContentController.addScriptMessageHandler(SetupBridge(), contentWorld: .page, name: "setups")
 
         // A bundle missing its page was damaged after it was built. A force
         // unwrap would crash on launch with nothing said about why, so the window
@@ -75,7 +76,7 @@ class ViewController: NSViewController, WKNavigationDelegate, WKScriptMessageHan
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let action = message.body as? String else { return }
+        guard SetupBridge.bundled(message), let action = message.body as? String else { return }
 
         switch action {
         case "open-preferences":

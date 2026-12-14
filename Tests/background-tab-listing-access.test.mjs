@@ -359,6 +359,21 @@ test("tabs_create reports the URL it was given but withholds the title of a site
     assert.equal(reached.access, "granted");
 });
 
+test("private and managed tabs never return redirect metadata from a cached grant", async () => {
+    const harness = loadBackground();
+    await harness.evaluate("ensureTabAccess(1)");
+    for (const incognito of [false, true]) {
+        harness.evaluate(`waitForTabLoad = async (id) => ({
+            id, incognito: ${incognito}, url: "https://granted.example/private", title: "Secret"
+        })`);
+        const created = await harness.evaluate(`handleTabsCreate({ managed: ${!incognito}, url: "https://untouched.example/new" })`);
+        assert.equal(created.url, "https://untouched.example/new");
+        assert.equal(created.access, "unknown");
+        assert.equal("title" in created, false);
+        assert.equal("navigatedTo" in created, false);
+    }
+});
+
 test("tabs_create with no URL withholds the homepage the browser chose, as a listing would", async () => {
     // The caller named no address, so the one that comes back is the user's
     // homepage: browsing history of a kind, on a site nothing has reached.
@@ -618,7 +633,7 @@ test("contentReady ignores subframes, non-tab senders, and opaque origins", asyn
     assert.equal(harness.stored.grantedOrigins, undefined);
 });
 
-test("a site learned in a private window counts as granted but is never stored", async () => {
+test("private access is withheld in listings and never persisted", async () => {
     const harness = loadBackground();
 
     harness.sendMessage(
@@ -626,8 +641,8 @@ test("a site learned in a private window counts as granted but is never stored",
         { tab: { id: 7, incognito: true }, frameId: 0, url: "https://private.example/notes" }
     );
     let tabs = await listing(harness);
-    assert.equal(tabs.get(7).access, "granted");
-    assert.equal(tabs.get(7).url, "https://private.example/notes");
+    assert.equal(tabs.get(7).access, "unknown");
+    assert.equal(tabs.get(7).url, undefined);
 
     // A call reaching another site from a private window is kept out the same way,
     // while one from a normal window is stored as before.
@@ -653,7 +668,7 @@ test("a call that reaches a site from a private window stores nothing about it",
     await harness.evaluate("ensureTabAccess(7)");
 
     const tabs = await listing(harness);
-    assert.equal(tabs.get(7).access, "granted");
+    assert.equal(tabs.get(7).access, "unknown");
     assert.equal(harness.stored.grantedOrigins, undefined);
 });
 
@@ -689,7 +704,7 @@ test("a site refused from a private window is forgotten everywhere", async () =>
     );
 
     const tabs = await listing(harness);
-    assert.equal(tabs.get(7).access, "not_granted");
+    assert.equal(tabs.get(7).access, "unknown");
     assert.deepEqual(harness.stored.grantedOrigins, ["https://other.example"]);
 });
 

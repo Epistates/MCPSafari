@@ -20,8 +20,10 @@
  * come back after its socket closed (see "Traces a server leaves behind").
  *
  * @type {Map<number, {ws: WebSocket|null, state: string, attempts: number, manual: boolean, lastConnected: number,
+ *   mismatch?: {extension: number, server: number|null},
  *   token?: string, disconnectedAt?: number, instance?: {name: string|null, folder: string|null}|null,
  *   client?: {name: string, version: string|null}|null, traces: Map<string, number>,
+ *   receipts?: Map<string, {operationId: string, state: string, tabId: number|null}>,
  *   leftTracesTimer: ReturnType<typeof setTimeout>|null}>}
  */
 const connections = new Map();
@@ -48,13 +50,50 @@ const pinnedTabs = new Map();
  *
  * Every other tab is the user's, or may be, and closing one throws away
  * whatever they typed there and haven't saved. Nothing else records who opened
- * a tab, so this is the record: each tab `tabs_create` made, whichever server
- * asked. It is not kept per server: the user is the one it protects, and a tab
- * any agent opened holds nothing of theirs.
+ * a tab. A separate run fingerprint prevents another client that shares
+ * this profile from taking over a tab in use.
  *
  * @type {Set<number>}
  */
 const agentTabs = new Set();
+const tabOwners = new Map();
+// Keep the lease identity off content-script, page and result objects.
+// A pin remains tied to a single connection even on workspace resume.
+const workspaceOwners = new WeakMap();
+async function ownerForPort(port, params = undefined) {
+    const workspace = workspaceOwners.get(params);
+    if (workspace) return workspace;
+    return (await serverRunFingerprint(port)) ?? "port-" + port;
+}
+
+function ownershipFailure() {
+    return Object.assign(new Error("This tab belongs to another server run or is outside this client's scope. Use tabs_create to open your own tab."),
+        { code: "tab_not_owned", retryable: false, recoveryAction: "call_tabs_context" });
+}
+
+// The bridge opts in per request. Keep this allowlist separate from the
+// dispatch tables so adding a tool never enables it in background-only mode.
+const PASSIVE_ACTIONS = new Set([
+    "identify", "ping", "lookup_receipt", "tabs_query", "select_tab",
+    "snapshot", "find", "read_page", "get_page_text", "wait", "read_console", "read_network",
+]);
+
+function assertBackgroundAction(action, params) {
+    if (!PASSIVE_ACTIONS.has(action) || params.clear || params.clearIds || params.headerSeconds != null || params.transfer
+        || params.expectNewTab || params.expectResponsePattern != null
+        || params.expectResponseStatus != null || params.expectTimeout != null
+        || (action === "select_tab" && (params.bringToFront !== false || params.adopt || params.release))
+        || (action === "wait" && (params.urlContains || params.responsePattern || params.networkIdleMs != null || params.newTab))) {
+        throw Object.assign(new Error("Background-only mode permits passive reads and selection with bringToFront=false."),
+            { code: "policy_denied", retryable: false, recoveryAction: "fix_input" });
+    }
+}
+
+function passiveReadUnavailable() {
+    return Object.assign(new Error("Background-only mode requires known site access and an existing, responsive content script in the requested frame."),
+        { code: "background_unavailable", retryable: false, recoveryAction: "ask_user" });
+}
+
 // Safari runs a separate instance of this extension per profile, each with its own
 // background page reading the same tokens. Without an identity in the handshake every
 // instance looks like the same client, and the server evicts whichever one connected
@@ -69,7 +108,7 @@ const staleTokensByPort = new Map();
 // the token: it is stored with the pin, and a digest says "the same run" without
 // being a way to authenticate as it. Null when there is no token for the port.
 async function serverRunFingerprint(port) {
-    const token = authTokensByPort.get(port);
+    const token = connections.get(port)?.token ?? authTokensByPort.get(port);
     if (!token) return null;
     const digest = await crypto.subtle.digest("SHA-256", utf8(`mcpsafari-pin|${port}|${token}`));
     return base64UrlEncode(new Uint8Array(digest).slice(0, 12));
@@ -80,6 +119,7 @@ function toolErrorFromResponse(response) {
     error.code = typeof response.errorCode === "string"
         ? response.errorCode
         : "extension_error";
+    if (error.code === "input_not_applied" && Array.isArray(response.data?.fields)) Object.assign(error, { details: { fields: response.data.fields } });
     error.retryable = response.retryable === true;
     error.recoveryAction = typeof response.recoveryAction === "string"
         ? response.recoveryAction
@@ -422,6 +462,8 @@ const tabAccessProbesInFlight = new Map();
 // raises Safari's dialog when there is no decision yet, which is wanted: the
 // user cannot answer a question nobody asked.
 async function ensureTabAccess(tabId) {
+    if (blockedHosts === null) await requireSiteRules();
+    if (blockedHosts.size) await checkAutomationTab(tabId);
     const cached = tabAccessProbes.get(tabId);
     if (cached && Date.now() - cached.at < PERMISSION_CACHE_MS) {
         if (cached.error) throw cached.error;
@@ -444,6 +486,7 @@ async function probeAccess(tabId) {
     // afterwards returns nothing and the refusal cannot name the site it is
     // about. Measured against real Safari, which is the only place this shows.
     const { origin, privateWindow } = await siteOfTab(tabId);
+    if (siteBlocked(origin)) throw siteRuleError();
 
     let refusal = null;
     try {
@@ -534,6 +577,7 @@ const privateOnlyOrigins = new Set();
 const refusalsDuringLoads = new Set();
 
 function rememberOriginAccess(origin, granted, privateWindow = false) {
+    if (granted && blockedHosts?.size && siteBlocked(origin)) return;
     if (!origin) return;
     if (!granted) {
         for (const refused of refusalsDuringLoads) refused.add(origin);

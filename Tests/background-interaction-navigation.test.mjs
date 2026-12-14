@@ -25,6 +25,7 @@ function loadBackground({ onMessage, url = OLD_URL } = {}) {
     let timers = [];
     let nextTimer = 1;
     const listeners = [];
+    const created = new Set();
     const sent = [];
     const tabs = new Map([
         [1, { id: 1, active: true, windowId: 1, url, title: "Results", status: "complete" }],
@@ -55,13 +56,17 @@ function loadBackground({ onMessage, url = OLD_URL } = {}) {
             sendMessage: async (tabId, message, options) => {
                 // Asked before an action that must not run twice, and answered
                 // by any page that has the content script.
-                if (message.action === "ping") return { data: { ready: true }, error: null };
+                if (message.action === "ping") return { data: { ready: true, generation: 3 }, error: null };
                 sent.push({ tabId, message, at: clock.now, loading: tabs.get(tabId).status === "loading" });
                 return onMessage
                     ? onMessage(message, harness, options)
                     : { data: "Clicked <a>", error: null };
             },
             update: async () => {},
+            onCreated: {
+                addListener: (listener) => created.add(listener),
+                removeListener: (listener) => created.delete(listener),
+            },
             onUpdated: {
                 addListener: (listener) => listeners.push(listener),
                 removeListener: (listener) => {
@@ -97,7 +102,7 @@ function loadBackground({ onMessage, url = OLD_URL } = {}) {
     vm.runInContext(source, context);
     // The background registers listeners of its own at load; only the ones a
     // request adds and fails to remove are of interest.
-    const loadedListeners = listeners.length;
+    const loadedListeners = listeners.length + created.size;
 
     const harness = {
         sent,
@@ -129,7 +134,10 @@ function loadBackground({ onMessage, url = OLD_URL } = {}) {
             clock.now = end;
             await flush();
         },
-        listenerCount: () => listeners.length - loadedListeners,
+        createTab(tab) {
+            for (const listener of [...created]) listener(tab);
+        },
+        listenerCount: () => listeners.length + created.size - loadedListeners,
         evaluate: (expression) => vm.runInContext(expression, context),
         request(action, params = {}) {
             const outcome = { done: false, response: null };
@@ -457,7 +465,7 @@ test("a click on a tab with no content script injects it and is delivered exactl
         };
         browser.tabs.sendMessage = async (tabId, message) => {
             if (!__listening) return undefined;
-            if (message.action === "ping") return { data: { ready: true }, error: null };
+            if (message.action === "ping") return { data: { ready: true, generation: 3 }, error: null };
             if (message.action === "click") __clicks += 1;
             return { data: "Clicked <a>", error: null };
         };
@@ -810,4 +818,288 @@ test("a timed wait that a navigation interrupts is sent again for the time that 
     const waitsSent = harness.sent.filter((entry) => entry.message.action === "wait");
     assert.equal(waitsSent[1].message.params.seconds, 3);
     assert.equal(wait.response.success, true);
+});
+
+test("dispatch settling returns without waiting for a possible navigation", async () => {
+    const harness = loadBackground({ onMessage: async () => ({ data: "Clicked", error: null }) });
+    const click = harness.request("click", { selector: "button", settle: "dispatch" });
+    await harness.advance(1);
+    assert.equal(click.done, true);
+    assert.equal(click.response.data, "Clicked");
+});
+
+test("a URL wait matches SPA changes without revealing a redacted query value", async () => {
+    const harness = loadBackground();
+    const route = harness.request("wait", { urlContains: "/dashboard", timeout: 1 });
+    const secret = harness.request("wait", { urlContains: "withheld", timeout: 1 });
+    const url = "https://ok.example/dashboard?access_token=withheld";
+    harness.later(50, () => harness.emit({ url }, { url }));
+    await harness.advance(1100);
+    assert.equal(route.response.data, "URL matched");
+    assert.equal(secret.response.errorCode, "wait_timeout");
+});
+
+test("an observed action catches a synchronous popup only with a verified opener", async () => {
+    for (const action of ["click", "type_text", "press_key", "form_input", "select_option"]) {
+        const harness = loadBackground({ onMessage(message, h) {
+            assert.equal(message.frameId, 0);
+            assert.equal(message.observation, undefined);
+            assert.equal(message.params.expectNewTab, undefined);
+            h.createTab({ id: 3, windowId: 1 });
+            h.createTab({ id: 4, windowId: 1, openerTabId: 2 });
+            h.createTab({ id: 5, windowId: 1, openerTabId: 1, incognito: true });
+            h.createTab({ id: 6, windowId: 1, openerTabId: 1, url: "https://private.example/" });
+            return { data: { changed: true }, error: null };
+        } });
+        const outcome = harness.request(action, { expectNewTab: true });
+        await harness.advance(WINDOW_MS);
+        assert.deepEqual(JSON.parse(outcome.response.data), {
+            action: { changed: true },
+            observation: { kind: "new_tab", newTabId: 6, openerVerified: true, verified: true },
+        });
+        assert.equal(harness.sent.length, 1);
+        assert.equal(harness.listenerCount(), 0);
+    }
+});
+
+test("a popup with no opener does not verify a click, and action timeouts release all observers", async () => {
+    for (const hang of [false, true]) {
+        const harness = loadBackground({ onMessage(message, h) {
+            h.createTab({ id: 3, windowId: 1 });
+            return hang ? new Promise(() => {}) : { data: "Clicked", error: null };
+        } });
+        const outcome = harness.request("click", { expectNewTab: true, expectTimeout: 1 });
+        await harness.advance(1000);
+        assert.equal(outcome.response.errorCode, "outcome_unverified");
+        assert.equal(outcome.response.retryable, false);
+        assert.match(outcome.response.error, /may already have run/);
+        assert.equal(harness.sent.length, 1);
+        assert.equal(harness.listenerCount(), 0);
+    }
+});
+
+test("a blocked observed action never dispatches if the page becomes ready after timeout", async () => {
+    const harness = loadBackground();
+    harness.evaluate("ensureListener = () => delay(1500)");
+    const outcome = harness.request("click", { expectNewTab: true, expectTimeout: 1 });
+    await harness.advance(1000);
+    assert.equal(outcome.response.errorCode, "wait_timeout");
+    assert.match(outcome.response.error, /No action was sent/);
+    assert.equal(harness.listenerCount(), 0);
+    await harness.advance(2000);
+    assert.equal(harness.sent.length, 0);
+    assert.equal(harness.listenerCount(), 0);
+});
+
+test("observations do not replay a lost send or mask an explicit action refusal", async () => {
+    for (const refusal of [true, false]) {
+        const harness = loadBackground({ onMessage() {
+            if (refusal) return { error: "missing", errorCode: "target_not_found" };
+            throw new Error("Receiving end does not exist");
+        } });
+        const outcome = harness.request("click", { expectNewTab: true });
+        await harness.advance(0);
+        assert.equal(outcome.response.errorCode, refusal ? "target_not_found" : "outcome_unverified");
+        assert.equal(harness.sent.length, 1);
+        assert.equal(harness.listenerCount(), 0);
+    }
+});
+
+function journalPage(cursor, rows = [], gap = false) {
+    return { data: [{ cursor, count: rows.length, more: false, gap, evicted: 0 }, ...rows], error: null };
+}
+
+test("an observed click checkpoints before dispatch and matches only a redacted response URL", async () => {
+    let clicked = false;
+    const harness = loadBackground({ onMessage(message) {
+        if (message.action === "click") {
+            clicked = true;
+            return { data: "Clicked", error: null };
+        }
+        assert.equal(message.params.after, clicked ? "doc.n.1" : "latest");
+        assert.equal(message.params.expectResponsePattern, undefined);
+        assert.deepEqual([...message.params.permittedOrigins], ["https://ok.example"]);
+        return clicked ? journalPage("doc.n.3", [
+            { type: "xhr", cursor: "doc.n.2", url: "https://ok.example/orders?token=SECRET", status: 403 },
+            { type: "fetch", cursor: "doc.n.3", url: "https://ok.example/orders?token=SECRET", status: 201 },
+        ]) : journalPage("doc.n.1");
+    } });
+    const outcome = harness.request("click", {
+        expectResponsePattern: "redacted", expectResponseStatus: 201, permittedOrigins: ["https://ok.example"],
+    });
+    await harness.advance(WINDOW_MS);
+    assert.deepEqual(harness.sent.map((row) => row.message.action), ["get_network_requests", "click", "get_network_requests"]);
+    const { action, observation } = JSON.parse(outcome.response.data);
+    assert.equal(action, "Clicked");
+    assert.equal(observation.kind, "response");
+    assert.equal(observation.response.status, 201);
+    assert.equal(observation.cursor, "doc.n.3");
+    assert.equal(observation.source, "page");
+    assert.equal(observation.verified, true);
+    assert.doesNotMatch(outcome.response.data, /SECRET/);
+    assert.equal(harness.listenerCount(), 0);
+});
+
+test("a missing checkpoint prevents mutation and history loss after dispatch reports uncertainty", async () => {
+    const row = { type: "fetch", url: "https://ok.example/orders", status: 201, cursor: "doc.n.2" };
+    for (const next of [
+        null, journalPage("doc.n.2", [row], true), journalPage("doc.n.1", [{ ...row, cursor: "doc.n.1" }]),
+        journalPage("new.n.2", [{ ...row, cursor: "new.n.2" }]), journalPage("doc.n.2", []),
+    ]) {
+        const harness = loadBackground({ onMessage(message) {
+            if (message.action === "click") return { data: "Clicked", error: null };
+            if (!next) return { data: [{ stale: true }], error: null };
+            return message.params.after === "latest" ? journalPage("doc.n.1") : next;
+        } });
+        const outcome = harness.request("click", { expectResponsePattern: "orders" });
+        await harness.advance(WINDOW_MS);
+        assert.equal(outcome.response.errorCode, next ? "outcome_unverified" : "network_cursor_lost");
+        assert.equal(harness.sent.filter(({ message }) => message.action === "click").length, next ? 1 : 0);
+        assert.equal(harness.listenerCount(), 0);
+    }
+});
+
+test("invalid or unsupported expectations reject before mutation", async () => {
+    for (const params of [
+        { frameId: 2 }, { uid: "f1e1" }, { native: true }, { expectTimeout: 21 }, { expectResponsePattern: "orders" },
+        { expectNewTab: false, expectResponsePattern: "a*" }, { expectResponseStatus: 201 },
+    ]) {
+        const harness = loadBackground();
+        const outcome = harness.request("click", { expectNewTab: true, ...params });
+        await harness.advance(0);
+        assert.equal(outcome.response.errorCode, "invalid_input");
+        assert.equal(harness.sent.length, 0);
+        assert.equal(harness.listenerCount(), 0);
+    }
+});
+
+test("one tab cannot attribute the same popup to two simultaneous actions", async () => {
+    const harness = loadBackground();
+    const first = harness.request("click", { expectNewTab: true });
+    const competing = harness.request("click", { expectNewTab: true });
+    const other = harness.request("click", { tabId: 2, expectNewTab: true });
+    await harness.advance(0);
+    assert.equal(competing.response.errorCode, "observation_busy");
+    assert.deepEqual(harness.sent.map(({ tabId }) => tabId), [1, 2]);
+    harness.createTab({ id: 5, windowId: 1, openerTabId: 2 });
+    harness.createTab({ id: 6, windowId: 1, openerTabId: 1 });
+    await harness.advance(WINDOW_MS);
+    assert.equal(JSON.parse(first.response.data).observation.newTabId, 6);
+    assert.equal(JSON.parse(other.response.data).observation.newTabId, 5);
+    assert.equal(harness.listenerCount(), 0);
+    assert.equal(harness.evaluate("observedActionTabs.size"), 0);
+});
+
+test("a delayed network checkpoint cannot trigger a late mutation", async () => {
+    const harness = loadBackground({
+        onMessage: (message, h) => new Promise((resolve) => h.later(2000, () => resolve(journalPage("doc.n.0")))),
+    });
+    const outcome = harness.request("click", { expectResponsePattern: "orders", expectTimeout: 1 });
+    await harness.advance(3000);
+    assert.equal(outcome.response.errorCode, "wait_timeout");
+    assert.deepEqual(harness.sent.map(({ message }) => message.action), ["get_network_requests"]);
+    assert.equal(harness.listenerCount(), 0);
+    assert.equal(harness.evaluate("observedActionTabs.size"), 0);
+});
+
+test("hidden credentials cannot satisfy a redacted-pattern wait and polling stops at its deadline", async () => {
+    const harness = loadBackground({
+        onMessage(message) {
+            if (message.action === "click") return { data: "Clicked", error: null };
+            return message.params.after === "latest" ? journalPage("doc.n.0") :
+                journalPage("doc.n.1", message.params.after === "doc.n.1" ? [] : [
+                    { type: "xhr", url: "https://ok.example/orders?token=SECRET", cursor: "doc.n.1", status: 201 },
+                ]);
+        },
+    });
+    const outcome = harness.request("click", { settle: "dispatch", expectResponsePattern: "SECRET", expectTimeout: 1 });
+    await harness.advance(1000);
+    assert.equal(outcome.response.errorCode, "outcome_unverified");
+    assert.doesNotMatch(outcome.response.error, /SECRET/);
+    assert.equal(harness.sent.filter(({ message }) => message.action === "click").length, 1);
+    const count = harness.sent.length;
+    await harness.advance(1000);
+    assert.equal(harness.sent.length, count);
+    assert.equal(harness.listenerCount(), 0);
+});
+
+test("a stale or malformed readiness answer blocks observation and dispatch", async () => {
+    for (const data of [{ ready: true }, { ready: true, generation: 2 }, { generation: 3 }, "pong"]) {
+        const harness = loadBackground();
+        harness.evaluate("browser.tabs.sendMessage = async (id, message) => message.action === 'ping' ? { data: " +
+            JSON.stringify(data) + " } : Promise.reject(new Error('unexpected send'))");
+        const result = harness.request("click", { expectNewTab: true });
+        await harness.advance(0);
+        assert.equal(result.response.errorCode, "page_needs_reload");
+        assert.equal(harness.listenerCount(), 0);
+    }
+});
+
+test("the bridge deadline bounds observed readiness, including time spent in transit", async () => {
+    const harness = loadBackground();
+    const expired = harness.request("click", { expectNewTab: true, expectDeadline: harness.clock.now - 1 });
+    await harness.advance(0);
+    assert.equal(expired.response.errorCode, "wait_timeout");
+    assert.equal(harness.sent.length, 0);
+    const deadline = harness.clock.now + 1000;
+    const pending = harness.request("click", { expectNewTab: true, expectDeadline: deadline, actionTimeout: 3 });
+    await harness.advance(1000);
+    assert.equal(harness.sent[0].message.params.actionDeadlineMs, deadline);
+    assert.equal(pending.response.errorCode, "outcome_unverified");
+    assert.equal(harness.listenerCount(), 0);
+});
+
+test("a strict click discards popup events received before the final readiness sample", async () => {
+    const harness = loadBackground({ onMessage(message, h) {
+        h.createTab({ id: 3, openerTabId: 1 });
+        return new Promise((resolve) => h.later(200, () => {
+            h.createTab({ id: 4, openerTabId: 1 });
+            resolve({ data: "Clicked", actionStartedAt: h.clock.now });
+        }));
+    } });
+    const outcome = harness.request("click", { expectNewTab: true, role: "button" });
+    await harness.advance(600);
+    assert.equal(JSON.parse(outcome.response.data).observation.newTabId, 4);
+    assert.equal(harness.listenerCount(), 0);
+});
+
+test("a strict click cannot claim a matching response that completed during target preparation", async () => {
+    const harness = loadBackground({ onMessage(message, h) {
+        if (message.action === "click") return new Promise((resolve) => h.later(200, () => {
+            resolve({ data: "Clicked", actionStartedAt: h.clock.now });
+        }));
+        if (message.params.after === "latest") return journalPage("doc.n.0");
+        const row = { type: "fetch", url: "https://ok.example/save", status: 200, timestamp: 1_000_001 };
+        return journalPage("doc.n.2", [
+            { ...row, cursor: "doc.n.1", duration: 20 }, { ...row, cursor: "doc.n.2", duration: 250 },
+        ]);
+    } });
+    const outcome = harness.request("click", { expectResponsePattern: "save", selector: "#save", actionTimeout: 2 });
+    await harness.advance(600);
+    assert.equal(JSON.parse(outcome.response.data).observation.cursor, "doc.n.2");
+    assert.equal(harness.listenerCount(), 0);
+});
+
+test("selector assertions check one frame even for zero or false", async () => {
+    for (const [options, expectedFrame] of [[{ expectCount: 0 }, 0], [{ expectVisible: false, frameId: 7 }, 7]]) {
+        const harness = loadBackground({ onMessage: async () => ({ data: { matched: true }, error: null }) });
+        const wait = harness.request("wait", { selector: "#node", ...options });
+        await harness.flush();
+        assert.ok(wait.done && wait.response.success);
+        assert.deepEqual(harness.sent.map(({ message }) => message.frameId), [expectedFrame]);
+    }
+});
+
+test("context click, ARIA selection and file paste keep distinct commands and never retry after transport failure", async () => {
+    for (const [action, params] of [["context_click", { selector: "#target" }], ["select_aria_option", { selector: "#combo", label: "One", aria: true }],
+        ["traverse_aria_options", { selector: "#combo", aria: true, traverse: true, frameId: 8 }],
+        ["paste_file", { transfer: { frameId: 4 } }]]) {
+        const harness = loadBackground({ onMessage: async () => { throw Error("Receiving end does not exist"); } });
+        const outcome = harness.request(action, params);
+        await harness.advance(WINDOW_MS + 100);
+        assert.ok(outcome.done && !outcome.response.success);
+        assert.deepEqual(harness.sent.map(({ message }) => message.action), [action]);
+        assert.equal(harness.sent[0].message.frameId, params.transfer?.frameId ?? params.frameId ?? 0);
+        if (action === "context_click") assert.equal(harness.sent[0].message.params.contextClick, true);
+    }
 });

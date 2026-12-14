@@ -122,3 +122,9 @@ test("only a home folder is shortened", () => {
     // Someone's home folder that merely starts with "Shared" is still a home.
     assert.equal(shortFolder("/Users/SharedLab/app"), "~/app");
 });
+
+test("a protocol mismatch identifies the client port and gives an upgrade action", () => {
+    const html = loadPopup().row({ port: 8092, state: "disconnected", mismatch: { extension: 3, server: 2 } });
+    assert.match(html, /extension 3, server 2/);
+    assert.match(html, /restart the MCP client using port 8092/);
+});

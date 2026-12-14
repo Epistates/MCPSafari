@@ -41,7 +41,7 @@ function loadBackground({ probe, tabUrl = "https://example.com/a/page?q=1", bloc
             query: async () => [{ id: 1, active: true, windowId: 1 }],
             get: async (id) => (blockTabsAfterProbe && probeStarted
                 ? new Promise(() => {})
-                : { id, active: true, windowId: 1, url: typeof tabUrl === "function" ? tabUrl(id) : tabUrl, title: "T" }),
+                : { id, active: true, incognito: false, windowId: 1, url: typeof tabUrl === "function" ? tabUrl(id) : tabUrl, title: "T" }),
             onUpdated: { addListener() {}, removeListener() {} },
             onRemoved: { addListener() {} },
         },
@@ -69,7 +69,7 @@ function loadBackground({ probe, tabUrl = "https://example.com/a/page?q=1", bloc
 test("a reachable site reports the origin, without the path", async () => {
     const harness = loadBackground({ probe: async () => [{ result: true }] });
 
-    const access = await harness.call("describeActiveTabAccess()");
+    const access = await harness.call('describeActiveTabAccess("https://example.com")');
 
     assert.equal(access.origin, "https://example.com");
     assert.equal(access.allowed, true);
@@ -85,13 +85,13 @@ test("the popup describes the tab the user is looking at, not one a server pinne
     });
     harness.call("pinnedTabs.set(8089, { tabId: 7, run: null })");
 
-    const access = await harness.call("describeActiveTabAccess()");
+    const access = await harness.call('describeActiveTabAccess("https://example.com")');
 
     assert.equal(access.origin, "https://example.com");
 });
 
 async function describeWhenParked(harness) {
-    const running = harness.call("describeActiveTabAccess()");
+    const running = harness.call('describeActiveTabAccess("https://example.com")');
     // Deadlines arm in sequence rather than all at once: resolving the active
     // tab has one of its own before the probe gets there. Firing at whichever
     // is armed first leaves the handler parked on the next one, so drain and
@@ -135,7 +135,7 @@ test("a refused site is not reported as still asking", async () => {
         probe: async () => { throw new Error("no access"); },
     });
 
-    const access = await harness.call("describeActiveTabAccess()");
+    const access = await harness.call('describeActiveTabAccess("https://example.com")');
 
     assert.equal(access.allowed, false);
     assert.equal(access.pending, false);
@@ -145,7 +145,7 @@ test("no active tab is survivable rather than an exception", async () => {
     const harness = loadBackground({ probe: async () => [{ result: true }] });
     harness.call("browser.tabs.query = async () => []");
 
-    const access = await harness.call("describeActiveTabAccess()");
+    const access = await harness.call('describeActiveTabAccess("https://example.com")');
 
     assert.equal(access.origin, null);
     assert.equal(access.allowed, false);

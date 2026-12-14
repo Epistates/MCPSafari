@@ -451,22 +451,22 @@ extension SafariMCPServer {
         return AXUIElementCreateApplication(safari.processIdentifier)
     }
 
-    private nonisolated static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+    nonisolated static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
         return value
     }
 
-    private nonisolated static func element(_ value: CFTypeRef?) -> AXUIElement? {
+    nonisolated static func element(_ value: CFTypeRef?) -> AXUIElement? {
         guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         return unsafeDowncast(value, to: AXUIElement.self)
     }
 
-    private nonisolated static func string(_ element: AXUIElement, _ name: String) -> String? {
+    nonisolated static func string(_ element: AXUIElement, _ name: String) -> String? {
         attribute(element, name) as? String
     }
 
-    private nonisolated static func frame(of element: AXUIElement) -> CGRect? {
+    nonisolated static func frame(of element: AXUIElement) -> CGRect? {
         var origin = CGPoint.zero
         var size = CGSize.zero
         guard let position = attribute(element, kAXPositionAttribute),
@@ -523,7 +523,7 @@ extension SafariMCPServer {
         return AXUIElementSetAttributeValue(page, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
     }
 
-    private nonisolated static func largestWebArea(in window: AXUIElement) -> AXUIElement? {
+    nonisolated static func largestWebArea(in window: AXUIElement) -> AXUIElement? {
         largestWebArea(
             in: window,
             role: { string($0, kAXRoleAttribute) },

@@ -18,6 +18,7 @@ class FakePointerEvent extends FakeMouseEvent {}
 // deliver mousedown/mouseup or move focus.
 function loadClick({ cancelsPointerDown = false, cancelsMouseDown = false } = {}) {
     const seen = [];
+    const events = [];
     let focused = 0;
     let open = false;
     const target = {
@@ -33,6 +34,7 @@ function loadClick({ cancelsPointerDown = false, cancelsMouseDown = false } = {}
         closest: () => null,
         contains: (other) => other === target,
         dispatchEvent(event) {
+            events.push(event);
             seen.push(`${event instanceof FakePointerEvent ? "P" : "M"}:${event.type}`);
             if (event.type === "pointerdown" && cancelsPointerDown) {
                 open = !open;
@@ -55,7 +57,7 @@ function loadClick({ cancelsPointerDown = false, cancelsMouseDown = false } = {}
         window: { addEventListener() {}, removeEventListener() {}, innerWidth: 1200, innerHeight: 800 },
     });
     const call = (action, params) => new Promise((r) => listener({ action, params }, {}, r));
-    return { call, seen, focused: () => focused, open: () => open };
+    return { call, seen, events, focused: () => focused, open: () => open };
 }
 
 test("click dispatches the pointer family ahead of each mouse event", async () => {
@@ -89,4 +91,22 @@ test("double click presses twice with pointer events and ends in dblclick", asyn
     await page.call("click", { selector: "#trigger", doubleClick: true });
     const press = ["P:pointerdown", "M:mousedown", "P:pointerup", "M:mouseup", "M:click"];
     assert.deepEqual(page.seen, ["P:pointerover", "M:mouseover", ...press, ...press, "M:dblclick"]);
+});
+
+test("context click uses secondary buttons and never clicks or moves focus", async () => {
+    const page = loadClick();
+    const response = await page.call("context_click", { selector: "#trigger" });
+    assert.equal(response.error, null);
+    assert.deepEqual(page.seen, ["P:pointerdown", "M:mousedown", "P:pointerup", "M:mouseup", "M:contextmenu"]);
+    assert.deepEqual(page.events.map((e) => e.buttons), [2, 2, 0, 0, 0]);
+    assert.ok(page.events.every((e) => e.button === 2 && e.composed && e.bubbles && e.cancelable));
+    assert.equal(page.focused(), 0);
+});
+
+test("coordinate context click suppresses compatibility mouse press on cancelled pointerdown", async () => {
+    const page = loadClick({ cancelsPointerDown: true });
+    const response = await page.call("context_click", { x: 18, y: 20 });
+    assert.equal(response.error, null);
+    assert.deepEqual(page.seen, ["P:pointerdown", "P:pointerup", "M:contextmenu"]);
+    assert.ok(page.events.every((e) => e.clientX === 18 && e.clientY === 20));
 });

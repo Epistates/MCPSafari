@@ -59,7 +59,37 @@ struct ToolParametersTests {
         #expect(params["height"]?.intValue == 600)
     }
 
+    @Test func viewportSizingValidatesModesAndExpandsPresets() throws {
+        #expect(refusal("resize_window", ["measureInsets": true]) == nil)
+        #expect(refusal("resize_window", ["restore": true, "tabId": "p0t7"]) == nil)
+        #expect(refusal("resize_window", ["restore": false]) != nil)
+        #expect(refusal("resize_window", ["restore": true, "measureInsets": true]) != nil)
+        #expect(refusal("resize_window", ["restore": true, "device": "phone"]) != nil)
+        #expect(refusal("resize_window", ["measureInsets": false]) != nil)
+        #expect(refusal("resize_window", ["measureInsets": true, "width": 900, "height": 700]) != nil)
+        #expect(refusal("resize_window", ["measureInsets": true, "device": "phone"]) != nil)
+        for (name, width, height) in [("phone", 390, 844), ("tablet", 768, 1024), ("desktop", 1280, 720)] {
+            let input: [String: Value] = ["device": .string(name)]
+            #expect(refusal("resize_window", input) == nil)
+            let params = try SafariMCPServer.resizeWindowParams(input)
+            #expect(params["viewportWidth"]?.intValue == width)
+            #expect(params["viewportHeight"]?.intValue == height)
+            #expect(params["width"] == nil)
+        }
+        #expect(refusal("resize_window", ["viewportWidth": 975, "viewportHeight": 600, "tabId": "p0t7"]) == nil)
+        let invalid: [[String: Value]] = [
+            ["device": "unknown"], ["device": 9], ["viewportWidth": 100],
+            ["viewportWidth": 1.5, "viewportHeight": 600], ["viewportHeight": 0, "viewportWidth": 100],
+            ["viewportWidth": 10001, "viewportHeight": 100], ["width": 800, "height": 600, "device": "tablet"],
+            ["device": "phone", "viewportWidth": 390], ["width": 390, "viewportHeight": 844],
+        ]
+        for input in invalid { #expect(refusal("resize_window", input) != nil) }
+    }
+
     @Test func pageReadingRefusesWrongTypes() {
+        #expect(refusal("read_page", ["format": "style"]) == "style requires selector")
+        #expect(refusal("read_page", ["format": "style", "selector": "#box"]) == nil)
+        #expect(refusal("read_page", ["format": "forms", "selector": "#box"]) != nil)
         #expect(refusal("read_page", ["format": 1]) == "format must be a string")
         #expect(refusal("read_page", ["maxChars": "100"]) == "maxChars must be an integer")
         #expect(refusal("read_page", ["maxNodes": 0]) == "Invalid maxNodes: 0. Use a positive integer.")
@@ -168,7 +198,11 @@ struct ToolParametersTests {
         case "scroll": ["direction": "down"]
         case "form_input": ["fields": ["#a": "b"]]
         case "clear_cookies": ["domain": "idp.example.com"]
-        case "upload_file", "drop_file": ["filePath": .string(Self.existingFile)]
+        case "upload_file", "drop_file": ["filePath": .string(Self.existingFile), "selector": "#f"]
+        case "navigate": ["action": "reload"]
+        case "click", "hover": ["selector": "#a"]
+        case "drag": ["fromSelector": "#a", "toSelector": "#b"]
+        case "select_option": ["selector": "#a", "value": "x"]
         default: [:]
         }
     }
@@ -186,7 +220,7 @@ struct ToolParametersTests {
         #expect(refusal("click", ["trace": true, "eventTypes": [""]]) == "eventTypes must be an array of non-empty strings")
         #expect(refusal("run_steps", ["trace": true, "traceDuration": [1]]) == "traceDuration must be a number")
         #expect(refusal("run_steps", ["includeSnapshot": 1]) == "includeSnapshot must be a boolean")
-        #expect(refusal("click", ["trace": true, "traceDuration": 5, "eventTypes": ["dom.mutation"]]) == nil)
+        #expect(refusal("click", ["selector": "#a", "trace": true, "traceDuration": 5, "eventTypes": ["dom.mutation"]]) == nil)
     }
 
     @Test func theWaitAndTraceCapsHold() throws {
@@ -224,7 +258,7 @@ struct ToolParametersTests {
         let typo = refusal("click", ["selector": "#a", "waitForSelctor": "#b"])
         #expect(typo?.hasPrefix("click does not take the argument \"waitForSelctor\"") == true)
 
-        #expect(refusal("status", ["anything": 1]) == "status does not take the argument \"anything\". It takes no arguments.")
+        #expect(refusal("status", ["anything": 1]) == "status does not take the argument \"anything\". Its arguments are: operationId.")
         #expect(refusal("tabs_context", ["tabId": "p0t1"])?.hasPrefix("tabs_context does not take") == true)
         #expect(refusal("click", ["b": 1, "a": 2, "selector": "#a"])?.hasPrefix("click does not take the arguments \"a\", \"b\". ") == true)
     }
@@ -284,6 +318,23 @@ struct ToolParametersTests {
         #expect(refusal("scroll", ["direction": "down", "amount": 50.0]) == nil)
         #expect(refusal("scroll", ["direction": "sideways"]) == "Invalid direction: sideways. Use up, down, left, right.")
         #expect(refusal("scroll", [:]) == "direction is required")
+        #expect(refusal("scroll", ["x": -20.5, "y": 0, "selector": "#pane"]) == nil)
+        #expect(refusal("scroll", ["x": 0, "y": 60, "uid": "f0e1"]) == nil)
+        #expect(refusal("scroll", ["x": 0]) != nil)
+        #expect(refusal("scroll", ["y": 0, "direction": "down"]) != nil)
+        #expect(refusal("scroll", ["x": 0, "y": 0, "amount": 0]) != nil)
+        #expect(refusal("scroll", ["x": 0, "y": 0, "direction": "down"]) != nil)
+        #expect(refusal("scroll", ["intoView": true, "uid": "f5e2", "block": "nearest"]) == nil)
+        #expect(refusal("scroll", ["findText": "A", "itemSelector": ".item", "frameId": 2, "maxSteps": 30]) == nil)
+        #expect(refusal("scroll", ["intoView": true]) != nil)
+        #expect(refusal("scroll", ["intoView": false, "selector": "#a"]) != nil)
+        #expect(refusal("scroll", ["intoView": true, "uid": "f5e2", "frameId": 5]) != nil)
+        #expect(refusal("scroll", ["intoView": true, "selector": "#a", "block": "left"]) != nil)
+        #expect(refusal("scroll", ["intoView": true, "selector": "#a", "x": 2, "y": 8]) != nil)
+        #expect(refusal("scroll", ["findText": "A"]) != nil)
+        #expect(refusal("scroll", ["findText": "A", "itemSelector": ".item", "maxSteps": 31]) != nil)
+        #expect(refusal("scroll", ["findText": " ", "itemSelector": ".item"]) != nil)
+        #expect(refusal("scroll", ["direction": "down", "block": "center"]) != nil)
         #expect(refusal("click", ["uid": 5]) == "uid must be a string")
         #expect(refusal("click", ["selector": ["#a"]]) == "selector must be a string")
         #expect(refusal("click", ["text": true]) == "text must be a string")
@@ -390,5 +441,46 @@ struct ToolParametersTests {
         // Whether or not a token file exists there, nothing under the root may be named.
         let message = refusal("upload_file", ["selector": "i", "filePath": .string(tokenPath)])
         #expect(message != nil)
+    }
+}
+
+extension ToolParametersTests {
+    @Test func inspectionOptionsAreScopedAndForwarded() throws {
+        let style: [String: Value] = ["format":"style", "selector":"button", "properties":["font-size", "color"]]
+        #expect(refusal("read_page", style) == nil)
+        #expect(refusal("read_page", ["format":"style", "selector":"button", "details":true]) == nil)
+        #expect(refusal("read_page", style.merging(["details":true]) { $1 }) != nil)
+        let fields = try SafariMCPServer.readPageParams(style)
+        #expect(fields["properties"]?.value as? [String] == ["font-size", "color"])
+        for format: Value in ["frames", "css", "metadata"] {
+            #expect(refusal("read_page", ["format":format, "details":true]) == nil)
+        }
+        #expect(refusal("read_page", ["format":"analysis"]) == nil)
+        #expect(refusal("read_page", ["format":"text", "details":true]) != nil)
+        #expect(refusal("read_page", ["format":"text", "properties":["color"]]) != nil)
+        for props: Value in [["color","color"], ["--secret"], ["content"], [], ["width",5]] {
+            #expect(refusal("read_page", ["format":"style", "selector":"div", "properties":props]) != nil)
+        }
+        #expect(refusal("find", ["selector":"a", "limit":1, "unique":true]) != nil)
+        #expect(refusal("find", ["selector":"a", "limit":51]) != nil)
+        let query = try SafariMCPServer.findParams(["selector":"a", "limit":2, "details":true])
+        #expect(query["details"]?.boolValue == true)
+        #expect(query["limit"]?.intValue == 2)
+    }
+}
+
+extension ToolParametersTests {
+    @Test func exactRequestReadsAreBoundedAndCannotClear() throws {
+        let params = try SafariMCPServer.readNetworkParams(["requestId":"doc.r.3"])
+        #expect(params["after"]?.stringValue == "doc.r.2")
+        #expect(params["type"]?.stringValue == "resource")
+        #expect(params["maxResults"]?.intValue == 1)
+        #expect(params["details"]?.boolValue == true)
+        for cursor in ["start","latest","doc.n.0","doc.n.01","doc.r.9007199254740992","bad"] {
+            #expect(refusal("read_network",["requestId":.string(cursor)]) != nil)
+        }
+        for extra: [String:Value] in [["after":"start"], ["clear":true], ["maxResults":1], ["type":"all"], ["details":false], ["status":200]] {
+            #expect(refusal("read_network",extra.merging(["requestId":"doc.n.4"]) { $1 }) != nil)
+        }
     }
 }

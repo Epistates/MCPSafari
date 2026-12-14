@@ -41,17 +41,18 @@ env:
   RELEASE_VERSION: ${{ inputs.version }}
 
 jobs:
-  # Everything that can be checked without a secret is checked by `ci` and
-  # `verify`, and the jobs that hold secrets wait for both. Without this a
-  # draft could be signed and notarized from a commit that no test had seen.
-  ci:
-    name: CI
-    uses: ./.github/workflows/ci.yml
-
+  # Everything that can be checked without a secret is checked by `verify`,
+  # and the jobs that hold secrets wait for it. CI already runs on every push
+  # to main, so a draft requires that commit's passing run instead of running
+  # the suite again. Without this a draft could be signed and notarized from a
+  # commit that no test had seen.
   verify:
     name: Verify source
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
 
     steps:
       - name: Checkout repository
@@ -79,6 +80,47 @@ jobs:
             exit 1
           fi
 
+      # CI skips commits that change only files it ignores (see ci.yml). Such a
+      # commit inherits the result of the latest commit CI passed on, as long
+      # as everything changed since then is a file CI ignores.
+      - name: Require a passing CI run on main for this commit
+        if: env.REQUIRE_SIGNING == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&per_page=100" \
+            --jq '[.workflow_runs[] | {sha: .head_sha, status, conclusion}]')
+          own=$(jq -r --arg sha "$GITHUB_SHA" \
+            'first(.[] | select(.sha == $sha)) | "\(.status) \(.conclusion)"' <<<"$runs")
+          case "$own" in
+            "completed success")
+              echo "✓ CI passed on $GITHUB_SHA"
+              exit 0 ;;
+            "") ;;
+            *)
+              echo "::error::CI on $GITHUB_SHA is '$own'. Dispatch again once it has passed."
+              exit 1 ;;
+          esac
+          base=$(jq -r 'first(.[] | select(.status == "completed" and .conclusion == "success")) | .sha' <<<"$runs")
+          if [ -z "$base" ]; then
+            echo "::error::No passing CI run on main was found for $GITHUB_SHA or an earlier commit."
+            exit 1
+          fi
+          comparison=$(gh api "repos/$GITHUB_REPOSITORY/compare/$base...$GITHUB_SHA")
+          status=$(jq -r .status <<<"$comparison")
+          if [ "$status" != ahead ] || [ "$(jq '.files | length' <<<"$comparison")" -ge 300 ]; then
+            echo "::error::$GITHUB_SHA has no CI run of its own and doesn't build on the last passing commit $base ($status)."
+            exit 1
+          fi
+          tested=$(jq -r '.files[].filename' <<<"$comparison" | grep -vE '\.md$|^LICENSE$|^\.gitignore$' || true)
+          if [ -n "$tested" ]; then
+            echo "::error::$GITHUB_SHA has no CI run of its own and changes files CI tests since $base:"
+            echo "$tested"
+            exit 1
+          fi
+          echo "✓ CI passed on $base, and $GITHUB_SHA changes only files CI ignores"
+
       - name: Validate release version and changelog
         if: env.REQUIRE_SIGNING == 'true'
         run: python3 .github/scripts/prepare_release.py notes "$RELEASE_VERSION" "$RUNNER_TEMP/release-notes.md"
@@ -94,7 +136,7 @@ jobs:
     # The toolchain CI's primary job tests with, so what ships is built by the
     # compiler the tests ran under.
     runs-on: xcode-27
-    needs: [ci, verify]
+    needs: verify
     timeout-minutes: 60
     # The Apple credentials live in the release environment, whose protection
     # rules (required reviewers, main only) are what stand between them and a
@@ -188,7 +230,8 @@ jobs:
       - name: Verify Certificate
         if: env.REQUIRE_SIGNING == 'true'
         run: |
-          if security find-identity -v -p codesigning | grep -q "Developer ID Application"; then
+          identities="$(security find-identity -v -p codesigning)"
+          if grep -q "Developer ID Application" <<<"$identities"; then
             echo "✓ Developer ID certificate found"
           else
             echo "::error::No Developer ID certificate available. A draft release must be signed and notarized, so this is a hard failure rather than an ad-hoc fallback. Check APPLE_CERTIFICATE_BASE64 and APPLE_CERTIFICATE_PASSWORD, which expire."
@@ -206,6 +249,26 @@ jobs:
             --sign "$SIGNING_IDENTITY" \
             "MCPServer/.build/release/MCPSafari"
           echo "✓ CLI signed with Developer ID"
+
+      - name: Ad-hoc sign CLI binary (unsigned run)
+        if: env.REQUIRE_SIGNING != 'true'
+        run: |
+          codesign -s - --force "MCPServer/.build/release/MCPSafari"
+          echo "⚠ CLI ad-hoc signed"
+
+      # The helper is already signed. Include those exact bytes in the
+      # outer app's seal and notarization ticket. Keep the standalone asset.
+      - name: Embed matching CLI in the app
+        run: |
+          set -euo pipefail
+          contents="MCPSafari/build/Build/Products/Release/MCPSafari.app/Contents"
+          test -f "$contents/Info.plist"
+          test ! -L "$contents/Helpers"
+          mkdir -p "$contents/Helpers"
+          helper="$contents/Helpers/mcp-safari"
+          test ! -e "$helper" && test ! -L "$helper" || exit 1
+          install -m 755 MCPServer/.build/release/MCPSafari "$helper"
+          codesign --verify --strict "$helper"
 
       - name: Sign app
         if: env.REQUIRE_SIGNING == 'true'
@@ -242,12 +305,6 @@ jobs:
       - name: Remove signing keychain
         if: always() && env.REQUIRE_SIGNING == 'true'
         run: security delete-keychain signing_temp.keychain-db || true
-
-      - name: Ad-hoc sign CLI binary (unsigned run)
-        if: env.REQUIRE_SIGNING != 'true'
-        run: |
-          codesign -s - --force "MCPServer/.build/release/MCPSafari"
-          echo "⚠ CLI ad-hoc signed"
 
       - name: Notarize app
         if: env.REQUIRE_SIGNING == 'true'
@@ -313,6 +370,7 @@ jobs:
             shasum -a 256 "artifacts/$APP_ARCHIVE" | awk '{print $1 "  '"$APP_ARCHIVE"'"}' > "artifacts/$APP_ARCHIVE.sha256"
           fi
 
+          python3 .github/scripts/prepare_release.py bundle "artifacts/$APP_ARCHIVE" "artifacts/$CLI_NAME"
           echo "Artifacts:"
           ls -lh artifacts/
 
@@ -334,6 +392,10 @@ jobs:
           app="$work/MCPSafari.app"
           appex="$app/Contents/PlugIns/MCPSafari Extension.appex"
 
+          helper="$app/Contents/Helpers/mcp-safari"
+          test -x "$helper" && test ! -L "$helper" || fail "Missing executable helper"
+          cmp "$helper" "artifacts/MCPSafari-Server-${ARCH}-apple-darwin"
+          codesign --verify --strict "$helper"
           codesign --verify --deep --strict --verbose=2 "$app"
           xcrun stapler validate "$app"
           spctl --assess --type execute --verbose "$app"

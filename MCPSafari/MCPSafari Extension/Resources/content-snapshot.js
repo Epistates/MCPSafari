@@ -29,10 +29,389 @@
             + `${kept.length} returned. Raise maxChars, or use find or snapshot to target a region.]`;
     }
 
+    // A one-shot buffered sample. Each observer disconnects at the first
+    // batch or the time limit. Do not retain element, URL or attribution data.
+    async function bufferedMetric(type, summarize) {
+        const Observer = window.PerformanceObserver;
+        if (!Observer?.supportedEntryTypes?.includes(type)) return null;
+        let observer, timer;
+        try {
+            return await new Promise((resolve) => {
+                const consume = (entries) => {
+                    if (entries.length > 10000) return resolve(null);
+                    try { resolve(summarize(entries)); } catch { resolve(null); }
+                };
+                observer = new Observer((list) => consume(list.getEntries()));
+                timer = setTimeout(() => resolve(null), 150);
+                observer.observe({ type, buffered: true });
+            });
+        } catch { return null; }
+        finally {
+            clearTimeout(timer);
+            observer?.disconnect();
+        }
+    }
+
+    function maximumShiftWindow(entries) {
+        let first = -Infinity, last = -Infinity, current = 0, maximum = 0;
+        for (const entry of entries) {
+            if (entry.hadRecentInput) continue;
+            const at = entry.startTime;
+            if (at - last >= 1000 || at - first >= 5000) {
+                first = at;
+                current = 0;
+            }
+            current += entry.value;
+            maximum = Math.max(maximum, current);
+            last = at;
+        }
+        return Number.isFinite(maximum) ? maximum : null;
+    }
+
+    async function pageTiming() {
+        const timing = window.performance;
+        const entry = /** @type {PerformanceNavigationTiming | undefined} */ (timing?.getEntriesByType("navigation")[0]);
+        const [largestContentfulPaint, layoutShiftWindow] = await Promise.all([
+            bufferedMetric("largest-contentful-paint", (entries) => entries.at(-1)?.startTime ?? null),
+            bufferedMetric("layout-shift", maximumShiftWindow),
+        ]);
+        const resources = /** @type {PerformanceResourceTiming[] | undefined} */ (timing?.getEntriesByType("resource"));
+        const groups = { script: 0, css: 0, img: 0, fetch: 0, xmlhttprequest: 0, other: 0 };
+        for (const resource of resources?.slice(0, 2000) ?? []) {
+            const type = resource.initiatorType;
+            groups[Object.hasOwn(groups, type) ? type : "other"]++;
+        }
+        const paint = timing?.getEntriesByType("paint")?.find((item) => item.name === "first-contentful-paint");
+        const memory = /** @type {any} */ (timing)?.memory;
+        const heap = memory && ["usedJSHeapSize", "totalJSHeapSize", "jsHeapSizeLimit"]
+            .every((field) => Number.isSafeInteger(memory[field]) && memory[field] >= 0)
+            ? { usedBytes: memory.usedJSHeapSize, allocatedBytes: memory.totalJSHeapSize, limitBytes: memory.jsHeapSizeLimit }
+            : null;
+        return { readyState: document.readyState, heap,
+            navigation: entry ? { type: entry.type, responseStart: entry.responseStart, responseEnd: entry.responseEnd,
+                domInteractive: entry.domInteractive, domContentLoadedEventEnd: entry.domContentLoadedEventEnd,
+                loadEventEnd: entry.loadEventEnd } : null,
+            buffered: { firstContentfulPaint: paint?.startTime ?? null, largestContentfulPaint, layoutShiftWindow },
+            resourcesRecorded: resources?.length ?? null, resourceCounts: resources ? groups : null,
+            resourcesSampled: resources ? Math.min(resources.length, 2000) : null };
+    }
+
+    function webUrl(value) {
+        return typeof value === "string" && /^https?:\/\//i.test(value) && value.length <= 2048 ? value : null;
+    }
+
+    function metadata(details, maxChars) {
+        const content = (selector) => truncateText(document.querySelector(selector)?.getAttribute("content") || "");
+        const report = {
+            title: truncateText(document.title || ""), language: truncateText(document.documentElement.lang || ""),
+            description: content('meta[name="description"]'), robots: content('meta[name="robots"]'),
+            canonical: webUrl(/** @type {HTMLLinkElement | null} */ (document.querySelector('link[rel~="canonical"]'))?.href),
+            openGraph: { title: content('meta[property="og:title"]'), type: content('meta[property="og:type"]'),
+                description: content('meta[property="og:description"]'), site: content('meta[property="og:site_name"]'),
+                image: webUrl(content('meta[property="og:image"]')), url: webUrl(content('meta[property="og:url"]')) },
+            twitter: { card: content('meta[name="twitter:card"]'), title: content('meta[name="twitter:title"]'),
+                description: content('meta[name="twitter:description"]'), image: webUrl(content('meta[name="twitter:image"]')) },
+            structuredDataPresent: !!document.querySelector('script[type="application/ld+json"]'),
+            alternates: [], truncated: false,
+        };
+        let budget = Math.min(maxChars || MAX_PAGE_CHARS, MAX_PAGE_CHARS) - JSON.stringify(report).length;
+        for (const node of /** @type {NodeListOf<HTMLLinkElement>} */ (document.querySelectorAll('link[rel~="alternate"]'))) {
+            const item = { href: webUrl(node.href), type: truncateText(node.type || "", 100),
+                language: truncateText(node.hreflang || "", 100), title: truncateText(node.title || "", 200) };
+            budget -= JSON.stringify(item).length;
+            if (report.alternates.length >= 50 || budget < 0) { report.truncated = true; break; }
+            report.alternates.push(item);
+        }
+        if (!details) return report;
+        // Site verification tokens, CSP nonces and unrelated private metadata
+        // do not belong in a social card report. Keep an explicit allowlist.
+        const tags = [];
+        const records = [];
+        let skipped = 0;
+        const metas = document.querySelectorAll('meta[content]');
+        for (let i = 0; i < metas.length; i++) {
+            if (i >= 200) { report.truncated = true; break; }
+            const key = metas[i].getAttribute("name") || metas[i].getAttribute("property") || "";
+            if (!/^(?:og:[\w:-]{1,80}|twitter:[\w:-]{1,80}|robots|author|keywords|description|theme-color)$/i.test(key)) continue;
+            const entry = { key, content: truncateText(metas[i].getAttribute("content") || "") };
+            budget -= JSON.stringify(entry).length;
+            if (budget < 0) { report.truncated = true; break; }
+            tags.push(entry);
+        }
+        let visited = 0;
+        for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
+            if (++visited > 10 || budget <= 0) { report.truncated = true; break; }
+            const raw = script.textContent || "";
+            if (raw.length > Math.min(16384, budget)) { skipped++; continue; }
+            try {
+                const record = JSON.parse(raw);
+                if (!record || typeof record !== "object") { skipped++; continue; }
+                // Bound depth and node count before posting a structured object.
+                const pending = [{ value: record, depth: 0 }];
+                let count = 0;
+                while (pending.length) {
+                    const { value, depth } = pending.pop();
+                    if (++count > 500 || depth > 12) throw new RangeError();
+                    for (const key of Object.keys(value)) {
+                        if (["__proto__", "constructor", "prototype"].includes(key) ||
+                            /password|secret|token|cookie|credential|authorization|nonce|api[-_]?key/i.test(key)) delete value[key];
+                        else if (typeof value[key] === "object" && value[key] !== null) pending.push({ value: value[key], depth: depth + 1 });
+                    }
+                }
+                budget -= JSON.stringify(record).length;
+                if (budget < 0) { report.truncated = true; break; }
+                records.push(record);
+            } catch { skipped++; }
+        }
+        return { ...report, tags, jsonLd: records, skippedJsonLd: skipped };
+    }
+
+    function applicationReadiness() {
+        const meta = (name) => document.querySelector('meta[name="' + name + '"]')?.getAttribute("content")?.trim() || "";
+        const report = {
+            manifest: !!document.querySelector('link[rel~="manifest"][href]'),
+            appleTouchIcon: !!document.querySelector('link[rel~="apple-touch-icon"][href]'),
+            icon180: !!document.querySelector('link[rel~="apple-touch-icon"][sizes~="180x180"][href]'),
+            appleCapable: meta("apple-mobile-web-app-capable").toLowerCase() === "yes",
+            mobileCapable: meta("mobile-web-app-capable").toLowerCase() === "yes",
+            statusBar: truncateText(meta("apple-mobile-web-app-status-bar-style"), 40),
+            title: truncateText(meta("apple-mobile-web-app-title"), 100),
+            themeColor: !!meta("theme-color"),
+            secureContext: !!window.isSecureContext,
+            standalone: window.matchMedia?.("(display-mode: standalone)").matches ?? null,
+            controlled: null, issues: [],
+        };
+        try { report.controlled = !!window.navigator?.serviceWorker?.controller; } catch { /* restricted frame */ }
+        for (const field of ["secureContext", "manifest", "appleTouchIcon", "icon180", "themeColor", "appleCapable"]) {
+            if (!report[field]) report.issues.push({ code: field, severity: field === "secureContext" ? "error" : "warning" });
+        }
+        if (!["default", "black", "black-translucent"].includes(report.statusBar)) {
+            report.issues.push({ code: "statusBar", severity: "info" });
+        }
+        if (!report.controlled) report.issues.push({ code: "controller_unconfirmed", severity: "info" });
+        return report;
+    }
+
+    function analyzePage(maxNodes, maxChars) {
+        const limit = Math.min(maxNodes ?? 2000, 2000);
+        const nodes = deepQueryAll("h1,h2,h3,h4,h5,h6,a[href],img,form", limit + 1);
+        const headings = [];
+        const links = { total: 0, internal: 0, external: 0, nofollow: 0 };
+        const images = { total: 0, missingAlt: 0, emptyAlt: 0 };
+        let forms = 0, headingsTruncated = false;
+        const meta = metadata(false, Math.min(5000, maxChars || MAX_PAGE_CHARS));
+        let budget = Math.min(maxChars || MAX_PAGE_CHARS, 20000) - JSON.stringify(meta).length;
+        for (const node of nodes.slice(0, limit)) {
+            const tag = node.tagName.toLowerCase();
+            if (tag === "a") {
+                links.total++;
+                if (webUrl(node.href)) {
+                    if (node.origin !== window.origin) links.external++;
+                    else links.internal++;
+                }
+                if (node.relList?.contains("nofollow")) links.nofollow++;
+            } else if (tag === "img") {
+                images.total++;
+                if (node.getAttribute("alt") == null) images.missingAlt++;
+                else if (!node.alt) images.emptyAlt++;
+            } else if (tag === "form") forms++;
+            else if (headings.length < 50 && budget > 0) {
+                const title = { level: Number(tag[1]), text: renderedText(node, 200) };
+                budget -= JSON.stringify(title).length;
+                if (budget >= 0) headings.push(title);
+                else headingsTruncated = true;
+            } else headingsTruncated = true;
+        }
+        return { metadata: meta, href: webUrl(document.URL), links, images, headings, forms,
+            scanned: Math.min(limit, nodes.length), truncated: nodes.length > limit || headingsTruncated || meta.truncated,
+            preview: budget > 0 && document.body ? renderedText(document.body, Math.min(1000, budget)) : "" };
+    }
+
     function readPage(params) {
         const format = params.format || "text";
         const maxChars = Number(params.maxChars) > 0 ? Number(params.maxChars) : 0;
         switch (format) {
+            case "options":
+                return mcp.readAriaOptions(params.selector);
+            case "storage":
+                return storageSummary();
+            case "compatibility":
+                return compatibilitySummary(params.maxNodes);
+            case "viewport": {
+                const view = window.visualViewport;
+                const root = document.documentElement;
+                const viewportMeta = truncateText(document.querySelector('meta[name="viewport"]')?.getAttribute("content") || "", 512);
+                const directives = new Map(viewportMeta.toLowerCase().split(/[,;]/).map((entry) => {
+                    const [name, value] = entry.trim().split(/\s*=\s*/);
+                    return [name, value];
+                }));
+                const zoom = directives.get("maximum-scale");
+                const restrictsZoom = ["no", "0"].includes(directives.get("user-scalable")) || (!!zoom && Number(zoom) < 2);
+                const deviceWidth = directives.get("width") === "device-width";
+                const initialScale = directives.get("initial-scale") ?? null;
+                const viewportFit = directives.get("viewport-fit") ?? null;
+                const issues = [];
+                if (!viewportMeta) issues.push({ severity: "warning", code: "missing_viewport" });
+                if (!deviceWidth) issues.push({ severity: "warning", code: "check_device_width" });
+                if (Number(initialScale) !== 1) issues.push({ severity: "info", code: "check_initial_scale" });
+                if (restrictsZoom) issues.push({ severity: "warning", code: "limited_zoom" });
+                if (viewportFit === "cover") issues.push({ severity: "info", code: "check_safe_area" });
+                return {
+                    width: window.innerWidth, height: window.innerHeight, devicePixelRatio: window.devicePixelRatio,
+                    scrollX: window.scrollX, scrollY: window.scrollY,
+                    viewportMeta, deviceWidth, initialScale, viewportFit, restrictsZoom, issues,
+                    scrollWidth: root.scrollWidth, scrollHeight: root.scrollHeight,
+                    visual: view ? { width: view.width, height: view.height, scale: view.scale,
+                        offsetLeft: view.offsetLeft, offsetTop: view.offsetTop } : null,
+                    standalone: window.matchMedia?.("(display-mode: standalone)").matches ?? null,
+                    reducedMotion: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? null,
+                };
+            }
+            case "performance":
+                return pageTiming();
+            case "style": {
+                const matches = deepQueryAll(params.selector, 2);
+                if (!matches.length) throw mcp.toolError("target_not_found", "No element matched the selector", false, "take_snapshot");
+                if (matches.length > 1) throw mcp.toolError("ambiguous_target", "Use a more specific CSS selector", false, "fix_input");
+                const element = matches[0];
+                const { x, y, width, height } = element.getBoundingClientRect();
+                const style = window.getComputedStyle(element);
+                const all = params.details === true;
+                let truncated = false;
+                const standard = ["display", "visibility", "opacity", "position", "zIndex", "pointerEvents", "overflowX",
+                    "overflowY", "boxSizing", "margin", "padding", "fontSize", "lineHeight", "color", "backgroundColor"];
+                const properties = [];
+                if (all) {
+                    const count = Math.min(style.length, 2000);
+                    truncated = style.length > count;
+                    for (let index = 0; index < count; index++) {
+                        const key = style[index];
+                        if (/^-?[a-z][a-z0-9-]{0,79}$/i.test(key) && key !== "content") properties.push(key);
+                    }
+                } else {
+                    const requested = params.properties ?? standard;
+                    if (!Array.isArray(requested) || !requested.length || requested.length > 32) {
+                        throw mcp.toolError("invalid_input", "Supply 1 to 32 properties.", false, "fix_input");
+                    }
+                    properties.push(...requested);
+                }
+                const values = [];
+                let remaining = Math.min(maxChars || MAX_PAGE_CHARS, MAX_PAGE_CHARS);
+                for (const key of properties) {
+                    if (typeof key !== "string" || !/^[a-z0-9-]{1,80}$/i.test(key) || key.startsWith("--") || key.toLowerCase() === "content") {
+                        throw mcp.toolError("invalid_input", "Unsupported CSS property.", false, "fix_input");
+                    }
+                    const cssName = key.replace(/[A-Z]/g, (letter) => "-" + letter.toLowerCase());
+                    const value = style.getPropertyValue?.(cssName) || style[key];
+                    const output = typeof value === "string" && !/(?:url|image-set)\s*\(/i.test(value)
+                        ? truncateText(value, 512) : null;
+                    remaining -= JSON.stringify([key, output]).length;
+                    if (remaining < 0) { truncated = true; break; }
+                    values.push([key, output]);
+                }
+                return { rect: { x, y, width, height }, style: Object.fromEntries(values), truncated };
+            }
+            case "forms": {
+                const controls = deepQueryAll("input:not([type=hidden]), textarea, select, button, [contenteditable]:not([contenteditable=false i])", 201);
+                const items = [];
+                const forms = new Map();
+                let remaining = maxChars || MAX_PAGE_CHARS;
+                for (const control of controls.slice(0, 200)) {
+                    const field = { uid: getUid(control), tag: control.tagName.toLowerCase(),
+                        type: truncateText(control.type || "", 50), required: !!control.required,
+                        disabled: control.matches(":disabled") || control.getAttribute("aria-disabled") === "true",
+                        readOnly: !!control.readOnly || control.getAttribute("aria-readonly") === "true" };
+                    field.formUid = control.form ? getUid(control.form) : null;
+                    if (field.formUid && !forms.has(field.formUid)) {
+                        // Named controls can shadow form.action or method.
+                        const method = typeof control.form.method === "string" ? control.form.method.toLowerCase() : null;
+                        const descriptor = { uid: field.formUid, action: webUrl(control.form.action),
+                            method: ["get", "post", "dialog"].includes(method) ? method : null };
+                        remaining -= JSON.stringify(descriptor).length;
+                        if (remaining < 0) break;
+                        forms.set(field.formUid, descriptor);
+                    }
+                    field.label = control.isContentEditable ? truncateText(control.getAttribute("aria-label") || "") : getAccessibleName(control);
+                    const name = control.getAttribute("name");
+                    if (name) field.name = truncateText(name, 160);
+                    const id = control.getAttribute("id");
+                    if (id && id.length <= 160) field.selector = '[id="' + escapeCssString(id) + '"]';
+                    else if (name && name.length <= 160) field.selector = field.tag + '[name="' + escapeCssString(name) + '"]';
+                    field.submit = field.type === "submit" || field.type === "image";
+                    if (control.isContentEditable) field.editor = control.contentEditable === "plaintext-only" ? "plaintext" : "rich";
+                    if (Number.isInteger(control.maxLength) && control.maxLength >= 0) field.maxLength = control.maxLength;
+                    if (control.multiple) field.multiple = true;
+                    remaining -= JSON.stringify(field).length;
+                    if (remaining < 0) break;
+                    items.push(field);
+                }
+                return { items, forms: [...forms.values()], truncated: controls.length > items.length };
+            }
+            case "images": {
+                const limit = Math.min(params.maxNodes ?? 200, 200);
+                const matches = deepQueryAll("img", limit + 1);
+                const items = [];
+                let remaining = maxChars || MAX_PAGE_CHARS;
+                for (const image of matches.slice(0, limit)) {
+                    const rect = image.getBoundingClientRect();
+                    const visible = visibilityOf(image) === "visible" && rect.width > 0 && rect.height > 0;
+                    const url = image.currentSrc || image.src;
+                    const item = { uid: getUid(image), alt: truncateText(image.alt || ""),
+                        src: /^https?:\/\//i.test(url) ? truncateText(url, 2048) : null,
+                        width: image.naturalWidth, height: image.naturalHeight, complete: !!image.complete,
+                        loading: image.loading === "lazy" ? "lazy" : "eager",
+                        visible, inViewport: visible && rect.x < window.innerWidth && rect.y < window.innerHeight &&
+                            rect.x + rect.width > 0 && rect.y + rect.height > 0 };
+                    remaining -= JSON.stringify(item).length;
+                    if (remaining < 0) break;
+                    items.push(item);
+                }
+                return { items, truncated: matches.length > items.length };
+            }
+            case "pwa":
+                return applicationReadiness();
+            case "frame_summary":
+                return { href: webUrl(document.URL), textLength: document.body?.innerText?.length ?? null };
+            case "analysis":
+                return analyzePage(params.maxNodes, maxChars);
+            case "css":
+                return inspectStyleSheets(params);
+            case "metadata":
+                return metadata(params.details, maxChars);
+            case "links":
+            case "tables": {
+                const links = format === "links";
+                const limit = Math.min(params.maxNodes ?? 200, links ? 200 : 50);
+                const items = [];
+                let remaining = maxChars || 100000;
+                const matches = deepQueryAll(links ? "a[href]" : "tr", limit + 1);
+                const tables = new Map();
+                const rows = [];
+                for (const el of matches.slice(0, limit)) {
+                    if (links) {
+                        const row = { name: getAccessibleName(el), href: truncateText(typeof el.href === "string" ? el.href : "", 2048),
+                            target: truncateText(el.getAttribute("target") || "", 128), rel: truncateText(el.getAttribute("rel") || "", 256),
+                            nofollow: !!el.relList?.contains("nofollow"),
+                            external: el.protocol === "http:" || el.protocol === "https:" ? el.origin !== window.origin : null };
+                        remaining -= JSON.stringify(row).length;
+                        if (remaining < 0) break;
+                        items.push(row);
+                    } else {
+                        const cells = Array.prototype.slice.call(el.cells || [], 0, 50);
+                        const row = cells.map((cell) => renderedText(cell, 500));
+                        const table = el.closest("table");
+                        if (!tables.has(table)) tables.set(table, tables.size);
+                        const info = { table: tables.get(table), headerCells: cells.flatMap((cell, i) => cell.tagName === "TH" ? [i] : []),
+                            spans: cells.map((cell) => [cell.rowSpan, cell.colSpan]) };
+                        remaining -= JSON.stringify(row).length + JSON.stringify(info).length;
+                        if (remaining < 0) break;
+                        items.push(row);
+                        rows.push(info);
+                    }
+                }
+                return { items, ...(links ? {} : { rows }),
+                    truncated: items.length < matches.length || (!links && matches.some((el) => el.cells?.length > 50)) };
+            }
             case "html":
                 return clampText(document.documentElement.outerHTML, maxChars);
             case "text":
@@ -40,8 +419,228 @@
             case "snapshot":
                 return takeSnapshot(params);
             default:
-                throw new Error(`Unknown format: ${format}. Use 'text', 'html', or 'snapshot'.`);
+                throw new Error(`Unknown format: ${format}.`);
         }
+    }
+
+    // A sandboxed frame can throw even on the storage getter. Never
+    // stringify page-controlled values or exceptions in aggregate reports.
+    function aggregateCount(read) {
+        try {
+            const count = read();
+            return Number.isSafeInteger(count) && count >= 0 ? count : null;
+        } catch {
+            return null;
+        }
+    }
+
+    async function storageSummary() {
+        const summary = {
+            localStorageEntries: aggregateCount(() => window.localStorage.length),
+            sessionStorageEntries: aggregateCount(() => window.sessionStorage.length),
+            usageBytes: null,
+            quotaBytes: null,
+            estimate: "unavailable",
+        };
+        let timer;
+        try {
+            const manager = window.navigator?.storage;
+            if (typeof manager?.estimate !== "function") return summary;
+            const expired = Symbol();
+            const result = await Promise.race([
+                manager.estimate(),
+                new Promise((resolve) => { timer = setTimeout(() => resolve(expired), 500); }),
+            ]);
+            if (result === expired) {
+                summary.estimate = "timeout";
+            } else {
+                summary.usageBytes = aggregateCount(() => result.usage);
+                summary.quotaBytes = aggregateCount(() => result.quota);
+                if (summary.usageBytes !== null && summary.quotaBytes !== null) summary.estimate = "available";
+                else if (summary.usageBytes !== null || summary.quotaBytes !== null) summary.estimate = "partial";
+            }
+        } catch {
+            // Keep the two independent Web Storage counts even if the
+            // browser withholds its estimate for this storage partition.
+        } finally {
+            clearTimeout(timer);
+        }
+        return summary;
+    }
+
+    // A bounded CSSOM walk. Read only accessible rule lists and declarations.
+    // Discarded invalid declarations cannot be recovered from the CSSOM.
+    function inspectStyleSheets(params, declarations = false) {
+        const result = { scanned: 0, matched: 0, skipped: 0, inaccessible: 0, truncated: false, sheets: [] };
+        const stop = Date.now() + 100;
+        const limit = Math.min(500, params.maxNodes ?? 200);
+        const names = new Set(), unsupported = new Set(), prefixed = new Set(), unknown = new Set();
+        const sheets = document.styleSheets;
+        const available = !!sheets && typeof window.CSS?.supports === "function";
+        let checks = 0;
+        function testDeclaration(style) {
+            for (let i = 0; i < style.length; i++) {
+                if (++checks > 2000 || Date.now() >= stop) { result.truncated = true; break; }
+                const key = style[i];
+                if (!/^-?[a-z][a-z-]{0,79}$/i.test(key)) continue;
+                const value = style.getPropertyValue(key);
+                if (!value || value.length > 512) { unknown.add(key); continue; }
+                names.add(key);
+                const plain = key.replace(/^-webkit-/, "");
+                try {
+                    if (window.CSS.supports(plain, value)) continue;
+                    if (window.CSS.supports("-webkit-" + plain, value)) prefixed.add(plain);
+                    else unsupported.add(key);
+                } catch { unknown.add(key); }
+            }
+        }
+        function walk(rules, sheet, path) {
+            for (let i = 0; i < rules.length; i++) {
+                if (result.scanned >= limit || Date.now() >= stop) { result.truncated = true; return; }
+                result.scanned++;
+                sheet.scanned++;
+                const rule = rules[i];
+                if (declarations) {
+                    if (rule.style && available) testDeclaration(rule.style);
+                } else {
+                    const selector = rule.selectorText;
+                    if (!selector || selector.length > 512) { result.skipped++; sheet.skipped++; }
+                    else {
+                        try {
+                            if (document.querySelector(selector)) { result.matched++; sheet.matched++; }
+                            else if (params.details) sheet.unmatched.push([...path, i]);
+                        } catch { result.skipped++; sheet.skipped++; }
+                    }
+                }
+                if (result.truncated) return;
+                let children;
+                try { children = rule.cssRules; }
+                catch { result.inaccessible++; continue; }
+                if (children?.length) {
+                    if (path.length === 12) { result.truncated = true; return; }
+                    walk(children, sheet, [...path, i]);
+                    if (result.truncated) return;
+                }
+            }
+        }
+        for (let i = 0; i < (sheets?.length ?? 0); i++) {
+            if (i === 50 || Date.now() >= stop) { result.truncated = true; break; }
+            let rules;
+            try { rules = sheets[i].cssRules; }
+            catch { result.inaccessible++; continue; }
+            const sheet = { index: i, rules: rules.length, scanned: 0, matched: 0, skipped: 0, matchPercent: null };
+            if (params.details) sheet.unmatched = [];
+            walk(rules, sheet, []);
+            const checked = sheet.scanned - sheet.skipped;
+            if (checked) sheet.matchPercent = Math.round(sheet.matched * 10000 / checked) / 100;
+            result.sheets.push(sheet);
+            if (result.truncated) break;
+        }
+        if (declarations) return { available, rules: result.scanned, inaccessible: result.inaccessible,
+            properties: names.size, unsupported: [...unsupported], requiresWebkit: [...prefixed],
+            unknown: [...unknown], truncated: result.truncated };
+        return result;
+    }
+
+    function compatibilitySummary(maxNodes) {
+        // A parse or match result, never a claim about the pixels Safari
+        // rendered. In particular, probing env() syntax needs no test node.
+        function probe(read) {
+            try {
+                const value = read();
+                return typeof value === "boolean" ? value : null;
+            } catch {
+                return null;
+            }
+        }
+        const supports = (syntax) => probe(() => window.CSS.supports(syntax));
+        const matches = (query) => probe(() => window.matchMedia(query).matches);
+        return {
+            cssSupports: {
+                grid: supports("(display: grid)"),
+                subgrid: supports("(grid-template-columns: subgrid)"),
+                containerQueries: supports("(container-type: inline-size)"),
+                hasSelector: supports("selector(:has(*))"),
+                focusVisible: supports("selector(:focus-visible)"),
+                dynamicViewportHeight: supports("(height: 100dvh)"),
+                safeAreaSyntax: supports("(padding-top: env(safe-area-inset-top))"),
+                sticky: supports("(position: sticky)"),
+                backdropFilter: supports("(backdrop-filter: blur(1px))"),
+                webkitBackdropFilter: supports("(-webkit-backdrop-filter: blur(1px))"),
+            },
+            mediaMatches: {
+                dark: matches("(prefers-color-scheme: dark)"),
+                reducedMotion: matches("(prefers-reduced-motion: reduce)"),
+                increasedContrast: matches("(prefers-contrast: more)"),
+                standalone: matches("(display-mode: standalone)"),
+                hover: matches("(hover: hover)"),
+                coarsePointer: matches("(pointer: coarse)"),
+            },
+            markup: inspectMarkup(maxNodes),
+            declarations: inspectStyleSheets({ maxNodes }, true),
+        };
+    }
+
+    // Visit a bounded prefix in document order. Querying element.labels or
+    // getAccessibleName on every control can re-scan the entire document.
+    // Keep only the short associations needed to count markup hints locally.
+    function inspectMarkup(maxNodes) {
+        const limit = Number.isSafeInteger(maxNodes) && maxNodes > 0 ? Math.min(maxNodes, 2000) : 2000;
+        const headings = { total: 0, h1: 0, levelSkips: 0 };
+        const images = { total: 0, missingAlt: 0, emptyAlt: 0 };
+        const controls = { total: 0, withLabelHint: 0, withoutLabelHint: 0, unknown: 0 };
+        const labelTargets = new Set();
+        const unresolved = [];
+        const walker = document.createTreeWalker(document, NodeFilter.SHOW_ELEMENT);
+        let scanned = 0;
+        let lastLevel = 0;
+        let node = /** @type {Element} */ (walker.nextNode());
+        while (node && scanned < limit) {
+            scanned++;
+            const tag = node.tagName;
+            if (/^H[1-6]$/.test(tag)) {
+                const level = Number(tag[1]);
+                headings.total++;
+                if (level === 1) headings.h1++;
+                if (lastLevel && level > lastLevel + 1) headings.levelSkips++;
+                lastLevel = level;
+            } else if (tag === "IMG") {
+                images.total++;
+                const alt = node.getAttribute("alt");
+                if (alt === null) images.missingAlt++;
+                else if (alt === "") images.emptyAlt++;
+            } else if (tag === "LABEL") {
+                const target = node.getAttribute("for");
+                if (target && target.length <= 256) labelTargets.add(target);
+            } else if (tag === "SELECT" || tag === "TEXTAREA" || (tag === "INPUT" &&
+                !["hidden", "button", "submit", "reset", "image"].includes(/** @type {HTMLInputElement} */ (node).type))) {
+                controls.total++;
+                if (node.getAttribute("aria-label") || node.getAttribute("aria-labelledby")) controls.withLabelHint++;
+                else unresolved.push(node);
+            }
+            node = /** @type {Element} */ (walker.nextNode());
+        }
+        const truncated = !!node;
+        for (const field of unresolved) {
+            const id = field.getAttribute("id");
+            if (id && id.length <= 256 && labelTargets.has(id)) {
+                controls.withLabelHint++;
+                continue;
+            }
+            let parent = field.parentElement;
+            let wrapped = false;
+            for (let depth = 0; parent && depth < 16; depth++) {
+                if (parent.tagName === "LABEL" && parent.getAttribute("for") === null) {
+                    wrapped = true;
+                    break;
+                }
+                parent = parent.parentElement;
+            }
+            if (wrapped) controls.withLabelHint++;
+            else if (parent || (id && (truncated || id.length > 256))) controls.unknown++;
+            else controls.withoutLabelHint++;
+        }
+        return { scope: "light-dom", scanned, truncated, headings, images, controls };
     }
 
     // The page's text, laid out as the page shows it. `innerText` does that, but
@@ -134,10 +733,11 @@
         return null;
     }
 
-    function deepQueryAll(selector, limit = Infinity) {
+    function deepQueryAll(selector, limit = Infinity, accepts = null) {
         const found = [];
         for (const root of allRoots()) {
             for (const element of root.querySelectorAll(selector)) {
+                if (accepts && !accepts(element)) continue;
                 found.push(element);
                 if (found.length >= limit) return found;
             }
@@ -206,7 +806,8 @@
     }
 
     function takeSnapshot(params = {}) {
-        const root = document.body || document.documentElement;
+        const root = params.selector ? deepQueryFirst(params.selector) : document.body || document.documentElement;
+        if (params.selector && !root) throw mcp.toolError("target_not_found", "Snapshot scope was not found", false, "take_snapshot");
         for (const shadowRoot of allRoots()) watchForPasswordFields(shadowRoot);
         const requested = Number(params.maxNodes);
         // A page's frames share one budget, spent in order, so the background
@@ -229,6 +830,15 @@
         const tree = shown === "pruned" ? null : buildTree(root, 0, budget, shown === "visible");
         // Marked on the root as well, so a caller reading the top of a large
         // tree can tell a cut snapshot from a complete one without scanning it.
+        if (params.interactive && tree) {
+            const controls = new Set(["link", "button", "checkbox", "textbox", "searchbox", "combobox", "option", "radio", "switch", "slider", "tab", "menuitem", "spinbutton", "listbox"]);
+            function retain(node) {
+                if (controls.has(node.role) || ["input", "textarea", "select", "iframe", "frame"].includes(node.tag)) return true;
+                if (node.children) node.children = node.children.filter(retain);
+                return Boolean(node.children?.length);
+            }
+            retain(tree);
+        }
         if (tree && budget.cut) tree.truncated = true;
         // For the background to hand on to the next frame. It takes this off
         // before the snapshot leaves the extension.
@@ -260,7 +870,7 @@
         const uid = getUid(element);
         const tag = element.tagName ? element.tagName.toLowerCase() : "";
 
-        const node = { uid, tag, role };
+        const node = { uid, tag: charge(budget, truncateText(tag)), role: role && charge(budget, role) };
 
         // Value for inputs. Secrets report their presence, not their contents,
         // so a snapshot of a filled login or payment form is safe to hand to a model.
@@ -393,10 +1003,37 @@
         return "visible";
     }
 
+    // During readiness polling we only need to distinguish 0, 1 and many.
+    // Avoid materializing the page text or every matching role for each poll.
+    function roleCandidates(role, name, accepts) {
+        const results = [];
+        const root = document.body || document.documentElement;
+        const visit = (node, depth) => {
+            if (depth > MAX_RENDERED_DEPTH) {
+                throw mcp.toolError("ambiguous_target", "Cannot establish uniqueness on a deeply nested page. Use a UID.", false, "take_snapshot");
+            }
+            const shown = visibilityOf(node);
+            if (shown === "pruned") return;
+            const tag = node.tagName.toLowerCase();
+            if (NEVER_RENDERED_TAGS.has(tag)) return;
+            if (shown === "visible" && node !== root && accepts(node) && getRole(node) === role
+                && (name === undefined || getAccessibleName(node) === name)) {
+                results.push(node);
+            }
+            if (results.length >= 2 || NAME_SKIPPED_TAGS.has(tag)) return;
+            for (const child of renderedChildren(node)) {
+                visit(child, depth + 1);
+                if (results.length >= 2) break;
+            }
+        };
+        if (root) visit(root, 0);
+        return results;
+    }
+
     function getRole(element) {
         // Explicit ARIA role
         const ariaRole = element.getAttribute("role");
-        if (ariaRole) return ariaRole;
+        if (ariaRole) return truncateText(ariaRole);
 
         // Implicit roles by tag
         const tag = element.tagName ? element.tagName.toLowerCase() : "";
@@ -429,7 +1066,7 @@
             summary: "button",
         };
 
-        return implicitRoles[tag] || null;
+        return Object.hasOwn(implicitRoles, tag) ? implicitRoles[tag] : null;
     }
 
     // Fields whose contents must never reach a snapshot. The rule below is a
@@ -532,8 +1169,8 @@
 
     watchForPasswordFields(document);
 
-    function isSensitiveInput(element) {
-        const tag = element.tagName ? element.tagName.toLowerCase() : "";
+    function isSensitiveInput(element, textEditor = false) {
+        const tag = textEditor ? "textarea" : (element.tagName ? element.tagName.toLowerCase() : "");
         if (tag !== "input" && tag !== "textarea") return false;
         if (everPassword.has(element)) return true;
         return isSensitiveField({
@@ -889,5 +1526,5 @@
     }
 
 
-    Object.assign(mcp, { allRoots, deepQueryAll, deepQueryFirst, getAccessibleName, getPageText, getRole, isSensitiveInput, pageShowsText, readPage, renderedElements, renderedText, takeSnapshot, truncateText });
+    Object.assign(mcp, { roleCandidates, visibilityOf, allRoots, deepQueryAll, deepQueryFirst, getAccessibleName, getPageText, getRole, isSensitiveInput, pageShowsText, readPage, renderedElements, renderedText, takeSnapshot, truncateText });
 })();

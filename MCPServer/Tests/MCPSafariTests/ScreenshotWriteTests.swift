@@ -99,7 +99,10 @@ struct ScreenshotWriteTests {
         try png.write(to: shot)
         try #require(chmod(shot.path, 0o4755) == 0)
         var before = stat()
-        try #require(lstat(shot.path, &before) == 0 && before.st_mode & 0o7777 == 0o4755, "setuid could not be set here")
+        // Some filesystems strip setuid at chmod time. Exercise every special
+        // bit directly as well as verifying the permissions after replacement.
+        #expect(SafariMCPServer.capturePermissions(0o7755) == 0o755)
+        try #require(lstat(shot.path, &before) == 0 && before.st_mode & 0o777 == 0o755)
 
         _ = try SafariMCPServer.writeCapture(newer, to: shot.path, protectedRoots: [])
 

@@ -1,42 +1,97 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-    <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'">
-
-    <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
-
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>MCPSafari</title>
     <link rel="stylesheet" href="../Style.css">
     <script src="../Script.js" defer></script>
+    <script src="../Setups.js" defer></script>
 </head>
 <body>
-    <main>
-        <header>
-            <img src="../Icon.png" width="48" height="48" alt="MCPSafari icon">
-            <h1>MCPSafari</h1>
-        </header>
-
-        <section class="setting">
-            <h2>Safari extension</h2>
-            <div class="setting-actions">
-                <span class="status state-unknown">Checking</span>
-                <span class="status state-on">Enabled</span>
-                <span class="status state-off">Not enabled</span>
-                <span class="status state-error">Can't tell</span>
-                <button class="open-preferences">Safari Settings…</button>
+<main>
+    <header>
+        <img src="../Icon.png" width="42" height="42" alt="">
+        <h1>MCPSafari</h1><span id="version"></span>
+        <div class="health" role="status">
+            <span class="status state-unknown">Checking Safari</span>
+            <span class="status state-on">Extension enabled</span>
+            <span class="status state-off">Extension off</span>
+            <span class="status state-error">Status unavailable</span>
+        </div>
+    </header>
+    <nav aria-label="Settings">
+        <button aria-pressed="true" aria-controls="overview">Setup</button>
+        <button aria-pressed="false" aria-controls="profiles">Profiles</button>
+        <button aria-pressed="false" aria-controls="sites">Site access</button>
+    </nav>
+    <p class="preferences-note" role="alert" hidden></p>
+    <p id="load-error" role="alert" hidden></p>
+    <section id="overview" aria-label="Setup">
+        <div class="setting">
+            <div><h2>Safari extension</h2>
+                <p class="state-on">Check the toolbar in each Safari profile you use.</p>
+                <p class="state-off">Enable MCPSafari Extension in Safari to get started.</p>
+                <p class="state-error">Check Extensions in Safari Settings to verify access.</p>
+                <p class="state-unknown">Checking extension status…</p>
             </div>
-            <p class="preferences-note" role="status" hidden></p>
-        </section>
-
-        <section class="setting">
-            <div class="setting-copy">
-                <h2>Native keyboard input</h2>
-                <p>Optional. Grant Accessibility to Codex, Claude, or the terminal running your MCP server.</p>
-            </div>
-            <div class="setting-actions">
-                <button class="enable-native-input">Accessibility Settings…</button>
-            </div>
-        </section>
-    </main>
+            <button class="open-preferences">Safari Settings…</button>
+        </div>
+        <div class="setting">
+            <div><h2>MCP client</h2><p id="helper">Choose a profile to prepare your client configuration.</p></div>
+            <button id="configure">Configure client</button>
+        </div>
+        <div class="setting">
+            <div><h2>Native input</h2><p>Optional. Grant Accessibility to the app that runs your server. Managed profiles disable native input.</p></div>
+            <button class="enable-native-input">Accessibility Settings…</button>
+        </div>
+        <aside><h2>After an upgrade</h2>
+            <p>Restart MCP clients and reload open pages. Open the Safari toolbar popup to check connections and blocked sites. A protocol mismatch identifies the port of the server to update.</p>
+        </aside>
+    </section>
+    <section id="profiles" aria-label="Launch profiles" hidden>
+        <div class="line">
+            <select id="saved" aria-label="Saved setups"><option value="">New setup</option></select>
+            <button id="delete" hidden>Delete…</button>
+            <button id="save">Save setup</button>
+        </div>
+        <div class="fields">
+            <label>Setup name<input id="name" maxlength="48" placeholder="research" autocomplete="off" spellcheck="false"></label>
+            <label>Access<select id="mode">
+                <option value="passive">Background reader</option>
+                <option value="read-only">Read only</option>
+                <option value="owned">Agent tabs</option>
+                <option value="adopted">Approved tabs</option>
+            </select></label>
+        </div>
+        <p id="scope"></p>
+        <label>Allowed origins, one per line<textarea id="origins" rows="3" maxlength="4096" placeholder="https://docs.example" autocomplete="off" spellcheck="false"></textarea></label>
+        <div class="line">
+            <select id="format" aria-label="Export format">
+                <option value="json">MCP server entry</option>
+                <option value="cli">CLI save command</option>
+            </select>
+            <button id="copy" disabled>Copy</button>
+        </div>
+        <textarea id="preview" aria-label="Configuration preview" readonly rows="4" spellcheck="false"></textarea>
+        <p id="help"></p>
+        <p id="feedback" role="status"></p>
+        <div id="decision" hidden><span id="question"></span> <button id="cancel">Cancel</button> <button id="confirm">Confirm</button></div>
+    </section>
+    <section id="sites" aria-label="Site access" hidden>
+        <div class="setting">
+            <div><h2>Deny extension access</h2><p>Choose MCPSafari Extension, then Edit Websites. Set the website to Deny. Review permissions in each Safari profile.</p></div>
+            <button id="websites">Safari Settings…</button>
+        </div>
+        <article><h2>Block direct automation</h2>
+            <p>In a regular window, open MCPSafari in Safari’s toolbar and choose <strong>Block automation</strong>. Choose Check access only if you want Safari to check permissions. The block covers the exact host across HTTP and HTTPS ports. Subdomains are separate.</p>
+            <p>Open <strong>Blocked sites</strong> from another website to unblock it. Safari still decides whether the extension can access that site.</p>
+        </article>
+        <aside><h2>What stays saved?</h2>
+            <p>App setups are stored on this Mac. Blocks and manual ports stay with Safari’s extension storage. Temporary grants expire. Check your settings after reinstalling or clearing data.</p>
+        </aside>
+    </section>
+</main>
 </body>
 </html>

@@ -82,11 +82,15 @@ function domainIsGranted(domain) {
 // second profile, `getAll` without a `storeId` read an empty store that held no
 // tab, while the profile's cookies sat in another. The profile's store is the one
 // holding its tabs, which are the only tabs this instance can see.
-async function profileCookieStoreId() {
+async function profileCookieStoreId(requireUnique = false) {
     const [stores, tabs] = await Promise.all([browser.cookies.getAllCookieStores(), browser.tabs.query({})]);
     const ours = new Set(tabs.map((tab) => tab.id));
-    const store = stores.find((candidate) => !candidate.incognito
+    const matches = stores.filter((candidate) => !candidate.incognito
         && (candidate.tabIds || []).some((tabId) => ours.has(tabId)));
+    if (requireUnique && (matches.length !== 1 || !matches[0].id || matches[0].incognito !== false)) {
+        throw new Error("Cannot identify a unique profile cookie store");
+    }
+    const store = matches[0];
     if (!store) {
         const error = new Error(
             "No cookie store holds a tab of this Safari profile, so there is nothing to clear it in. "
@@ -100,7 +104,12 @@ async function profileCookieStoreId() {
 }
 
 async function handleClearCookies(params) {
-    const domain = typeof params.domain === "string" ? params.domain.toLowerCase() : "";
+    const scope = Object.hasOwn(params, "target") ? "target" : Object.hasOwn(params, "host") ? "host" : "domain";
+    if (Object.keys(params).some((key) => key !== "tabId" && key !== scope)) {
+        throw Object.assign(new Error("Supply one of domain, host or target."), { code: "invalid_input", recoveryAction: "fix_input" });
+    }
+    const raw = scope === "domain" ? params.domain : params[scope]?.domain;
+    const domain = typeof raw === "string" ? raw.toLowerCase() : "";
     if (!COOKIE_DOMAIN.test(domain)) {
         const error = new Error("domain must be a bare hostname such as idp.example.com");
         error.code = "invalid_input";
@@ -116,6 +125,8 @@ async function handleClearCookies(params) {
         error.recoveryAction = "fix_input";
         throw error;
     }
+
+    if (scope !== "domain") return expireScopedCookies(domain, params[scope], scope === "target");
 
     let cookies;
     try {
@@ -161,4 +172,90 @@ function cookiesNotRespondingError(domain) {
     error.retryable = true;
     error.recoveryAction = "retry";
     return error;
+}
+
+// URL-based remove can select a different cookie with the same name. Expire
+// the exact host/domain and path instead, without copying the cookie value.
+function validCookieIdentity({ name, path }) {
+    return typeof name === "string" && /^[a-zA-Z0-9!#$%&'*+.^_`|~-]{1,256}$/.test(name)
+        && typeof path === "string" && /^\/[a-zA-Z0-9/._~!$&'()*+,=:@-]{0,1023}$/.test(path)
+        && !path.includes("//") && !path.split("/").some((part) => part === "." || part === "..");
+}
+
+// Validate the entire set before any write. Cookies with a Domain attribute
+// may share an identity with a host-only cookie in some stores. Never guess.
+function scopedCookies(cookies, storeId, domain, target, pageRoot) {
+    if (!Array.isArray(cookies)) throw new Error();
+    const identities = new Set();
+    const matching = [];
+    for (const cookie of cookies) {
+        if (cookieHost(cookie) !== domain) continue;
+        if (target && (cookie.name !== target.name || cookie.path !== target.path)) continue;
+        if (typeof cookie.hostOnly !== "boolean" || cookie.storeId !== storeId) throw new Error();
+        const key = JSON.stringify([cookie.name, cookie.path]);
+        if (identities.has(key)) throw new Error();
+        identities.add(key);
+        if (!target && !cookie.hostOnly) continue;
+        if (pageRoot && (cookie.httpOnly === true || cookie.path !== "/")) continue;
+        if ((target && cookie.hostOnly !== target.hostOnly)
+            || (cookie.hostOnly && cookie.domain.startsWith("."))
+            || cookie.partitionKey != null || cookie.partitioned || cookie.firstPartyDomain
+            || typeof cookie.httpOnly !== "boolean" || typeof cookie.secure !== "boolean"
+            || !validCookieIdentity(cookie) || matching.length >= 32) throw new Error();
+        const url = new URL(`https://${domain}${cookie.path}`);
+        if (url.hostname !== domain || url.pathname !== cookie.path) throw new Error();
+        matching.push({
+            url: url.href, name: cookie.name, path: cookie.path, storeId, ...(cookie.hostOnly ? {} : { domain }),
+            value: "", expirationDate: 1, httpOnly: cookie.httpOnly, secure: cookie.secure,
+        });
+    }
+    return matching;
+}
+
+async function expireScopedCookies(domain, scope, single) {
+    const pageRoot = !single && scope.pageRoot === true;
+    if (scope.confirm !== true || scope.domain !== domain || Object.keys(scope).length !== (single ? 5 : pageRoot ? 3 : 2)
+        || (single && (typeof scope.hostOnly !== "boolean" || !validCookieIdentity(scope)))) {
+        throw Object.assign(new Error("Invalid or unconfirmed cookie scope."), { code: "invalid_input", recoveryAction: "fix_input" });
+    }
+    const deadline = Date.now() + PERMISSION_DEADLINE_MS;
+    const remaining = () => {
+        const ms = deadline - Date.now();
+        if (ms <= 0 || !domainIsGranted(domain) || cookieDomainBlocked(domain)) throw new Error();
+        return ms;
+    };
+    const run = operation => {
+        const ms = remaining();
+        return withDeadline(operation(), ms);
+    };
+    let attempted = false;
+    try {
+        if (new URL("https://" + domain).hostname !== domain || typeof browser.cookies.set !== "function") throw new Error();
+        const storeId = await run(() => profileCookieStoreId(true));
+        const lookup = async () => {
+            const filter = { domain, storeId, ...(single ? { name: scope.name } : {}) };
+            const cookies = await run(() => browser.cookies.getAll(filter));
+            remaining();
+            return scopedCookies(cookies, storeId, domain, single ? scope : null, pageRoot);
+        };
+        const writes = await lookup();
+        for (const details of writes) {
+            await run(() => {
+                attempted = true;
+                return browser.cookies.set(details);
+            });
+        }
+        if (writes.length && (await run(() => profileCookieStoreId(true)) !== storeId || (await lookup()).length)) {
+            throw new Error();
+        }
+        return { [single ? "exact" : pageRoot ? "pageRoot" : "hostOnly"]: true, removed: writes.length };
+    } catch {
+        // API exceptions may contain sensitive details. A timeout cannot cancel a write.
+        throw Object.assign(new Error(attempted
+            ? "Safari could not verify cookie deletion. Some changes may have applied. Check the site before retrying."
+            : "Check site access, the selected store and unpartitioned cookie scope (up to 32). No deletion was attempted."), {
+            code: attempted ? "outcome_unverified" : "cookie_scope_unavailable",
+            retryable: false, recoveryAction: "inspect_error",
+        });
+    }
 }

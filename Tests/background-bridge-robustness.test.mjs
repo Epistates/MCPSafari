@@ -514,3 +514,74 @@ test("a trace whose start is answered after the connection closed is stopped at 
 
     assert.deepEqual(stopsSent(harness), [{ tabId: 5, id: "trace-a", frameId: 0 }]);
 });
+
+// Maintenance uses the real authenticated socket path, never the popup router.
+async function maintenanceHarness() {
+    const harness = loadBackground();
+    await settle();
+    const socket = await harness.authenticate();
+    harness.evaluate("globalThis.reloads = 0; browser.runtime.reload = () => { reloads++; }");
+    const identity = async () => {
+        await harness.request(socket, { id: "probe", action: "worker_identity" });
+        return JSON.parse(socket.sent.at(-1)).data;
+    };
+    const workerId = await identity();
+    assert.match(workerId, /^[a-zA-Z0-9_-]{43}$/);
+    assert.equal(await identity(), workerId);
+    const requestReload = async (extra = {}) => {
+        await harness.request(socket, { id: "reload", action: "reload_extension",
+            params: { confirm: true, workerId, deadlineMs: Date.now() + 4500, ...extra } });
+        return JSON.parse(socket.sent.at(-1));
+    };
+    return { harness, socket, workerId, requestReload };
+}
+
+test("maintenance acknowledges before a single reload and a new worker has a different identity", async () => {
+    const { harness, workerId, requestReload } = await maintenanceHarness();
+    assert.deepEqual(await requestReload(), { id: "reload", success: true, data: workerId });
+    assert.equal(harness.evaluate("reloads"), 0);
+    assert.equal((await requestReload()).success, false);
+    await harness.runTimers({ ms: 100 });
+    assert.equal(harness.evaluate("reloads"), 1);
+    assert.equal((await requestReload()).success, false);
+    await harness.runTimers({ ms: 100 });
+    assert.equal(harness.evaluate("reloads"), 1);
+    assert.notEqual((await maintenanceHarness()).workerId, workerId);
+});
+
+test("maintenance refuses stale or unconfirmed actions, busy workers, leases and other hosts", async () => {
+    const { harness, requestReload } = await maintenanceHarness();
+    for (const extra of [{ confirm: "true" }, { workerId: "stale" }, { deadlineMs: Date.now() - 1 }]) {
+        assert.equal((await requestReload(extra)).errorCode, "maintenance_unavailable");
+    }
+    for (const [setup, cleanup] of [
+        ["agentTabs.add(7)", "agentTabs.clear()"],
+        ["tabOwners.set(7, 'other')", "tabOwners.clear()"],
+        ["connections.get(8089).traces.set('t', 4)", "connections.get(8089).traces.clear()"],
+        ["activeBridgeRequests++", "activeBridgeRequests--"],
+        ["authTokensByPort.set(8090,'other')", "authTokensByPort.delete(8090)"],
+        ["browser.storage.session.get = async () => ({tabOwners:{'5':'other'}})", "browser.storage.session.get = async () => ({})"],
+    ]) {
+        harness.evaluate(setup);
+        assert.equal((await requestReload()).errorCode, "maintenance_unavailable", setup);
+        harness.evaluate(cleanup);
+    }
+    harness.setTokens({ [PORT]: TOKEN, 8091: "newly started" });
+    assert.equal((await requestReload()).errorCode, "maintenance_unavailable");
+    await harness.runTimers({ ms: 100 });
+    assert.equal(harness.evaluate("reloads"), 0);
+});
+
+test("maintenance does nothing on reply loss, a busy worker after ACK or an unsupported runtime", async () => {
+    for (const scenario of ["unsupported", "send failed", "new work", "queued bytes"]) {
+        const { harness, socket, requestReload } = await maintenanceHarness();
+        if (scenario === "unsupported") harness.evaluate("delete browser.runtime.reload");
+        if (scenario === "send failed") socket.send = () => { throw new Error("closed"); };
+        const result = await requestReload();
+        if (scenario === "unsupported") assert.equal(result.success, false);
+        if (scenario === "new work") harness.evaluate("tabOwners.set(9,'new')");
+        if (scenario === "queued bytes") socket.bufferedAmount = 10;
+        await harness.runTimers({ ms: 100 });
+        assert.equal(harness.evaluate("reloads"), 0, scenario);
+    }
+});

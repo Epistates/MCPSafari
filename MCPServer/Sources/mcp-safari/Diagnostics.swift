@@ -6,8 +6,10 @@ enum CLICommand: Equatable {
         port: UInt16,
         portCount: UInt16 = WebSocketBridge.defaultPortCount,
         logLevel: Logger.Level,
-        name: String? = nil
+        name: String? = nil,
+        profile: String? = nil
     )
+    case profile(LaunchProfiles.Command)
     case doctor(port: UInt16, portCount: UInt16 = WebSocketBridge.defaultPortCount, json: Bool)
     case help
     case version
@@ -31,6 +33,16 @@ func parseCommand(
     if arguments.contains(where: { $0 == "--help" || $0 == "-h" }) { return .help }
     if arguments.contains(where: { $0 == "--version" || $0 == "-V" }) { return .version }
 
+    if arguments.first == "profile" {
+        if arguments == ["profile", "list"] { return .profile(.list) }
+        if arguments.count == 3 {
+            let name = try LaunchProfiles.name(arguments[2])
+            if arguments[1] == "save" { return .profile(.save(name)) }
+            if arguments[1] == "show" { return .profile(.show(name)) }
+        }
+        throw CLIError(description: "Use profile list, profile save NAME or profile show NAME.")
+    }
+
     let doctorMode = arguments.first == "doctor"
     let options = doctorMode ? Array(arguments.dropFirst()) : arguments
     var port: UInt16 = 8089
@@ -39,6 +51,7 @@ func parseCommand(
     var verbose = false
     var json = false
     var name: String?
+    var profile: String?
     var index = 0
 
     while index < options.count {
@@ -74,8 +87,14 @@ func parseCommand(
         case "--verbose" where !doctorMode:
             verbose = true
             index += 1
+        case "--profile" where !doctorMode:
+            guard profile == nil, index + 1 < options.count else {
+                throw CLIError(description: "Supply --profile once with one saved profile name.")
+            }
+            profile = try LaunchProfiles.name(options[index + 1])
+            index += 2
         case "--name" where !doctorMode:
-            guard index + 1 < options.count else { throw CLIError(description: InstanceIdentity.nameUsage) }
+            guard index + 1 < options.count, options[index + 1] != "--profile" else { throw CLIError(description: InstanceIdentity.nameUsage) }
             name = try InstanceIdentity.validatedName(options[index + 1])
             index += 2
         case "--json" where doctorMode:
@@ -133,7 +152,7 @@ func parseCommand(
     if name == nil, let text = environment[InstanceIdentity.nameEnvironmentVariable], !text.isEmpty {
         name = try InstanceIdentity.validatedName(text)
     }
-    return .serve(port: port, portCount: portCount, logLevel: resolved, name: name)
+    return .serve(port: port, portCount: portCount, logLevel: resolved, name: name, profile: profile)
 }
 
 /// A whole number of ports from one through `WebSocketBridge.maxPortCount`, or nil.
@@ -154,6 +173,9 @@ let usageText = """
     USAGE:
       mcp-safari [options]          Serve MCP over stdio
       mcp-safari doctor [options]   Report on the installation and exit
+      mcp-safari profile save NAME  Save managed settings from the environment with exact origins
+      mcp-safari profile list       List saved launch profiles
+      mcp-safari profile show NAME  Print the saved settings
 
     OPTIONS:
       -p, --port <n>        WebSocket port the Safari extension connects to, 1024 through 65535,
@@ -161,6 +183,7 @@ let usageText = """
           --port-range <n>  Ports to try from --port when one is taken, 1 through 64 (default: 10)
           --log-level <l>   trace, debug, info, notice, warning, error, critical (default: notice)
           --verbose         Shorthand for --log-level debug
+          --profile <name>  Apply a saved launch policy. Conflicting environment values fail.
           --name <name>     What MCPSafari's toolbar popup calls this server, up to 64 characters
                             (default: the last part of the folder the server was started in)
       -h, --help            Show this help and exit
@@ -173,6 +196,30 @@ let usageText = """
           --json            Emit the report as JSON
 
     ENVIRONMENT:
+      MCP_SAFARI_MODE        personal (default), read-only, owned or adopted
+      MCP_SAFARI_TOOLS       Comma-separated tool allowlist within the selected mode
+      MCP_SAFARI_ORIGINS     Comma-separated exact HTTP(S) origins in managed modes
+      MCP_SAFARI_CATALOG     full (default), compact, core or inspect
+      MCP_SAFARI_READ_RESULTS both (default) or structured
+      MCP_SAFARI_OUTPUT_SCHEMAS 1 advertises result envelopes
+      MCP_SAFARI_INACTIVE    1 restricts owned sessions to inactive tabs on configured origins
+      MCP_SAFARI_BACKGROUND_ONLY 1 enables passive reads only
+      MCP_SAFARI_QA          1 enables page fixtures in owned mode on one test origin
+      MCP_SAFARI_CONFIRMED_STORAGE Exact HTTPS QA origin for locally approved Web Storage
+      MCP_SAFARI_FIXTURE_STORAGE Exact disposable loopback origin for full QA Web Storage
+      MCP_SAFARI_STORAGE_KEYS QA keys or scoped test namespaces such as demo:*
+      MCP_SAFARI_CONFIRM_ADOPTION 1 requires local approval before adopting a tab
+      MCP_SAFARI_AUDIT_DIR   Dedicated private directory for rotated audit events
+      MCP_SAFARI_APPLE       1 also starts a separate Apple developer session on discovery
+      MCP_SAFARI_APPLE_TOOLS Optional allowlist of original Apple names
+      MCP_SAFARI_WORKSPACE   Private UUID for sequential owned runs in one Safari session
+      MCP_SAFARI_MAINTENANCE 1 isolates status and a single operator-confirmed extension reload
+      MCP_SAFARI_CLIPBOARD   1 enables locally confirmed plain-text clipboard calls in personal mode
+      MCP_SAFARI_SCRIPT_ROOT Dedicated directory for client-selected .js leaf filenames
+      MCP_SAFARI_SCRIPTS     JSON object mapping script names to approved absolute .js files
+      MCP_SAFARI_UPLOAD_ROOT Restrict attachments to one directory
+      MCP_SAFARI_ARTIFACT_ROOT Restrict saved captures and enable bounded QA downloads here
+      MCP_SAFARI_AUDIT       1 logs content-free tool events at notice level
       MCP_SAFARI_LOG_LEVEL   Log level used when --log-level and --verbose are absent
       MCP_SAFARI_PORT_RANGE  Port count used when --port-range is absent
       MCP_SAFARI_NAME        Name used when --name is absent
@@ -189,8 +236,8 @@ let usageText = """
     """
 
 enum MCPSafariProduct {
-    static let version = "0.4.3"
-    static let bridgeProtocolVersion = 2
+    static let version = "0.5.0"
+    static let bridgeProtocolVersion = 3
     static let extensionBundleIdentifier = "com.epistates.MCPSafari.Extension"
 }
 

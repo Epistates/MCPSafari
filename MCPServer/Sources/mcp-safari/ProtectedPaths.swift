@@ -56,7 +56,11 @@ enum ProtectedPaths {
         return roots
     }
 
-    static let defaultRoots: [String] = roots()
+    private static let tokenRoots = roots()
+    static var defaultRoots: [String] {
+        guard let audit = ClientPolicy.current?.auditLog else { return tokenRoots }
+        return tokenRoots + [audit.directory]
+    }
 
     /// Whether `path`, resolved through symlinks, is a protected root or lies
     /// inside one.

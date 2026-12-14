@@ -54,7 +54,8 @@ async function handleNavigate(params) {
 
         case "reload":
             const reloadComplete = waitForTabLoad(tabId, beforeTab);
-            await browser.tabs.reload(tabId);
+            if (params.bypassCache === true) await browser.tabs.reload(tabId, { bypassCache: true });
+            else await browser.tabs.reload(tabId);
             tab = await reloadComplete;
             message = "Reloaded";
             break;
@@ -65,6 +66,7 @@ async function handleNavigate(params) {
 
     // Return tab info so the caller knows where they landed
     tab = tab || (await browser.tabs.get(tabId));
+    if (params.permittedOrigins) return "Navigation dispatched. Read the destination to confirm access.";
     return `${message} ${describeLanding(tab)}`;
 }
 
@@ -74,6 +76,7 @@ async function handleNavigate(params) {
 // user never granted, and a redirect or a back/forward can land somewhere nobody
 // named, so the landing page's own address and title are not for the caller.
 function describeLanding(tab) {
+    if (siteBlocked(tab.url)) return "(site withheld by local preferences)";
     if (siteIsGranted(tab.url)) return `${redactUrlSecrets(tab.url)} (${tab.title || ""})`;
     const origin = originOfUrl(tab.url);
     return `${origin ? `${origin} ` : ""}(URL and title withheld: MCPSafari hasn't confirmed access to this site)`;
@@ -108,7 +111,7 @@ const NAVIGATION_START_WINDOW_MS = 400;
 // not replayed. Its no-navigation countdown starts when the action returns
 // instead, so a slow dispatch (a frame search, a permission probe) does not use
 // up the window.
-async function dispatchAndSettle(action, params) {
+async function dispatchAndSettle(action, params, observation = null) {
     const tabId = params.tabId;
     // Before the tab is read, so a tab that has not been granted is refused as
     // `permission_required` here instead of spending the read's deadline first.
@@ -117,19 +120,21 @@ async function dispatchAndSettle(action, params) {
     const beforeTab = await withDeadline(browser.tabs.get(tabId), PERMISSION_DEADLINE_MS)
         .catch(() => null);
 
+    if (observation) observation.checkDeadline();
     let actionReturned;
     const returned = new Promise((resolve) => { actionReturned = resolve; });
-    const settled = waitForTabLoad(tabId, beforeTab, LOAD_TIMEOUT_MS, NAVIGATION_START_WINDOW_MS, returned);
+    const settled = waitForTabLoad(tabId, beforeTab, LOAD_TIMEOUT_MS, NAVIGATION_START_WINDOW_MS, returned, observation);
     // Separate from the settle above because it also has to see a load that
     // lands on the address the tab was already at, which the settle reports
     // only as a tab.
     const loadWatch = watchForLoadStart(tabId);
+    if (observation) observation.stopWatching = loadWatch.stop;
 
     try {
         let result;
         let replyLost = null;
         try {
-            result = await dispatchToContent(action, params);
+            result = await dispatchToContent(action, params, { action, params, observation });
         } catch (err) {
             // The action's own failure is the answer. The watcher still has to
             // be let go, and nothing is left to read what it settles with.
@@ -147,6 +152,10 @@ async function dispatchAndSettle(action, params) {
         // that never returned, only costs the report of where the page went.
         const afterTab = await withDeadline(settled, LOAD_TIMEOUT_MS + PERMISSION_PROBE_TIMEOUT_MS)
             .catch(() => null);
+        if (params.permittedOrigins) {
+            if (replyLost) throw replyLost;
+            return result;
+        }
         if (replyLost) return resolveLostReply(replyLost, action, beforeTab, afterTab, loadWatch.sawLoad());
         return withNavigationNote(result, beforeTab, afterTab);
     } finally {
@@ -256,6 +265,7 @@ function sleptMessage(seconds) {
 // What a wait for a selector or text is looking for, as the content script
 // names it in its timeout (`waitFor` in content-io.js).
 function waitTarget(params) {
+    if (params.urlContains) return "URL condition";
     return params.selector ? `selector: ${params.selector}` : `text: "${params.text}"`;
 }
 
@@ -330,7 +340,8 @@ async function waitForTabLoad(
     beforeTab,
     timeoutMs = LOAD_TIMEOUT_MS,
     noNavigationTimeoutMs = 1500,
-    noNavigationClock = null
+    noNavigationClock = null,
+    observation = null
 ) {
     const beforeUrl = beforeTab?.url || "";
     let sawNavigation = false;
@@ -406,9 +417,37 @@ async function waitForTabLoad(
                 }
             }, noNavigationTimeoutMs);
         };
+        if (observation) observation.cancelLoad = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve(null);
+        };
         if (noNavigationClock) noNavigationClock.then(startNoNavigationCountdown);
         else startNoNavigationCountdown();
         browser.tabs.onUpdated.addListener(onUpdated);
     });
 }
 
+
+// Match only the URL we could show the caller. Testing the raw query string
+// would turn a boolean wait into a way to read withheld values.
+async function waitForReportedUrl(params) {
+    const end = Date.now() + (params.timeout ?? 10) * 1000;
+    await ensureTabAccess(params.tabId);
+    while (Date.now() < end) {
+        const left = Math.max(1, end - Date.now());
+        try {
+            const tab = await withDeadline(browser.tabs.get(params.tabId), left);
+            if (tab.url && redactUrlSecrets(tab.url).includes(params.urlContains)) {
+                await ensureTabAccess(params.tabId);
+                return "URL matched";
+            }
+        } catch (error) {
+            if (error instanceof DeadlineExceeded) break;
+            throw error;
+        }
+        await delay(Math.max(1, Math.min(100, end - Date.now())));
+    }
+    throw Object.assign(new Error("Timeout waiting for URL condition"), { code: "wait_timeout", retryable: true, recoveryAction: "retry" });
+}

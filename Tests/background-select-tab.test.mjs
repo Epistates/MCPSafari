@@ -52,7 +52,7 @@ function loadBackground({ granted = false, getTab, activeCalls = [], session = {
             query: async (filter = {}) => (filter.active ? tabs.filter((candidate) => candidate.active) : tabs),
             update: async (id, info) => { activeCalls.push(["tabs.update", id, { ...info }]); },
             sendMessage: async (tabId, message) => {
-                if (message.action === "ping") return { data: { ready: true }, error: null };
+                if (message.action === "ping") return { data: { ready: true, generation: 3 }, error: null };
                 sent.push(tabId);
                 return { data: "page text", error: null };
             },
@@ -357,27 +357,25 @@ test("two servers pin different tabs without disturbing each other", async () =>
     assert.deepEqual(Object.entries(harness.stored.pinnedTabs).map(([port, pin]) => [port, pin.tabId]), [["8089", 7], ["8090", 1]]);
 });
 
-test("closing a tab clears the pin of the server that closed it", async () => {
+test("closing a tab preserves both selections until replaced", async () => {
     const harness = loadBackground({ granted: true });
     harness.evaluate("browser.tabs.remove = async () => {}");
-    // close_tab closes only a tab an agent opened, as this one stands for.
-    harness.evaluate("recordAgentTab(7)");
     await harness.request("select_tab", { tabId: 7, bringToFront: false }, 8089);
     await harness.request("select_tab", { tabId: 7, bringToFront: false }, 8090);
+    harness.evaluate('recordAgentTab(7, "port-8089")');
 
-    await harness.request("tabs_close", { tabId: 7 }, 8089);
+    assert.equal((await harness.request("tabs_close", { tabId: 7 }, 8089)).success, true);
 
-    assert.equal(harness.evaluate("pinnedTabs.has(8089)"), false);
-    assert.equal(harness.evaluate("pinnedTabs.get(8090)?.tabId"), 7, "another server's pin was cleared");
-    assert.deepEqual(Object.keys(harness.stored.pinnedTabs), ["8090"]);
+    assert.equal(harness.evaluate("pinnedTabs.get(8089)?.tabId"), 7);
+    assert.equal(harness.evaluate("pinnedTabs.get(8090)?.tabId"), 7);
+    assert.deepEqual(Object.keys(harness.stored.pinnedTabs), ["8089", "8090"]);
 });
 
-test("pins are restored per server, and one whose tab has gone is dropped", async () => {
+test("pins are restored per server, including closed tabs", async () => {
     const harness = loadBackground({ granted: true, session: { pinnedTabs: { 8089: { tabId: 7, run: null }, 8090: { tabId: 99, run: null } } } });
 
     await harness.evaluate("restoreSessionState()");
 
     assert.equal(harness.evaluate("pinnedTabs.get(8089)?.tabId"), 7);
-    assert.equal(harness.evaluate("pinnedTabs.has(8090)"), false);
-    assert.deepEqual(Object.keys(harness.stored.pinnedTabs), ["8089"], "the stored copy still names a tab that is gone");
+    assert.equal(harness.evaluate("pinnedTabs.get(8090)?.tabId"), 99);
 });

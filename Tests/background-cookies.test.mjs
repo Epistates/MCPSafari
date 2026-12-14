@@ -14,9 +14,10 @@ const source = backgroundScriptSource();
 const PROFILE_STORE = "persistent-3";
 const DEFAULT_STORE = { id: "persistent-1", incognito: false, tabIds: [] };
 
-function loadBackground({ cookies = [], granted = [], getAll, remove, stores, tabs = [{ id: 5 }], deadlinesExpire = false } = {}) {
+function loadBackground({ cookies = [], granted = [], getAll, remove, set, stores, tabs = [{ id: 5 }], deadlinesExpire = false } = {}) {
     const store = cookies.map((cookie) => ({ path: "/", secure: false, httpOnly: false, storeId: PROFILE_STORE, ...cookie }));
     const removals = [];
+    const expirations = [];
     const queries = [];
     const browser = {
         alarms: { create() {}, onAlarm: { addListener() {} } },
@@ -29,6 +30,16 @@ function loadBackground({ cookies = [], granted = [], getAll, remove, stores, ta
                     return cookie.storeId === storeId && (host === domain || host.endsWith(`.${domain}`));
                 });
             }),
+            set: async (details) => {
+                expirations.push(details);
+                if (set) return set(details);
+                const host = new URL(details.url).hostname;
+                const index = store.findIndex((cookie) => cookie.storeId === details.storeId
+                    && cookie.name === details.name && cookie.path === details.path
+                    && cookie.domain === (details.domain ? "." + details.domain : host));
+                if (index >= 0) store.splice(index, 1);
+                return null;
+            },
             remove: async (details) => {
                 removals.push(details);
                 if (remove) return remove(details);
@@ -80,11 +91,17 @@ function loadBackground({ cookies = [], granted = [], getAll, remove, stores, ta
     return {
         store,
         removals,
+        expirations,
         queries,
-        request: (params) => vm.runInContext(
-            `handleRequest(${JSON.stringify({ id: "r1", action: "clear_cookies", params })})`,
-            context
-        ),
+        block: (host) => vm.runInContext(`installBlocks([${JSON.stringify(host)}])`, context),
+        request: async (params) => {
+            // Only expire the cookie API deadline, after preference restoration.
+            await vm.runInContext("siteRulesReady", context);
+            return vm.runInContext(
+                `handleRequest(${JSON.stringify({ id: "r1", action: "clear_cookies", params })})`,
+                context
+            );
+        },
     };
 }
 
@@ -341,4 +358,179 @@ test("a cookie lookup Safari doesn't answer is retryable and removes nothing", a
     assert.equal(response.errorCode, "cookies_not_responding");
     assert.equal(response.retryable, true);
     assert.deepEqual(harness.removals, []);
+});
+
+const target = { domain: "idp.example.com", name: "session", path: "/login", hostOnly: true, confirm: true };
+const granted = ["https://idp.example.com"];
+const session = { domain: target.domain, name: target.name, path: target.path, hostOnly: true,
+    value: "sensitive-value", secure: true, httpOnly: true };
+
+test("exact expiry preserves related cookies and verifies the selected profile without returning values", async () => {
+    for (const hostOnly of [true, false]) {
+        const cookie = { ...session, hostOnly, domain: hostOnly ? target.domain : "." + target.domain };
+        const harness = loadBackground({ granted, cookies: [
+            cookie, { ...cookie, path: "/" }, { ...cookie, name: "Session" },
+            { ...cookie, domain: "sub.idp.example.com" }, { ...cookie, domain: ".example.com" },
+            { ...cookie, storeId: DEFAULT_STORE.id },
+        ] });
+        const keep = harness.store.slice(1);
+        const response = await harness.request({ target: { ...target, hostOnly } });
+        assert.deepEqual(data(response), { exact: true, removed: 1 });
+        assert.deepEqual(harness.store, keep);
+        assert.deepEqual(JSON.parse(JSON.stringify(harness.expirations)), [{
+            url: "https://idp.example.com/login", name: target.name, path: target.path, storeId: PROFILE_STORE,
+            ...(hostOnly ? {} : { domain: target.domain }), value: "", expirationDate: 1, secure: true, httpOnly: true,
+        }]);
+        assert.deepEqual(data(await harness.request({ target })), { exact: true, removed: 0 });
+        assert.equal(harness.expirations.length, 1);
+        assert.equal(harness.removals.length, 0);
+    }
+});
+
+test("a malformed or unconfirmed target never becomes a domain clear", async () => {
+    const harness = loadBackground({ granted, cookies: [session] });
+    for (const params of [
+        { domain: target.domain, target }, { domain: target.domain, name: target.name }, { target: null },
+        ...[{ name: "" }, { confirm: false }, { confirm: undefined }, { hostOnly: 1 }, { path: "/a/../login" },
+            { path: "/login?test" }, { domain: "github.io" }, { extra: 1 }].map((change) => ({ target: { ...target, ...change } })),
+    ]) {
+        assert.equal((await harness.request(params)).errorCode, "invalid_input");
+    }
+    assert.equal(harness.queries.length + harness.removals.length + harness.expirations.length, 0);
+});
+
+test("exact deletion refuses invisible, mismatched, partitioned or ambiguous scope before writing", async () => {
+    for (const options of [
+        { granted: [] }, { cookies: [{ ...session, hostOnly: false }] }, { cookies: [session, session] },
+        { cookies: [{ ...session, partitionKey: {} }] }, { cookies: [{ ...session, hostOnly: undefined }] },
+        { stores: [PROFILE_STORE, "other"].map((id) => ({ id, incognito: false, tabIds: [5] })) },
+        { getAll: async () => { throw new Error(session.value); } },
+    ]) {
+        const harness = loadBackground({ granted, cookies: [session], ...options });
+        const response = await harness.request({ target });
+        assert.equal(response.errorCode, "cookie_scope_unavailable");
+        assert.equal(JSON.stringify(response).includes(session.value), false);
+        assert.equal(harness.removals.length + harness.expirations.length, 0);
+    }
+});
+
+test("rejected or unverified writes never retry or expose Safari's error", async () => {
+    for (const set of [async () => null, async () => { throw new Error(session.value); }]) {
+        const harness = loadBackground({ granted, cookies: [session], set });
+        const response = await harness.request({ target });
+        assert.equal(response.errorCode, "outcome_unverified");
+        assert.equal(response.retryable, false);
+        assert.equal(JSON.stringify(response).includes(session.value), false);
+        assert.equal(harness.expirations.length, 1);
+        assert.equal(harness.removals.length, 0);
+    }
+});
+
+const host = { domain: target.domain, confirm: true };
+
+test("confirmed host deletion expires host-only paths and preserves all other scopes", async () => {
+    const harness = loadBackground({ granted, cookies: [
+        session, { ...session, path: "/" }, { ...session, name: "other", secure: false, httpOnly: false },
+        { ...session, domain: ".idp.example.com", hostOnly: false, path: "/child" },
+        { ...session, domain: "sub.idp.example.com" },
+        { ...session, domain: ".example.com", hostOnly: false },
+        { ...session, storeId: DEFAULT_STORE.id },
+    ] });
+    const keep = harness.store.slice(3);
+    const response = await harness.request({ host });
+    assert.deepEqual(data(response), { hostOnly: true, removed: 3 });
+    assert.deepEqual(harness.store, keep);
+    assert.equal(harness.queries.length, 2);
+    assert.equal(harness.expirations.length, 3);
+    for (const expiration of harness.expirations) {
+        assert.equal(expiration.domain, undefined);
+        assert.equal(expiration.storeId, PROFILE_STORE);
+        assert.equal(expiration.url, "https://idp.example.com" + expiration.path);
+        assert.equal(expiration.value, "");
+        assert.equal(expiration.expirationDate, 1);
+    }
+    assert.deepEqual(data(await harness.request({ host })), { hostOnly: true, removed: 0 });
+    assert.equal(harness.expirations.length, 3);
+    assert.equal(harness.removals.length, 0);
+});
+
+test("malformed host scopes cannot reach any cookie API", async () => {
+    const harness = loadBackground({ granted, cookies: [session] });
+    for (const input of [
+        { domain: target.domain, host }, { host, target }, { host: null },
+        { host: { domain: target.domain } }, { host: { ...host, confirm: false } },
+        { host: { ...host, confirm: "true" } }, { host: { ...host, name: session.name } },
+        { host: { ...host, domain: "co.uk" } }, { host: { ...host, domain: "github.io" } },
+    ]) {
+        assert.equal((await harness.request(input)).errorCode, "invalid_input");
+    }
+    assert.equal(harness.queries.length + harness.expirations.length + harness.removals.length, 0);
+});
+
+test("host scope preflights every cookie before deleting any and limits writes to 32", async () => {
+    const cookies = Array.from({ length: 33 }, (_, i) => ({ ...session, path: "/" + i }));
+    const valid = loadBackground({ granted, cookies: cookies.slice(0, 32) });
+    assert.deepEqual(data(await valid.request({ host })), { hostOnly: true, removed: 32 });
+    for (const options of [
+        { cookies }, { granted: [] }, { cookies: [session, { ...session, path: "/x/../b" }] },
+        { cookies: [session, { ...session, name: "other", partitionKey: {} }] },
+        { cookies: [session, { ...session, name: "other", hostOnly: undefined }] },
+        { cookies: [session, { ...session, hostOnly: false, domain: "." + host.domain }] },
+        { stores: [PROFILE_STORE, "other"].map((id) => ({ id, incognito: false, tabIds: [5] })) },
+    ]) {
+        const harness = loadBackground({ granted, cookies: [session], ...options });
+        const response = await harness.request({ host });
+        assert.equal(response.errorCode, "cookie_scope_unavailable");
+        assert.equal(JSON.stringify(response).includes(session.value), false);
+        assert.equal(harness.expirations.length + harness.removals.length, 0);
+    }
+});
+
+test("host deletion reports an uncertain outcome on partial failure or failed readback", async () => {
+    for (const failAt of [2, 4]) {
+        let writes = 0;
+        const harness = loadBackground({ granted, cookies: [session, { ...session, path: "/" }, { ...session, name: "third" }],
+            set: async () => {
+                if (++writes === failAt) throw new Error(session.value);
+                return null;
+            },
+        });
+        const response = await harness.request({ host });
+        assert.equal(response.errorCode, "outcome_unverified");
+        assert.equal(response.retryable, false);
+        assert.equal(harness.expirations.length, Math.min(failAt, 3));
+        assert.equal(harness.removals.length, 0);
+        assert.equal(JSON.stringify(response).includes(session.value), false);
+    }
+});
+
+test("a site block during host deletion stops all subsequent writes", async () => {
+    const harness = loadBackground({
+        granted, cookies: [session, { ...session, path: "/" }],
+        set: async () => { harness.block(target.domain); return null; },
+    });
+    const response = await harness.request({ host });
+    assert.equal(response.errorCode, "outcome_unverified");
+    assert.equal(response.retryable, false);
+    assert.equal(harness.expirations.length, 1);
+    assert.equal((await harness.request({ host })).errorCode, "policy_denied");
+    assert.equal(harness.expirations.length, 1);
+});
+
+test("pageRoot limits deletion to script-visible host-only root cookies", async () => {
+    const root = { ...session, name: "demo", path: "/", httpOnly: false };
+    const harness = loadBackground({ granted, cookies: [
+        root, { ...session, path: "/" }, { ...root, path: "/cart" },
+        { ...root, name: "shared", hostOnly: false, domain: "." + host.domain },
+        { ...root, domain: "sub." + host.domain },
+    ] });
+    const preserved = harness.store.slice(1);
+    for (const pageRoot of [false, "true", null]) {
+        assert.equal((await harness.request({ host: { ...host, pageRoot } })).success, false);
+    }
+    assert.equal(harness.expirations.length, 0);
+    const response = await harness.request({ host: { ...host, pageRoot: true } });
+    assert.deepEqual(data(response), { pageRoot: true, removed: 1 });
+    assert.deepEqual(harness.store, preserved);
+    assert.equal(harness.expirations.length, 1);
 });

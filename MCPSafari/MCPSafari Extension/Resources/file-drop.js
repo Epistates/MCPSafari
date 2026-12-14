@@ -88,6 +88,10 @@
     window.addEventListener("message", (event) => {
         const message = event.data;
         if (event.source !== window || message?.source !== "MCPSafariContent") return;
+        if (message.type === "probe_drop") {
+            window.postMessage({ source: "MCPSafariPage", id: message.id, data: { ready: true } }, "*");
+            return;
+        }
         if (message.type !== "drop_files") return;
 
         let reply;

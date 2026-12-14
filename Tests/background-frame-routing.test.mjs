@@ -52,7 +52,7 @@ function loadBackground({ frames = [TOP, EMBED], respond, refuseAccess = false }
                 // by any page that has the content script.
                 if (message.action === "ping") {
                     pings.push(frameId);
-                    return ok({ ready: true });
+                    return ok({ ready: true, generation: 3 });
                 }
                 sent.push({ tabId, frameId, action: message.action, params: message.params });
                 return respond(frameId, message);
@@ -156,6 +156,47 @@ test("a top-frame uid still goes to frame 0", async () => {
     await call('dispatchToContent("click", { tabId: 1, uid: "f0e7" })');
 
     assert.equal(sent[0].frameId, 0);
+});
+
+test("origin-scoped UID clicks and drags preserve policy in the owning frame", async () => {
+    const { call, sent, listings } = loadBackground({ respond: () => ok("done") });
+    const policy = { tabId: 1, permittedOrigins: ["https://embed.example"], managed: true };
+    for (const [action, locator] of [
+        ["click", { uid: "f3e2" }],
+        ["drag", { fromUid: "f3e2", toUid: "f3e5" }],
+        ["drag", { fromSelector: "#start", toUid: "f3e5" }],
+        ["drag", { fromUid: "f3e2", toSelector: "#end" }],
+    ]) {
+        const params = JSON.stringify({ ...policy, ...locator });
+        await call(`dispatchToContent("${action}", ${params})`);
+        assert.equal(sent.at(-1).frameId, EMBED.frameId);
+        assert.deepEqual([...sent.at(-1).params.permittedOrigins], policy.permittedOrigins);
+        assert.equal(sent.at(-1).params.managed, true);
+    }
+    assert.equal(sent.length, 4);
+    assert.deepEqual(listings, []);
+});
+
+test("an origin refusal on a child UID never falls back to the top frame", async () => {
+    const { call, sent, listings } = loadBackground({
+        respond: (id) => id === EMBED.frameId
+            ? { error: "Outside allowed origins", errorCode: "policy_denied" }
+            : ok("wrong frame"),
+    });
+    await assert.rejects(
+        () => call('dispatchToContent("click", { tabId: 1, uid: "f3e2", permittedOrigins: ["https://top.example"] })'),
+        { code: "policy_denied" }
+    );
+    assert.deepEqual(sent.map((message) => message.frameId), [EMBED.frameId]);
+    assert.deepEqual(listings, []);
+});
+
+test("an origin-scoped drag across two frames is refused before contacting either", async () => {
+    const { call, sent, pings } = loadBackground({ respond: () => ok("wrong frame") });
+    const params = { tabId: 1, fromUid: "f3e2", toUid: "f0e7", permittedOrigins: ["https://top.example", "https://embed.example"] };
+    await assert.rejects(() => call(`dispatchToContent("drag", ${JSON.stringify(params)})`), { code: "invalid_input" });
+    assert.deepEqual(sent, []);
+    assert.deepEqual(pings, []);
 });
 
 test("snapshot hangs each frame's tree on the iframe that hosts it", async () => {
@@ -789,7 +830,8 @@ test("a frame that simply does not have the target is still skipped", async () =
 test("wait is put to every frame at once rather than one timeout at a time", async () => {
     const asked = [];
     const { call } = loadBackground({
-        respond: (frameId) => {
+        respond: (frameId, message) => {
+            if (message.action === "cancel_wait") { asked.push("cancel-" + frameId); return ok(null); }
             asked.push(frameId);
             if (frameId === 3) return ok("appeared");
             // Never settles, which is how a selector that is not coming behaves
@@ -800,7 +842,7 @@ test("wait is put to every frame at once rather than one timeout at a time", asy
     });
 
     assert.equal(await call('dispatchToContent("wait", { tabId: 1, selector: ".late" })'), "appeared");
-    assert.deepEqual(asked, [0, 3]);
+    assert.deepEqual(asked, [0, 3, "cancel-0"]);
 });
 
 test("a wait no frame satisfies still reports wait_timeout", async () => {
@@ -814,4 +856,86 @@ test("a wait no frame satisfies still reports wait_timeout", async () => {
     const err = await call('dispatchToContent("wait", { tabId: 1, selector: ".never" })')
         .then(() => null, (caught) => caught);
     assert.equal(err.code, "wait_timeout");
+});
+
+test("structural revisions detect duplicate-label moves, updates and invalidation", () => {
+    const { call } = loadBackground({ respond: () => ok(null) });
+    const tree = { uid: "root", children: [{ uid: "a", text: "same" }, { uid: "b", text: "same" }] };
+    const read = (revision, run = 1) => call(`snapshotRevision(${JSON.stringify(tree)}, { tabId: 7, revision: "${revision}" }, ${run})`);
+    const baseline = read("new");
+    tree.children.reverse();
+    tree.children[0].disabled = true;
+    const delta = read(baseline.revision);
+    assert.deepEqual(Array.from(delta.changes, (item) => item.op), ["move", "update", "move"]);
+    assert.equal(delta.changes[0].uid, "b");
+    assert.equal(read(delta.revision, 2).reset, "invalidated");
+    tree.uid = "reloaded";
+    assert.equal(read(delta.revision).reset, "invalidated");
+    tree.truncated = true;
+    assert.equal(read("new").revision, null);
+});
+
+test("receipts retain only delivery metadata for one connection and expire", async () => {
+    const { call } = loadBackground({ respond: () => ok(null) });
+    call('connections.set(8089, {}); connections.set(8090, {})');
+    call('for (let i = 0; i < 129; i++) rememberReceipt(connections.get(8089), { action: "click", id: String(i) }, { success: true, resolvedTabId: 7, data: "private" })');
+    const receipt = (port, id) => call(`routeAction("lookup_receipt", { operationId: "${id}" }, ${port})`);
+    assert.equal(await receipt(8089, 0), null);
+    assert.equal(await receipt(8090, 128), null);
+    assert.deepEqual({ ...await receipt(8089, 128) }, { operationId: "128", state: "returned", tabId: 7 });
+});
+
+test("large changes can reset to a smaller complete tree and the next revision continues", () => {
+    const { call } = loadBackground({ respond: () => ok(null) });
+    const tree = { uid: "root", children: Array.from({ length: 100 }, (_, i) => ({ uid: "x" + i })) };
+    const read = (revision) => call(`snapshotRevision(${JSON.stringify(tree)}, { tabId: 7, revision: "${revision}" }, 1)`);
+    const first = read("new");
+    tree.children.unshift({ uid: "added" });
+    const prepend = read(first.revision);
+    assert.equal(prepend.reset, "replacement");
+    assert.equal(JSON.stringify(prepend.tree), JSON.stringify(tree));
+    tree.children = tree.children.map((_, i) => ({ uid: "y" + i }));
+    const remount = read(prepend.revision);
+    assert.equal(remount.reset, "replacement");
+    assert.equal(JSON.stringify(remount.tree), JSON.stringify(tree));
+    tree.children[1].text = "updated";
+    const small = read(remount.revision);
+    assert.equal(small.base, remount.revision);
+    assert.equal(small.changes.length, 1);
+    assert.equal(small.changes[0].fields.text, "updated");
+});
+
+test("one changed row in 2000 nodes costs under 30 percent of a complete revision", () => {
+    const { call } = loadBackground({ respond: () => ok(null) });
+    const tree = { uid: "root", children: Array.from({ length: 1999 }, (_, i) =>
+        ({ uid: "item" + i, role: "row", text: "Pending order " + i })) };
+    const read = (revision) => call(`snapshotRevision(${JSON.stringify(tree)}, { tabId: 7, revision: "${revision}" }, 1)`);
+    const baseline = read("new");
+    tree.children[1250].text = "Shipped order 1250";
+    const delta = read(baseline.revision);
+    assert.equal(delta.changes.length, 1);
+    assert.equal(delta.changes[0].op, "update");
+    assert.equal(delta.changes[0].uid, "item1250");
+    assert.ok(Buffer.byteLength(JSON.stringify(delta)) < 0.3 * Buffer.byteLength(JSON.stringify(baseline)));
+});
+
+test("strict actions use one frame, including UID frames, and the shortest deadline", async () => {
+    const { call, sent, listings } = loadBackground({ respond: () => ok("done") });
+    await call('dispatchToContent("click", { tabId: 1, role: "button", name: "Apply", expectDeadline: 900 })');
+    await call('dispatchToContent("hover", { tabId: 1, actionTimeout: 2, uid: "f3e9", actionDeadlineMs: 700 })');
+    await call('dispatchToContent("type_text", { tabId: 1, frameId: 4, selector: "#a", scope: "form", text: "x" })');
+    assert.deepEqual(sent.map((row) => row.frameId), [0, 3, 4]);
+    assert.deepEqual(listings, []);
+    assert.equal(sent[0].params.actionDeadlineMs, 900);
+    assert.equal(sent[1].params.actionDeadlineMs, 700);
+    assert.ok(sent[2].params.actionDeadlineMs > Date.now());
+});
+
+test("targeted scroll misses never search another frame even after the list moved", async () => {
+    const { call, sent, listings } = loadBackground({ respond: () => ok({ partial: true, steps: 1 }) });
+    await call('dispatchToContent("scroll_into_view", { tabId: 1, selector: "#feed", itemSelector: ".row", findText: "end" })');
+    await call('dispatchToContent("scroll_into_view", { tabId: 1, intoView: true, uid: "f3e9" })');
+    await call('dispatchToContent("scroll_into_view", { tabId: 1, intoView: true, frameId: 4, selector: "#a" })');
+    assert.deepEqual(sent.map((row) => row.frameId), [0, 3, 4]);
+    assert.deepEqual(listings, []);
 });

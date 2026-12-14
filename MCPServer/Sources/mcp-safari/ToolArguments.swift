@@ -109,6 +109,7 @@ extension SafariMCPServer {
 
         let unknown = args.keys.filter { declared.properties[$0] == nil }.sorted()
         if !unknown.isEmpty {
+            if DeveloperTools.names.contains(tool) { throw ToolInputError("Unexpected QA argument. Check tools/list.") }
             let names = unknown.map { "\"\($0)\"" }.joined(separator: ", ")
             let allowed = declared.properties.keys.sorted().joined(separator: ", ")
             throw ToolInputError(
@@ -128,6 +129,9 @@ extension SafariMCPServer {
             }
             if let allowed = schema["enum"]?.arrayValue?.compactMap(\.stringValue),
                let string = value.stringValue, !allowed.contains(string) {
+                if DeveloperTools.names.contains(tool) {
+                    throw ToolInputError("Invalid \(key). Use \(allowed.joined(separator: ", ")).")
+                }
                 throw ToolInputError("Invalid \(key): \(string). Use \(allowed.joined(separator: ", ")).")
             }
         }

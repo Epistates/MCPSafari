@@ -76,7 +76,7 @@ function backgroundHarness(contentResponse, { listening = true, silence = "undef
             sendMessage: async (tabId, message) => {
                 if (message.action === "ping") {
                     pings.push(message.frameId);
-                    return listening ? { data: { ready: true }, error: null } : nobodyListening();
+                    return listening ? { data: { ready: true, generation: 3 }, error: null } : nobodyListening();
                 }
                 sends.push(message.action);
                 if (!listening) return nobodyListening();
@@ -348,7 +348,7 @@ test("a read that clears what it read is not repeated", async () => {
 test("the content script answers a ping", async () => {
     const reply = await contentHarness()("ping", {});
 
-    assert.deepEqual({ ...reply.data }, { ready: true });
+    assert.deepEqual({ ...reply.data }, { ready: true, generation: 3 });
     assert.equal(reply.error, null);
 });
 
@@ -375,6 +375,7 @@ test("native input preparation focuses only editable text targets", async () => 
     const document = { activeElement: null, hasFocus: () => true };
     const editor = {
         contains: (element) => element === editor,
+        getAttribute: () => null,
         disabled: false,
         focus: () => { document.activeElement = editor; },
         isContentEditable: true,
@@ -407,6 +408,7 @@ test("native typing refuses when the page does not hold focus", async () => {
     const document = { activeElement: null, hasFocus: () => false };
     const editor = {
         contains: (element) => element === editor,
+        getAttribute: () => null,
         disabled: false,
         focus: () => { document.activeElement = editor; },
         isContentEditable: true,

@@ -80,6 +80,7 @@ struct ToolFailure: Codable, Equatable, Sendable {
     let message: String
     let retryable: Bool
     let recoveryAction: String
+    var operationId: String? = nil
 }
 
 // MARK: - AnyCodable

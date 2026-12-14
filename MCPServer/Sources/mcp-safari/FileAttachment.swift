@@ -71,10 +71,11 @@ enum FileAttachmentLoader {
     ///
     /// Nonblocking open prevents a concurrently substituted FIFO from hanging.
     /// fstat and every read use the same descriptor, even if the path is replaced.
-    private static func open(_ path: String, protectedRoots: [String]) throws -> (descriptor: Int32, url: URL) {
+    private static func open(_ path: String, protectedRoots: [String], root: String?) throws -> (descriptor: Int32, url: URL) {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw FileAttachmentError("File path must not be empty") }
         let url = URL(fileURLWithPath: (trimmed as NSString).expandingTildeInPath).standardizedFileURL
+        try ClientPolicy.checkPath(url.path, under: root)
         let descriptor = Darwin.open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         guard descriptor >= 0 else { throw FileAttachmentError("Cannot open file: \(url.path)") }
         // Asked of the open descriptor, after resolving symlinks, so a link into
@@ -82,6 +83,12 @@ enum FileAttachmentLoader {
         guard !ProtectedPaths.isProtected(descriptor: descriptor, roots: protectedRoots) else {
             Darwin.close(descriptor)
             throw FileAttachmentError("Refusing to read \(url.path): it is in a directory where MCPSafari keeps its bridge token")
+        }
+        do {
+            try ClientPolicy.checkDescriptor(descriptor, under: root)
+        } catch {
+            Darwin.close(descriptor)
+            throw error
         }
         return (descriptor, url)
     }
@@ -107,6 +114,7 @@ enum FileAttachmentLoader {
     static func open(
         paths: [String],
         mimeTypeOverride: String? = nil,
+        root: String? = ClientPolicy.current?.uploadRoot,
         protectedRoots: [String] = ProtectedPaths.defaultRoots
     ) throws -> [OpenedFile] {
         try validateCount(of: paths)
@@ -115,7 +123,7 @@ enum FileAttachmentLoader {
         var totalBytes = 0
         do {
             for path in paths {
-                let (descriptor, url) = try open(path, protectedRoots: protectedRoots)
+                let (descriptor, url) = try open(path, protectedRoots: protectedRoots, root: root)
                 var info = stat()
                 guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
                     Darwin.close(descriptor)
@@ -198,6 +206,19 @@ enum FileAttachmentLoader {
     }
 
     private static func mimeType(forName name: String) -> String {
-        UTType(filenameExtension: (name as NSString).pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+        // Launch Services may have no type database in a headless session.
+        let ext = (name as NSString).pathExtension.lowercased()
+        switch ext {
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "gif": return "image/gif"
+        case "webp": return "image/webp"
+        case "mp4": return "video/mp4"
+        case "pdf": return "application/pdf"
+        case "txt": return "text/plain"
+        case "csv": return "text/csv"
+        case "json": return "application/json"
+        default: return UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
+        }
     }
 }

@@ -348,6 +348,19 @@ struct NativePointerGuardTests {
         #expect(message == "Clicked at (90, 10) with native input")
     }
 
+    @Test func aWindowCoveringTheTargetAfterOneClickStopsTheSecond() async {
+        let fake = FakePointer()
+        let visible = overSafari
+        let failed = await failure {
+            try await SafariMCPServer.clickNativePointer(
+                at: CGPoint(x: 90, y: 10), clickCount: 2,
+                windows: { fake.posted.last?.hasSuffix("#1") == true ? [] : visible() }, pointer: fake.pointer
+            )
+        }
+        #expect(failed?.retryable == false)
+        #expect(fake.posted.last == "\(CGEventType.leftMouseUp.rawValue):90,10#1")
+    }
+
     @Test func aDoubleClickNumbersItsClicks() async throws {
         let fake = FakePointer()
         let message = try await SafariMCPServer.clickNativePointer(
@@ -449,6 +462,7 @@ struct NativePointerGuardTests {
         let checks = OSAllocatedUnfairLock(initialState: 0)
         let keyboard = SafariMCPServer.NativeKeyboard(
             safariIsFrontmost: { checks.withLock { $0 += 1; return $0 == 1 } },
+            keyboardPlace: { .page(nil) },
             postText: { _ in },
             postKey: { code, _ in sent.withLock { $0.append(code) } }
         )

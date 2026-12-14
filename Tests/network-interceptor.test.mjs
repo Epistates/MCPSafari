@@ -8,7 +8,7 @@ const source = readFileSync(
     "utf8"
 );
 
-function loadInterceptor({ observerThrows = false } = {}) {
+function loadInterceptor({ observerThrows = false, clock = Date, fetch } = {}) {
     let observer;
     const nativeFetchCalls = [];
 
@@ -87,19 +87,20 @@ function loadInterceptor({ observerThrows = false } = {}) {
 
     const window = {
         addEventListener() {},
-        fetch: async (input, ...rest) => {
+        fetch: fetch ?? (async (input, ...rest) => {
             nativeFetchCalls.push([input, ...rest]);
             return {
                 status: String(input).includes("feed") ? 200 : 404,
                 statusText: "OK",
             };
-        },
+        }),
         postMessage() {},
     };
     window.window = window;
 
     vm.runInNewContext(source, {
         PerformanceObserver,
+        Date: clock,
         Request,
         URL,
         XMLHttpRequest,
@@ -337,13 +338,15 @@ test("fetch with a URL object or an odd init is still captured", async () => {
 
 test("a throwing init getter does not turn into a wrapper failure", async () => {
     const { window } = loadInterceptor();
-    const init = { get method() { throw new Error("getter"); } };
+    let reads = 0;
+    const init = { get method() { reads++; throw new Error("getter"); } };
 
     // The native fake does not read it, so the call succeeds; what matters is
     // that the capture's own read of it could not take the request down.
     const response = await window.fetch("https://example.test/api/feed", init);
 
     assert.equal(response.status, 200);
+    assert.equal(reads, 0);
 });
 
 test("XMLHttpRequest.open tolerates a method that is not a string", () => {
@@ -468,4 +471,177 @@ test("resource URLs have a per-entry cap with a truncation marker", () => {
     const result = readNetwork(window, { type: "resource" });
     assert.equal(result[0].url.length, 2048);
     assert.equal(result[0].truncated, true);
+});
+
+test("network checkpoints preserve independent readers and identify replaced documents", async () => {
+    const { window } = loadInterceptor();
+    const read = window.__mcpGetNetworkRequests;
+    const [{ cursor }] = read({ after: "latest" });
+    await window.fetch("/feed");
+    const [page, row] = read({ after: cursor });
+    assert.equal(page.count, 1);
+    assert.equal(page.gap, false);
+    assert.equal(row.url, "/feed");
+    assert.equal(row.cursor, page.cursor);
+    assert.equal(read({ after: cursor })[1].cursor, row.cursor);
+    assert.equal(read({ after: cursor, type: "resource" })[0].stale, true);
+    assert.equal(loadInterceptor().window.__mcpGetNetworkRequests({ after: cursor })[0].stale, true);
+    read({ clear: true });
+    assert.equal(read({ after: cursor })[0].gap, true);
+    assert.equal(read({ after: row.cursor })[0].gap, false);
+});
+
+test("network journal reports evictions and reserves one transport entry for its header", () => {
+    const { window, observer } = loadInterceptor();
+    pushResources(observer, Array.from({ length: 501 }, (_, i) => "https://example.test/" + i));
+    const read = (after) => window.__mcpGetNetworkRequests({ after, type: "resource" });
+    const [first, ...rows] = read("start");
+    assert.equal(first.evicted, 1);
+    assert.equal(first.gap, true);
+    assert.equal(first.more, true);
+    assert.equal(rows.length, 499);
+    const [last, row] = read(first.cursor);
+    assert.equal(last.gap, false);
+    assert.equal(last.more, false);
+    assert.equal(row.url, "https://example.test/500");
+});
+
+test("a delayed filtered clear from another document cannot erase a new request", async () => {
+    const first = loadInterceptor().window;
+    const next = loadInterceptor().window;
+    await first.fetch("/feed");
+    await next.fetch("/feed");
+    const [{ id }] = first.__mcpGetNetworkRequests({ includeIds: true });
+    next.__mcpGetNetworkRequests({ includeIds: true });
+    next.__mcpGetNetworkRequests({ clearIds: [id] });
+    assert.equal(next.__mcpGetNetworkRequests().length, 1);
+});
+
+test("response evidence reads only approved headers on same-origin responses and omits arbitrary values", () => {
+    const { window, XMLHttpRequest } = loadInterceptor();
+    const xhr = new XMLHttpRequest();
+    const reads = [];
+    xhr.getResponseHeader = name => {
+        reads.push(name);
+        return name === "content-type" ? "application/problem+json; private=secret" : "1024";
+    };
+    for (const host of ["example.test", "other.test"]) {
+        xhr.responseURL = "https://" + host + "/api";
+        xhr.open("GET", xhr.responseURL);
+        xhr.send();
+        xhr.finish();
+    }
+    const entries = window.__mcpGetNetworkRequests({});
+    assert.deepEqual(reads, ["content-type", "content-length", "cache-control", "content-encoding", "retry-after", "age"]);
+    assert.equal(entries.find(e => e.url.includes("example.test")).responseKind, "json");
+    assert.equal(entries.find(e => e.url.includes("example.test")).contentLength, 1024);
+    assert.equal(entries.find(e => e.url.includes("other.test")).contentLength, undefined);
+    assert.ok(!JSON.stringify(entries).includes("secret"));
+});
+
+test("detailed reads expose stable request IDs and normalized facts without arbitrary headers", () => {
+    const { window, XMLHttpRequest } = loadInterceptor();
+    const xhr = new XMLHttpRequest();
+    xhr.responseURL = "https://example.test/queue";
+    const headers = {
+        "content-type":"application/json; extra=SECRET", "content-length":"2",
+        "cache-control":'no-cache, private, max-age=60, custom="SECRET"',
+        "content-encoding":"Br", age:"9", "retry-after":"42", "set-cookie":"SECRET",
+    };
+    xhr.getResponseHeader = name => headers[name];
+    xhr.open("GET", xhr.responseURL);
+    xhr.send();
+    xhr.finish(429);
+    const read = window.__mcpGetNetworkRequests;
+    assert.equal(read()[0].details, undefined);
+    const [row] = read({ details:true });
+    assert.match(row.cursor, /^[a-z0-9]+\.n\.1$/);
+    assert.deepEqual(JSON.parse(JSON.stringify(row.details)), {
+        cache:["private","no-cache"], maxAgeSeconds:60, encoding:"br", retryAfterSeconds:42, ageSeconds:9, redirected:null,
+    });
+    assert.doesNotMatch(JSON.stringify(row), /SECRET/);
+    const [, page] = read({ after:"start", details:true });
+    assert.equal(page.cursor, row.cursor);
+    assert.deepEqual(page.details, row.details);
+    const [clear] = read({ details:true, includeIds:true, clear:true });
+    assert.equal(clear.id, row.cursor);
+    assert.equal(read().length, 0);
+});
+
+test("resource timing details preserve unavailable and restricted phases", () => {
+    const { window, observer } = loadInterceptor();
+    const row = { name:"https://example.test/page", nextHopProtocol:"h2", domainLookupStart:1, domainLookupEnd:4,
+        connectStart:4, connectEnd:6, requestStart:7, responseStart:18, responseEnd:24, startTime:1, duration:23,
+        transferSize:0, encodedBodySize:0, decodedBodySize:0 };
+    observer.records.push(row, { ...row, name:"https://other.test/page" });
+    const [first, other] = window.__mcpGetNetworkRequests({ type:"resource", details:true });
+    assert.match(first.cursor, /\.r\.1$/);
+    assert.deepEqual({ ...first.details }, { protocol:"h2", dnsMs:3, connectMs:2, tlsMs:null, firstByteMs:11, downloadMs:6 });
+    assert.equal(other.details, null);
+    assert.equal(other.timingRestricted, true);
+});
+
+test("activity tracks overlapping fetch and XHR, reuse, clears and hook replacement", async () => {
+    const { window, XMLHttpRequest } = loadInterceptor();
+    const activity = () => window.__mcpGetNetworkRequests({ activity: true })[0];
+    const counts = () => [activity().pending, activity().transitions];
+    const xhr = new XMLHttpRequest();
+    xhr.open("GET", "/one");
+    xhr.send();
+    const fetching = window.fetch("/feed");
+    assert.deepEqual(counts(), [2, 2]);
+    xhr.open("GET", "/two");
+    assert.deepEqual(counts(), [1, 3]);
+    xhr.send();
+    await fetching;
+    assert.deepEqual(counts(), [1, 5]);
+    xhr.finish();
+    window.__mcpGetNetworkRequests({ clear: true });
+    assert.deepEqual(counts(), [0, 6]);
+    assert.equal(activity().intact, true);
+    window.fetch = async () => ({});
+    assert.equal(activity().intact, false);
+});
+
+test("timed header capture is origin-bound, expires, stops and never retains unrelated values", async () => {
+    let now = 5000;
+    const fields = {
+        "content-type": "application/json; private=SECRET",
+        "cache-control": "private, max-age=42, custom=SECRET",
+        "set-cookie": "SECRET", "x-frame-options": "SAMEORIGIN", "referrer-policy": "SECRET",
+        "x-ratelimit-limit": "60", "x-ratelimit-remaining": "12345SECRET", "location": "SECRET",
+    };
+    const { window, XMLHttpRequest } = loadInterceptor({
+        clock: { now: () => now },
+        fetch: async url => ({ status: 200, url, headers: { get: key => fields[key] } }),
+    });
+    const read = window.__mcpGetNetworkRequests;
+    const url = "https://example.test/orders";
+    const xhr = new XMLHttpRequest();
+    xhr.responseURL = url;
+    xhr.getResponseHeader = key => fields[key];
+    const arm = headerSeconds => read({ after: "latest", headerSeconds })[0];
+    assert.throws(() => arm(301));
+    await window.fetch(url);
+    const checkpoint = arm(1);
+    assert.equal(checkpoint.headerSeconds, 1);
+    await window.fetch(url);
+    xhr.open("GET", url);
+    xhr.send();
+    xhr.finish();
+    await window.fetch("https://other.test/orders");
+    now += 1000;
+    await window.fetch(url);
+    arm(60);
+    arm(0);
+    await window.fetch(url);
+    assert.doesNotMatch(JSON.stringify(read()), /responseHeaders/);
+    const rows = read({ details: true });
+    assert.equal(rows[0].details.responseHeaders, undefined);
+    const expected = { "content-type": "application/json", "cache-control": "private, max-age=42",
+        "x-frame-options": "sameorigin", "x-ratelimit-limit": "60" };
+    for (const row of rows.slice(1, 3)) assert.deepEqual({ ...row.details.responseHeaders }, expected);
+    assert.equal(rows[3].details, null);
+    for (const row of rows.slice(4)) assert.equal(row.details.responseHeaders, undefined);
+    assert.doesNotMatch(JSON.stringify(rows), /SECRET/);
 });

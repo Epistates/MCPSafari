@@ -49,6 +49,43 @@
                                     </items>
                                 </menu>
                             </menuItem>
+                            <menuItem title="Edit" id="sBi-2j-V4G">
+                                <menu key="submenu" title="Edit" id="Qqk-jS-s1S">
+                                    <items>
+                                        <menuItem title="Undo" keyEquivalent="z" id="Sh0-PG-fA1">
+                                            <connections>
+                                                <action selector="undo:" target="Ady-hI-5gd" id="im0-6B-t2l"/>
+                                            </connections>
+                                        </menuItem>
+                                        <menuItem title="Redo" keyEquivalent="Z" id="Sh1-PG-fA1">
+                                            <connections>
+                                                <action selector="redo:" target="Ady-hI-5gd" id="im1-6B-t2l"/>
+                                            </connections>
+                                        </menuItem>
+                                        <menuItem isSeparatorItem="YES" id="eb1-89-sep"/>
+                                        <menuItem title="Cut" keyEquivalent="x" id="Sh2-PG-fA1">
+                                            <connections>
+                                                <action selector="cut:" target="Ady-hI-5gd" id="im2-6B-t2l"/>
+                                            </connections>
+                                        </menuItem>
+                                        <menuItem title="Copy" keyEquivalent="c" id="Sh3-PG-fA1">
+                                            <connections>
+                                                <action selector="copy:" target="Ady-hI-5gd" id="im3-6B-t2l"/>
+                                            </connections>
+                                        </menuItem>
+                                        <menuItem title="Paste" keyEquivalent="v" id="Sh4-PG-fA1">
+                                            <connections>
+                                                <action selector="paste:" target="Ady-hI-5gd" id="im4-6B-t2l"/>
+                                            </connections>
+                                        </menuItem>
+                                        <menuItem title="Select All" keyEquivalent="a" id="Sh5-PG-fA1">
+                                            <connections>
+                                                <action selector="selectAll:" target="Ady-hI-5gd" id="im5-6B-t2l"/>
+                                            </connections>
+                                        </menuItem>
+                                    </items>
+                                </menu>
+                            </menuItem>
                             <menuItem title="Help" id="wpr-3q-Mcd">
                                 <modifierMask key="keyEquivalentModifierMask"/>
                                 <menu key="submenu" title="Help" systemMenu="help" id="F2S-fz-NVQ">
@@ -78,9 +115,9 @@
             <objects>
                 <windowController showSeguePresentationStyle="single" id="B8D-0N-5wS" sceneMemberID="viewController">
                     <window key="window" title="MCPSafari" allowsToolTipsWhenApplicationIsInactive="NO" autorecalculatesKeyViewLoop="NO" restorable="NO" releasedWhenClosed="NO" animationBehavior="default" id="IQv-IB-iLA">
-                        <windowStyleMask key="styleMask" titled="YES" closable="YES"/>
+                        <windowStyleMask key="styleMask" titled="YES" closable="YES" miniaturizable="YES" resizable="YES"/>
                         <windowCollectionBehavior key="collectionBehavior" fullScreenNone="YES"/>
-                        <rect key="contentRect" x="196" y="240" width="460" height="320"/>
+                        <rect key="contentRect" x="196" y="240" width="586" height="580"/>
                         <rect key="screenRect" x="0.0" y="0.0" width="1680" height="1027"/>
                         <connections>
                             <outlet property="delegate" destination="B8D-0N-5wS" id="98r-iN-zZc"/>
@@ -99,11 +136,11 @@
             <objects>
                 <viewController id="XfG-lQ-9wD" customClass="ViewController" customModuleProvider="target" sceneMemberID="viewController">
                     <view key="view" id="m2S-Jp-Qdl">
-                        <rect key="frame" x="0.0" y="0.0" width="460" height="320"/>
+                        <rect key="frame" x="0.0" y="0.0" width="586" height="580"/>
                         <autoresizingMask key="autoresizingMask"/>
                         <subviews>
                             <wkWebView wantsLayer="YES" fixedFrame="YES" translatesAutoresizingMaskIntoConstraints="NO" id="eOr-cG-IQY">
-                                <rect key="frame" x="0.0" y="0.0" width="460" height="320"/>
+                                <rect key="frame" x="0.0" y="0.0" width="586" height="580"/>
                                 <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
                                 <wkWebViewConfiguration key="configuration">
                                     <audiovisualMediaTypes key="mediaTypesRequiringUserActionForPlayback" none="YES"/>

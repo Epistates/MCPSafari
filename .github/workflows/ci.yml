@@ -13,9 +13,8 @@ on:
       - '**.md'
       - 'LICENSE'
       - '.gitignore'
-  # The release workflow runs this whole file as its test gate, so a release is
-  # held to exactly what CI checks and the two cannot drift apart.
-  workflow_call:
+  # A draft release requires this workflow's passing run on the commit it
+  # builds (see release.yml), so the two cannot drift apart.
 
 # Building and testing needs nothing but the source. Stated per workflow rather
 # than left to the repository default, so widening that default later cannot
@@ -24,9 +23,8 @@ permissions:
   contents: read
 
 # A newer push to a pull request makes the earlier run moot. Pushes to main are
-# never cancelled, so every commit on main keeps its own result. The Release
-# workflow runs this one too, on the same refs; github.workflow is the caller's
-# name there, which keeps its copy out of this group.
+# never cancelled, so every commit on main keeps its own result, which a draft
+# release relies on.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -104,6 +102,7 @@ jobs:
 
       - name: Test release preparation
         run: |
+          python3 .github/scripts/test_build_app.py
           python3 .github/scripts/test_prepare_release.py
           python3 .github/scripts/test_bump_tap.py
 
@@ -111,6 +110,20 @@ jobs:
         run: |
           swift build --package-path MCPServer --force-resolved-versions -c release
           python3 .github/scripts/smoke_mcp.py MCPServer/.build/release/MCPSafari
+
+      # Assert routing, single dispatch and compact result sizes. Timing is
+      # informational because hosted runner load varies between builds.
+      - name: Check the release CLI with simulated Safari profiles
+        env:
+          MCP_SAFARI_CATALOG: ${{ matrix.xcode == '27.1' && 'core' || 'full' }}
+          MCP_SAFARI_READ_RESULTS: ${{ matrix.xcode == '27.1' && 'structured' || 'both' }}
+        run: node .github/scripts/benchmark_mcp.mjs
+
+      - name: Check compact dispatch and profile routing
+        if: matrix.xcode == '27.1'
+        env:
+          MCP_SAFARI_CATALOG: compact
+        run: node .github/scripts/benchmark_mcp.mjs
 
       - name: Build Safari Extension
         run: |

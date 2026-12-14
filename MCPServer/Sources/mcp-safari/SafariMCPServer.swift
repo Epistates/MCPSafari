@@ -6,6 +6,9 @@ import struct os.OSAllocatedUnfairLock
 /// Core MCP server that registers Safari automation tools and bridges
 /// tool calls to the Safari extension via WebSocket.
 actor SafariMCPServer {
+    private let policy: ClientPolicy
+    private let apple: AppleSafariSession?
+    private let runID = UUID()
     private let server: Server
     private let bridge: WebSocketBridge
     private let logger: Logger
@@ -32,8 +35,10 @@ actor SafariMCPServer {
         logger: Logger,
         connectGraceTimeout: Duration = WebSocketBridge.defaultConnectGraceTimeout,
         discoveryWindow: Duration = WebSocketBridge.defaultDiscoveryWindow,
-        instance: InstanceIdentity = InstanceIdentity()
+        instance: InstanceIdentity = InstanceIdentity(),
+        environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws {
+        self.policy = try ClientPolicy(environment: environment)
         self.logger = logger
         self.bridge = try WebSocketBridge(
             port: port,
@@ -43,22 +48,31 @@ actor SafariMCPServer {
             discoveryWindow: discoveryWindow,
             instance: instance
         )
-        self.server = Server(
+        let listing = policy.catalog == .compact ? "tabs(action=list)" : "tabs_context"
+        let interactions = policy.catalog == .compact ? "pointer and type_text" : "click, type_text and hover"
+        let host = Server(
             name: "mcp-safari",
             version: MCPSafariProduct.version,
-            instructions: """
-                Safari browser automation. Use tabs_context to list tabs, snapshot for element UIDs, \
-                then click/type_text/hover by UID. Use includeSnapshot on interactions to see updated state. \
-                Tab handles look like p0t5, where p0 names the Safari profile; read them from \
-                tabs_context rather than composing them. If a call reports bridge_disconnected right after \
-                startup or a reconnect, call status or retry in a few seconds before assuming Safari is closed.
+            instructions: policy.allowed.contains("reload_extension")
+                ? "Maintenance only. Check status. Reload the extension only on explicit operator request, with one idle host and one profile. Never retry an uncertain reload."
+                : """
+                Safari browser automation. When available, use \(listing) to list tabs, snapshot for element UIDs, \
+                then \(interactions) by UID. Use includeSnapshot on interactions to see updated state. \
+                Tab handles look like p0t5, where p0 names the Safari profile. Read handles from the tab listing. \
+                If a call reports bridge_disconnected right after \
+                startup or a reconnect, call status. For outcome_unknown inspect state before repeating anything. \
+                If apple_ tools are listed, they control a separate developer session. Never use them to recover an extension action.
                 """,
             // No `logging`: the server logs to stderr, sends no MCP log messages
             // and has no `logging/setLevel` for a client to call.
             capabilities: Server.Capabilities(
-                tools: .init(listChanged: false)
+                tools: .init(listChanged: policy.appleEnabled)
             )
         )
+        self.server = host
+        self.apple = policy.appleEnabled ? AppleSafariSession(allowed: policy.appleTools) { [weak host] in
+            try? await host?.notify(ToolListChangedNotification.message())
+        } : nil
     }
 
     func start() async throws {
@@ -77,10 +91,10 @@ actor SafariMCPServer {
             logger.info("Safari MCP server started")
             await server.waitUntilCompleted()
         } catch {
-            await bridge.stop()
+            await shutdown()
             throw error
         }
-        await bridge.stop()
+        await shutdown()
     }
 
     /// Tells Safari which MCP client is behind this server, for the tooltip on the
@@ -101,15 +115,18 @@ actor SafariMCPServer {
     /// process without letting `start()` return.
     func shutdown() async {
         await bridge.stop()
+        await apple?.shutdown()
     }
 
     // MARK: - Tool Registration
 
     private func registerToolHandlers() async {
-        let allTools = Self.toolDefinitions
+        let allTools = policy.advertisedTools()
 
+        let apple = self.apple
         await server.withMethodHandler(ListTools.self) { _ in
-            .init(tools: allTools)
+            let developerTools = await apple?.tools() ?? []
+            return .init(tools: allTools + developerTools)
         }
 
         await server.withMethodHandler(CallTool.self) { [weak self] params -> CallTool.Result in
@@ -134,7 +151,7 @@ actor SafariMCPServer {
     private static let postActionTraceKeys: Set<String> = ["trace", "traceDuration", "eventTypes"]
     private static let actionControlKeys: Set<String> = postActionWaitKeys
         .union(postActionTraceKeys)
-        .union(["_batchDeadline"])
+        .union(["_batchDeadline", "snapshotRevision"])
 
     static func textContent(_ text: String) -> Tool.Content {
         .text(text: text, annotations: nil, _meta: nil)
@@ -157,19 +174,75 @@ actor SafariMCPServer {
     /// failure would claim more than is known, since work already sent to Safari
     /// may have run.
     func handleToolCall(_ params: CallTool.Parameters) async throws -> CallTool.Result {
-        let args = params.arguments ?? [:]
+        try await ClientPolicy.$current.withValue(policy) {
+            try await authorizedCall(params)
+        }
+    }
+
+    private func authorizedCall(_ request: CallTool.Parameters) async throws -> CallTool.Result {
+        let params: CallTool.Parameters
+        let args: [String: Value]
+        let start = ProcessInfo.processInfo.systemUptime
+        let actionID = UUID()
+        let appleCall = request.name.hasPrefix("apple_") && apple != nil
+        var auditedName = request.name
+        var outcome = AuditEntry.Outcome.refused
+        defer {
+            if policy.audit || policy.auditLog != nil {
+                let ms = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+                let entry = AuditEntry(run: runID, action: actionID, mode: policy.mode,
+                                       name: auditedName, apple: appleCall, outcome: outcome, ms: ms)
+                if policy.audit {
+                    logger.notice("audit v=1 run=\(runID) action=\(actionID) mode=\(entry.mode) tool=\(entry.tool) outcome=\(outcome.rawValue) ms=\(ms)")
+                }
+                do { try policy.auditLog?.append(entry) }
+                catch { logger.error("Could not persist audit event \(actionID). Check audit directory availability and permissions.") }
+            }
+        }
         do {
-            try Self.preflight(tool: params.name, arguments: args)
+            params = try policy.canonicalCall(request)
+            auditedName = params.name
+            args = params.arguments ?? [:]
+            if Self.declaresTool(params.name) { try policy.authorize(params.name, args) }
+            if !appleCall { try Self.preflight(tool: params.name, arguments: args) }
         } catch {
             return Self.failureResult(toolFailure(for: error))
         }
+        outcome = .cancelled
         let result: CallTool.Result
-        if Self.declaresTool(params.name), !Self.readOnlyTools.contains(params.name) {
-            result = try await focusLock.withLock { await dispatch(tool: params.name, arguments: args) }
+        if appleCall || (Self.declaresTool(params.name) && !Self.readOnlyTools.contains(params.name)) {
+            do {
+                // Validate every step before taking a queue slot. The same
+                // monotonic deadline bounds waiting, tracing and execution.
+                let plan = params.name == "run_steps" ? try RunStepsPlan(arguments: args) : nil
+                let deadline = plan.map { start + $0.timeout }
+                result = try await focusLock.withLock(deadline: deadline) {
+                    if appleCall, let apple {
+                        return try await NativeInputLock.withLock(at: NativeInputLock.defaultURL, timeout: 30, shared: true) {
+                            try await apple.call(params)
+                        }
+                    }
+                    if let plan, let deadline {
+                        return try await handleRunSteps(args, plan: plan, deadline: deadline)
+                    }
+                    return await dispatch(tool: params.name, arguments: args)
+                }
+            } catch AsyncFIFOLock.AdmissionError.full {
+                result = Self.failureResult(ToolFailure(code: "server_busy", message: "Action queue full. No action was sent.",
+                                                        retryable: true, recoveryAction: "retry"))
+            } catch AsyncFIFOLock.AdmissionError.expired {
+                result = Self.failureResult(ToolFailure(code: "batch_timeout", message: "Batch expired before dispatch. No steps ran.",
+                                                        retryable: true, recoveryAction: "retry"))
+            } catch let error as RunStepsInputError {
+                result = Self.failureResult(toolFailure(for: ToolInputError(error.description)))
+            } catch {
+                result = Self.failureResult(toolFailure(for: error))
+            }
         } else {
             result = await dispatch(tool: params.name, arguments: args)
         }
         try Task.checkCancellation()
+        outcome = result.isError == true ? .failure : .success
         return result
     }
 
@@ -181,6 +254,11 @@ actor SafariMCPServer {
         let report = PageVisibilityReport()
         let result = await Self.$pageVisibility.withValue(report) {
             do {
+                // Native handlers take the exclusive lock themselves. Batches
+                // dispatch each step separately so they never upgrade a lock.
+                if args["native"]?.boolValue == true || args["nativePicker"] == true {
+                    return await dispatchUnreported(tool: tool, arguments: args)
+                }
                 if Self.focusMovingTools.contains(tool) { try await waitForSafari(args) }
                 return try await Self.whileNoServerTypes(tool, timeout: Self.bridgeTimeout(args)) {
                     await dispatchUnreported(tool: tool, arguments: args)
@@ -191,7 +269,7 @@ actor SafariMCPServer {
             }
         }
         // A screenshot reads visibility itself and says so in its own words.
-        guard report.sawHidden, tool != "screenshot" else { return result }
+        guard report.sawHidden, tool != "screenshot", !policy.requireHidden else { return result }
         return Self.notingHiddenPage(result)
     }
 
@@ -200,7 +278,8 @@ actor SafariMCPServer {
     /// while holding it, so a server whose Safari is reconnecting doesn't keep
     /// every other server's typing waiting too.
     private func waitForSafari(_ args: [String: Value]) async throws {
-        let profileIndex = try TabHandle.resolve(args["tabId"])?.profileIndex
+        let pin = await bridge.selectedProfileIndex
+        let profileIndex = try TabHandle.resolve(args["tabId"])?.profileIndex ?? pin
         try await bridge.waitForConnection(profileIndex: profileIndex, timeout: .seconds(Self.bridgeTimeout(args)))
     }
 
@@ -223,7 +302,16 @@ actor SafariMCPServer {
         let params = (name: tool, arguments: args)
         do {
             switch params.name {
-            case "status":          return try await handleStatus()
+            case "reload_extension":
+                let reload = try ExtensionReload(args)
+                try await bridge.reloadExtension(profileIndex: reload.profileIndex)
+                return reload.result
+            case "clipboard":
+                let request = try ClipboardRequest(args)
+                return try await NativeInputLock.withLock {
+                    try await request.perform(using: SystemClipboard())
+                }
+            case "status":          return try await handleStatus(args)
             case "tabs_context":    return try await handleTabsContext()
             case "tabs_create":     return try await handleTabsCreate(args)
             case "close_tab":       return try await handleCloseTab(args)
@@ -235,8 +323,23 @@ actor SafariMCPServer {
             case "click":           return try await handleClick(args)
             case "type_text":       return try await handleTypeText(args)
             case "form_input":      return try await handleFormInput(args)
-            case "select_option":   return try await handleInteraction("select_option", args)
-            case "scroll":          return try await handleInteraction("scroll", args)
+            case "select_option":
+                if args["reactSelect"]?.boolValue == true {
+                    let deadline = Date().timeIntervalSince1970 + min(5, Self.batchRemaining(args))
+                    return try await handleInteraction("react_select", args, extraParams: ["actionDeadlineMs": AnyCodable(deadline * 1000)])
+                }
+                guard args["aria"]?.boolValue == true else { return try await handleInteraction("select_option", args) }
+                let deadline = Date().timeIntervalSince1970 + min(10, Self.batchRemaining(args))
+                let action = args["traverse"]?.boolValue == true ? "traverse_aria_options"
+                    : (args["open"]?.boolValue == true ? "open_aria_option" : "select_aria_option")
+                return try await handleInteraction(action, args, extraParams: ["actionDeadlineMs": AnyCodable(deadline * 1000)])
+            case "scroll":
+                if args["intoView"]?.boolValue == true || args["findText"]?.stringValue != nil {
+                    let deadline = Date().timeIntervalSince1970 + min(5, Self.batchRemaining(args))
+                    return try await handleInteraction("scroll_into_view", args, extraParams: ["actionDeadlineMs": AnyCodable(deadline * 1000)])
+                }
+                let action = Self.numberValue(args["x"]) == nil ? "scroll" : "scroll_to"
+                return try await handleInteraction(action, args)
             case "press_key":       return try await handlePressKey(args)
             case "hover":           return try await handleHover(args)
             case "drag":            return try await handleDrag(args)
@@ -249,8 +352,21 @@ actor SafariMCPServer {
             case "read_network":    return try await handleReadNetwork(args)
             case "resize_window":   return try await handleResizeWindow(args)
             case "clear_cookies":   return try await handleClearCookies(args)
-            case "run_steps":       return try await handleRunSteps(args)
             case "wait":            return try await handleWait(args)
+            case "site_storage", "page_fixture", "download":
+                var params = try DeveloperTools.parameters(tool, args)
+                if tool == "site_storage", let site = policy.fixtureOrigin, FixtureStorage.confirmedOrigin(site) {
+                    let approval = try StorageApproval(site: site, args: args)
+                    try await approval.requireConsent()
+                    // Never accept an approval or its expiry from MCP arguments.
+                    params["confirmedStorage"] = AnyCodable(true)
+                    params["qaDeadlineMs"] = AnyCodable((Date().timeIntervalSince1970 + 20) * 1000)
+                }
+                let response = try await send(tool, args, params: params)
+                if tool == "download", response.success {
+                    return try DeveloperTools.save(response.data, args)
+                }
+                return textResult(response, as: "result")
             default:
                 return Self.failureResult(
                     ToolFailure(
@@ -280,7 +396,9 @@ actor SafariMCPServer {
     ) async throws -> BridgeResponse {
         let handle = try TabHandle.resolve(args["tabId"])
         var params = params
+        params.merge(policy.bridgeOptions) { _, enforced in enforced }
         if let handle { params["tabId"] = AnyCodable(handle.tabID) }
+        if let frame = Self.numberValue(args["frameId"]), let id = Int(exactly: frame) { params["frameId"] = AnyCodable(id) }
         // Resolved here rather than left to the bridge, so the profile a request
         // went to is known and can qualify the tab the extension reports back.
         let profileIndex: Int
@@ -384,7 +502,7 @@ actor SafariMCPServer {
     /// Rewrites the `id` of a tab object the extension returned into the handle
     /// that names it, so the only tab identifier a caller ever sees is one they
     /// can hand straight back.
-    private func tabResult(_ response: BridgeResponse, profileIndex: Int, newWindowRequested: Bool = false) -> CallTool.Result {
+    private func tabResult(_ response: BridgeResponse, profileIndex: Int, newWindowRequested: Bool = false, inactiveRequested: Bool = false) -> CallTool.Result {
         guard response.success, let raw = response.data?.stringValue else {
             return textResult(response, as: "tab")
         }
@@ -397,6 +515,11 @@ actor SafariMCPServer {
         tab["id"] = AnyCodable(TabHandle(profileIndex: profileIndex, tabID: tabID).description)
         var content = [Self.textContent(Self.jsonText(tab) ?? raw)]
         if let note = Self.accessNote(for: [tab]) { content.append(Self.textContent(note)) }
+        if inactiveRequested && tab["background"]?.boolValue != true {
+            return Self.failureResult(ToolFailure(code: "background_unavailable",
+                message: "Tab created but inactivity was not confirmed. Inspect the returned tab before continuing.",
+                retryable: false, recoveryAction: "inspect_error"), content: content, details: ["tab": (try? Value(tab)) ?? .null])
+        }
         if let note = Self.newWindowNote(requested: newWindowRequested, tab: tab) { content.append(Self.textContent(note)) }
         return CallTool.Result(
             content: content,
@@ -459,6 +582,7 @@ actor SafariMCPServer {
     /// profile and named as if it were in another.
     private func resolveProfileIndex(_ args: [String: Value]) async throws -> Int {
         if let handle = try TabHandle.resolve(args["tabId"]) { return handle.profileIndex }
+        if let pin = await bridge.selectedProfileIndex { return pin }
         if await bridge.connectedProfiles().isEmpty {
             try await bridge.waitForConnection(timeout: .seconds(Self.bridgeTimeout(args)))
         }
@@ -477,7 +601,7 @@ actor SafariMCPServer {
 
     // MARK: - Tool Handlers
 
-    private func handleStatus() async throws -> CallTool.Result {
+    private func handleStatus(_ args: [String: Value]) async throws -> CallTool.Result {
         let status = await bridge.status()
         let instance = Self.instanceStatus(bridge.instance, client: await bridge.client)
         let encoder = JSONEncoder()
@@ -485,13 +609,43 @@ actor SafariMCPServer {
         let data = try encoder.encode(status)
         var content = [Self.textContent(String(decoding: data, as: UTF8.self))]
         content.append(Self.textContent(Self.jsonText(["instance": AnyCodable(instance)]) ?? "{}"))
-        return CallTool.Result(
-            content: content,
-            structuredContent: .object([
-                "status": try Value(status),
-                "instance": try Value(AnyCodable(instance)),
-            ])
-        )
+        var fields: [String: Value] = [
+            "policy": .string(policy.mode.rawValue),
+            "backgroundOnly": .bool(policy.backgroundOnly),
+            "requireHidden": .bool(policy.requireHidden),
+            "confirmAdoption": .bool(policy.confirmAdoption),
+            "workspaceResume": .bool(policy.workspace != nil),
+            "maintenance": .bool(policy.allowed.contains("reload_extension")),
+            "fileAuditConfigured": .bool(policy.auditLog != nil),
+            "catalog": .string(policy.catalog.rawValue),
+            "readResults": policy.structuredReads ? "structured" : "both",
+            "outputContractVersion": policy.outputSchemas ? 1 : .null,
+            "status": try Value(status),
+            "instance": try Value(AnyCodable(instance)),
+        ]
+        if let apple {
+            let state = await apple.status
+            fields["apple"] = state
+            content.append(Self.textContent(Self.jsonText(["apple": state]) ?? "{}"))
+        }
+        if let id = args["operationId"]?.stringValue {
+            let replies = try? await bridge.broadcast(action: "lookup_receipt", params: ["operationId": AnyCodable(id.uppercased())],
+                                                       timeout: 2, waitForConnection: false)
+            var receipt: [String: Value] = ["operationId": .string(id), "state": "unknown"]
+            for profile in replies ?? [] {
+                guard case .answered(let reply) = profile.reply, reply.success,
+                      let item = Self.structuredPayload(reply.data).objectValue, item["operationId"] == .string(id.uppercased()),
+                      let state = item["state"]?.stringValue, ["returned", "failed"].contains(state) else { continue }
+                receipt["state"] = .string(state)
+                if let tab = item["tabId"]?.intValue {
+                    receipt["tabId"] = .string(TabHandle(profileIndex: profile.index, tabID: tab).description)
+                }
+                break
+            }
+            fields["receipt"] = .object(receipt)
+            content.append(Self.textContent(Self.jsonText(receipt) ?? "{}"))
+        }
+        return CallTool.Result(content: content, structuredContent: .object(fields))
     }
 
     /// Who this server tells Safari it is: its name, the folder it was started in,
@@ -511,7 +665,7 @@ actor SafariMCPServer {
     /// that fails to answer is named in a second block rather than dropped, so a
     /// short listing is never mistaken for an empty browser.
     private func handleTabsContext() async throws -> CallTool.Result {
-        let merged = Self.mergedTabListing(try await bridge.broadcast(action: "tabs_query"))
+        let merged = Self.mergedTabListing(try await bridge.broadcast(action: "tabs_query", params: policy.bridgeOptions))
 
         guard !merged.tabs.isEmpty || merged.failures.isEmpty else {
             return Self.failureResult(ToolFailure(
@@ -604,6 +758,7 @@ actor SafariMCPServer {
     private func handleTabsCreate(_ args: [String: Value]) async throws -> CallTool.Result {
         let profileIndex = try await resolveProfileIndex(args)
         var params = try Self.tabsCreateParams(args)
+        params.merge(policy.bridgeOptions) { _, enforced in enforced }
         // The named tab's window is where the new tab opens, so the extension
         // needs the tab as well as the profile it picks.
         if let handle = try TabHandle.resolve(args["tabId"]) { params["tabId"] = AnyCodable(handle.tabID) }
@@ -614,7 +769,18 @@ actor SafariMCPServer {
             profileIndex: profileIndex,
             endBy: Self.numberValue(args["_batchDeadline"])
         )
-        return tabResult(response, profileIndex: profileIndex, newWindowRequested: params["newWindow"] != nil)
+        // A batch can send scripts or close the tab next. Never bind to an
+        // echoed opener, untrusted profile-qualified string or stale worker.
+        if args["_batchDeadline"] != nil && response.success {
+            let reply = Self.structuredPayload(response.data).objectValue
+            guard case let .int(id) = reply?["id"], (0...9_007_199_254_740_991).contains(id),
+                  id != params["tabId"]?.intValue, params["newWindow"] == nil || reply?["newWindow"] == true else {
+                throw ToolFailure(code: "outcome_unverified", message: "Could not verify the created tab. Inspect tabs_context.",
+                                  retryable: false, recoveryAction: "call_tabs_context")
+            }
+        }
+        return tabResult(response, profileIndex: profileIndex, newWindowRequested: params["newWindow"] != nil,
+                         inactiveRequested: params["background"] != nil)
     }
 
     private func handleCloseTab(_ args: [String: Value]) async throws -> CallTool.Result {
@@ -631,11 +797,36 @@ actor SafariMCPServer {
         )
     }
 
+    private func adoptionTarget(_ handle: TabHandle, bringToFront: Bool) async throws -> AdoptionApproval {
+        let listing = try await bridge.send(action: "tabs_query", params: policy.bridgeOptions,
+                                            timeout: 5, profileIndex: handle.profileIndex)
+        guard listing.success else { throw AdoptionApproval.denied }
+        return try AdoptionApproval(handle: handle, listing: listing.data?.stringValue, bringToFront: bringToFront)
+    }
+
     private func handleSelectTab(_ args: [String: Value]) async throws -> CallTool.Result {
         let handle = try Self.requiredTabHandle(args, tool: "select_tab")
         let params = try Self.selectTabParams(args)
-        let response = try await send("select_tab", args, params: params)
+        if policy.confirmAdoption && params["adopt"]?.boolValue == true {
+            let foreground = params["bringToFront"]?.boolValue != false
+            let approval = try await adoptionTarget(handle, bringToFront: foreground)
+            try await approval.requireConsent(recheck: {
+                try await self.adoptionTarget(handle, bringToFront: foreground)
+            })
+        }
+        let popup = args["newTab"] == true
+        let timeout = Self.bridgeTimeout(args, default: (Self.numberValue(args["timeout"]) ?? 10) + 5)
+        let response = try await send(popup ? "select_popup" : "select_tab", args, params: params,
+                                      timeout: popup ? timeout : nil)
         guard response.success else { return textResult(response, as: "tab") }
+        if popup || args["_batchDeadline"] != nil {
+            let reply = Self.structuredPayload(response.data).objectValue
+            guard case let .int(id) = reply?["id"], (0...9_007_199_254_740_991).contains(id), reply?["selected"] == true,
+                  popup ? (id != handle.tabID && reply?["openerVerified"] == true) : id == handle.tabID else {
+                throw ToolFailure(code: "outcome_unverified", message: "Could not verify the tab selection. Inspect tabs_context.",
+                                  retryable: false, recoveryAction: "call_tabs_context")
+            }
+        }
         // Pinning the tab pins its profile too, so later calls that name no tab
         // stay in the browser window the caller just chose.
         try await bridge.selectProfile(atIndex: handle.profileIndex)
@@ -649,7 +840,8 @@ actor SafariMCPServer {
 
     private func handleReadPage(_ args: [String: Value]) async throws -> CallTool.Result {
         let response = try await send("read_page", args, params: try Self.readPageParams(args))
-        return textResult(response, as: "page", decoding: args["format"]?.stringValue == "snapshot" ? .containers : .text)
+        let format = args["format"]?.stringValue ?? "text"
+        return textResult(response, as: "page", decoding: ["text", "html"].contains(format) ? .text : .containers)
     }
 
     private func handleSnapshot(_ args: [String: Value]) async throws -> CallTool.Result {
@@ -681,7 +873,24 @@ actor SafariMCPServer {
         defer { FileAttachmentLoader.close(files) }
 
         var stageParams = interactionParams(args, skipKeys: Self.fileInputKeys)
-        stageParams["intent"] = AnyCodable(action)
+        let automatic = action == "upload_file" && args["nativePicker"] == true
+        if automatic {
+            try Self.ensureNativeInputReady()
+            try UserActivity.ensureIdle()
+            try PickerFile(path: inputs.paths[0], file: files[0]).verify()
+        }
+        let picker = action == "upload_file" && args["userPicker"] == true
+        let checked = action == "upload_file" && (args["previewSelector"]?.stringValue != nil || args["verifyPreview"]?.boolValue == true)
+        let delivery: String
+        if automatic { delivery = "picker_arm" }
+        else if picker { delivery = "upload_picker" }
+        else if checked { delivery = "upload_checked" }
+        else if action == "drop_file", args["paste"] == true { delivery = "paste_file" }
+        else { delivery = action }
+        stageParams["intent"] = AnyCodable(delivery)
+        if automatic || picker || delivery == "paste_file", args["selector"]?.stringValue != nil {
+            stageParams["frameId"] = AnyCodable(0)
+        }
         stageParams["files"] = AnyCodable(files.map { file in
             AnyCodable([
                 "name": AnyCodable(file.name),
@@ -732,10 +941,23 @@ actor SafariMCPServer {
                     throw ToolInputError(error.description)
                 }
             }
+            if automatic {
+                let file = PickerFile(path: inputs.paths[0], file: files[0])
+                let handle = try Self.requiredTabHandle(args, tool: "upload_file")
+                guard Self.resolvedHandle(of: staged) == handle else { throw Self.pickerUnavailable }
+                return try await NativeInputLock.withLock(timeout: 5) {
+                    try await performPicker(args, handle: handle, transfer: transfer, file: file)
+                }
+            }
+            var deliveryParams = ["transfer": transfer]
+            if checked || picker {
+                let deadline = Date().timeIntervalSince1970 + min(picker ? 45 : 5, Self.batchRemaining(args))
+                deliveryParams["actionDeadlineMs"] = AnyCodable(deadline * 1000)
+            }
             let result = try await handleInteraction(
-                action,
+                delivery,
                 args,
-                extraParams: ["transfer": transfer],
+                extraParams: deliveryParams,
                 skipKeys: Self.fileInputKeys
             )
             // The action takes the files whether it succeeds or not; this lets go
@@ -746,6 +968,45 @@ actor SafariMCPServer {
             await discardStagedFiles(transfer, args)
             throw error
         }
+    }
+
+    private func performPicker(_ args: [String: Value], handle: TabHandle,
+                               transfer: AnyCodable, file: PickerFile) async throws -> CallTool.Result {
+        try Self.ensureNativeInputReady()
+        try UserActivity.ensureIdle()
+        try file.verify()
+        let started = ContinuousClock.now
+        let probe: [String: AnyCodable] = ["transfer": transfer, "nativePicker": AnyCodable(true)]
+        var arm = interactionParams(args, skipKeys: Self.fileInputKeys)
+        arm["transfer"] = transfer
+        arm["actionDeadlineMs"] = AnyCodable((Date().timeIntervalSince1970 + 45) * 1000)
+        let reply = try await send("picker_arm", args, params: arm, timeout: 2)
+        guard reply.success, Self.resolvedHandle(of: reply) == handle,
+              let raw = reply.data?.stringValue,
+              let target = Self.directAXTarget(raw, editing: false, filePicker: true) else { throw Self.pickerUnavailable }
+        let window = try PickerWindow(target: target, file: file)
+        guard started.duration(to: .now) < .seconds(2) else { throw Self.pickerUnavailable }
+        // After the first press any failure may follow a completed user action.
+        // Never report a retryable bridge error or try another delivery path.
+        do {
+            _ = try await Self.performDirectAX(raw, edit: nil, deadline: nil, filePicker: true)
+            try await window.choose {
+                let status = try await send("picker_status", args, params: probe, timeout: 2)
+                guard Self.pickerReply(status, tab: handle, completed: false) else { throw Self.pickerUnconfirmed }
+            }
+            let result = try await send("picker_result", args, params: probe, timeout: 45)
+            guard Self.pickerReply(result, tab: handle, completed: true) else { throw Self.pickerUnconfirmed }
+            return await resultAfterAction(result, args)
+        } catch {
+            throw Self.pickerUnconfirmed
+        }
+    }
+
+    nonisolated static func pickerReply(_ response: BridgeResponse, tab: TabHandle, completed: Bool) -> Bool {
+        guard response.success, resolvedHandle(of: response) == tab, let raw = response.data?.stringValue,
+              let data = try? JSONDecoder().decode([String:AnyCodable].self, from: Data(raw.utf8)) else { return false }
+        return completed ? data["pickerVerified"]?.boolValue == true && data["files"]?.intValue == 1
+            : data["opened"]?.boolValue == true
     }
 
     /// The transfer `stage_files` opened: its id and the frame that holds it.
@@ -787,7 +1048,7 @@ actor SafariMCPServer {
         // stops the trace however the rest goes.
         let response: BridgeResponse
         do {
-            response = try await send(action, args, params: params)
+            response = try await send(action, args, params: params, timeout: action == "upload_picker" ? 50 : nil)
         } catch {
             if let traceSession {
                 _ = try? await stopTraceResponse(traceSession, args, waitForDuration: false)
@@ -834,6 +1095,20 @@ actor SafariMCPServer {
         if let native = args["native"], native.boolValue == nil {
             throw ToolInputError("native must be a boolean")
         }
+        if args["editor"]?.stringValue != nil {
+            // An older extension must reject a model edit as unknown, never
+            // reinterpret it as ordinary typing into a similarly named field.
+            let deadline = Date().timeIntervalSince1970 + min(10, Self.batchRemaining(args))
+            // An older extension must also refuse an assertion it cannot
+            // enforce, so a mismatched model never lets the next step run.
+            let comparison = args["strict"]?.boolValue == true ? "assert_editor" : "verify_editor"
+            let action = args["verifyOnly"]?.boolValue == true ? comparison : "replace_editor"
+            return try await handleInteraction(action, args, extraParams: ["editDeadlineMs": AnyCodable(deadline * 1000)])
+        }
+        if args["perKey"]?.boolValue == true {
+            let deadline = Date().timeIntervalSince1970 + min(8, Self.batchRemaining(args))
+            return try await handleInteraction("type_keys", args, extraParams:["actionDeadlineMs": AnyCodable(deadline * 1000)])
+        }
         guard args["native"]?.boolValue == true else {
             return try await handleInteraction("type_text", args)
         }
@@ -841,6 +1116,12 @@ actor SafariMCPServer {
     }
 
     private func handleNativeTypeText(_ args: [String: Value]) async throws -> CallTool.Result {
+        if args["axSetValue"]?.boolValue == true {
+            let edit = try AXTextEdit(args)
+            return try await runNativeAction("native_ax_text", args, edit: edit) { preparation in
+                try await Self.performDirectAX(preparation.data?.stringValue, edit: edit, deadline: Self.numberValue(args["_batchDeadline"]))
+            }
+        }
         let input = try Self.nativeInputPlan(args)
         return try await runNativeAction("native_type_text", args) { _ in
             try await Self.typeNativeText(input, deadline: Self.numberValue(args["_batchDeadline"]))
@@ -867,11 +1148,17 @@ actor SafariMCPServer {
     private func runNativeAction(
         _ action: String,
         _ args: [String: Value],
+        edit: AXTextEdit? = nil,
         perform: (BridgeResponse) async throws -> String
     ) async throws -> CallTool.Result {
         // Before the trace starts and before the extension is asked to focus
         // anything: neither is worth doing for input that will be refused.
-        try Self.ensureNativeInputReady()
+        let direct = action == "native_ax_press" || edit != nil
+        if direct {
+            try Self.ensureDirectAXReady(editing: edit != nil)
+        } else {
+            try Self.ensureNativeInputReady()
+        }
         let traceSession = try await startTraceIfNeeded(args)
         let args = traceSession?.pinning(args) ?? args
         // Up to the end of the posting; from there `resultAfterAction` stops the
@@ -885,6 +1172,30 @@ actor SafariMCPServer {
                 // Inside the lock, so another server's typing has finished and
                 // been recorded, and before anything is focused or raised.
                 try UserActivity.ensureIdle()
+                if direct {
+                    // Never enter focus recovery for a direct Accessibility action.
+                    let handle = try Self.requiredTabHandle(args, tool: edit == nil ? "click" : "type_text")
+                    let started = ContinuousClock.now
+                    let params = edit?.measurement(after: false) ?? interactionParams(args)
+                    let preparation = try await send(action, args, params: params, timeout: min(2, Self.bridgeTimeout(args)))
+                    guard preparation.success else { return (preparation, nil) }
+                    guard Self.resolvedHandle(of: preparation) == handle, started.duration(to: .now) < .seconds(2) else {
+                        throw Self.directAXUnavailable(editing: edit != nil)
+                    }
+                    let message = try await perform(preparation)
+                    if let edit {
+                        // The write may already have happened. Failure of any
+                        // observation must not turn into a retryable transport error.
+                        guard let confirmation = try? await send(
+                            action, args, params: edit.measurement(after: true), timeout: min(2, Self.bridgeTimeout(args))
+                        ), confirmation.success, Self.resolvedHandle(of: confirmation) == handle,
+                            let target = Self.directAXTarget(preparation.data?.stringValue, editing: true),
+                            Self.directAXTarget(confirmation.data?.stringValue, editing: true) == target else {
+                            throw Self.unverifiedAXEdit()
+                        }
+                    }
+                    return (preparation, message)
+                }
                 let preparation = try await Self.prepareNativeInput(
                     pointer: action == "native_pointer",
                     pageFocus: .live
@@ -894,6 +1205,7 @@ actor SafariMCPServer {
                     return try await send(action, args, params: params)
                 }
                 guard preparation.success else { return (preparation, nil) }
+                try UserActivity.ensureIdle()
                 // Recorded however the posting ends, since some events may be out.
                 defer { UserActivity.recordOwnInput() }
                 return (preparation, try await perform(preparation))
@@ -924,6 +1236,12 @@ actor SafariMCPServer {
     }
 
     private func handlePressKey(_ args: [String: Value]) async throws -> CallTool.Result {
+        if args["axSetValue"] == true {
+            let edit = try AXTextEdit(keyPress: args)
+            return try await runNativeAction("native_ax_text", args, edit: edit) { preparation in
+                try await Self.performDirectAX(preparation.data?.stringValue, edit: edit, deadline: Self.numberValue(args["_batchDeadline"]))
+            }
+        }
         guard try nativeRequested(args) else {
             return try await handleInteraction("press_key", args)
         }
@@ -937,7 +1255,13 @@ actor SafariMCPServer {
 
     private func handleClick(_ args: [String: Value]) async throws -> CallTool.Result {
         guard try nativeRequested(args) else {
-            return try await handleInteraction("click", args)
+            return try await handleInteraction(args["contextClick"]?.boolValue == true ? "context_click" : "click", args)
+        }
+        if args["axPress"]?.boolValue == true {
+            return try await runNativeAction("native_ax_press", args) { preparation in
+                try await Self.performDirectAX(preparation.data?.stringValue, edit: nil,
+                    deadline: Self.numberValue(args["_batchDeadline"]), requestedPoint: AXPressPoint.requested(args))
+            }
         }
         let clickCount = args["doubleClick"]?.boolValue == true ? 2 : 1
         return try await runNativeAction("native_pointer", args) { preparation in
@@ -969,7 +1293,8 @@ actor SafariMCPServer {
 
     private func handleDrag(_ args: [String: Value]) async throws -> CallTool.Result {
         guard try nativeRequested(args) else {
-            return try await handleInteraction("drag", args)
+            let coordinates = Self.numberValue(args["fromX"]) != nil || Self.numberValue(args["toX"]) != nil
+            return try await handleInteraction(coordinates ? "drag_points" : "drag", args)
         }
         return try await runNativeAction("native_pointer", args) { preparation in
             let targets = try await Self.placedPointerTargets(preparation)
@@ -983,19 +1308,14 @@ actor SafariMCPServer {
     }
 
     private func handleFormInput(_ args: [String: Value]) async throws -> CallTool.Result {
-        let params: [String: AnyCodable] = ["fields": AnyCodable(try Self.formInputFields(args))]
-        let traceSession = try await startTraceIfNeeded(args)
-        let args = traceSession?.pinning(args) ?? args
-        let response: BridgeResponse
-        do {
-            response = try await send("form_input", args, params: params)
-        } catch {
-            if let traceSession {
-                _ = try? await stopTraceResponse(traceSession, args, waitForDuration: false)
-            }
-            throw error
+        let submit = args["submit"]?.boolValue == true
+        var extra = ["fields": AnyCodable(try Self.formInputFields(args))]
+        if submit {
+            let deadline = Date().timeIntervalSince1970 + min(8, Self.batchRemaining(args))
+            extra["actionDeadlineMs"] = AnyCodable(deadline * 1000)
+            extra["strict"] = true
         }
-        return await resultAfterAction(response, args, traceSession: traceSession)
+        return try await handleInteraction(submit ? "form_submit" : "form_input", args, extraParams: extra, skipKeys: ["fields"])
     }
 
     private func handleScreenshot(_ args: [String: Value]) async throws -> CallTool.Result {
@@ -1004,50 +1324,65 @@ actor SafariMCPServer {
         if let selector = args["selector"]?.stringValue { params["selector"] = AnyCodable(selector) }
         // Validated before the bridge call (see `preflight`): a targeted capture
         // scrolls the page, and a refused destination should not have cost that.
+        let format = try Self.captureFormat(args)
         let padding = try Self.capturePadding(args)
         let scale = try Self.captureScale(args)
+        let fullPage = args["fullPage"]?.boolValue == true
+        if fullPage { params["fullPage"] = AnyCodable(true) }
         let response = try await send("screenshot", args, params: params)
 
         guard response.success, let raw = response.data?.stringValue else {
+            if response.success && fullPage { throw FullPageCapture.incomplete("Missing screenshot response.") }
             return textResult(response, as: "screenshot")
         }
 
-        // Current extensions send the image plus its capture context; older
-        // ones send the base64 image on its own.
-        let capture = Self.decodeCapture(raw)
-        var imageData = capture?["image"]?.stringValue ?? raw
-
-        if let failure = Self.captureFailure(imageData) {
-            return Self.failureResult(failure)
-        }
-        var note = capture.flatMap(Self.captureNote)
-        var png = Data(base64Encoded: imageData) ?? Data()
-
-        do {
+        var captureDetails: [String: AnyCodable]
+        var png: Data
+        var note: String?
+        var sourceSize: CGSize?
+        var inlineImage: String?
+        if fullPage {
+            (png, captureDetails, note) = try await FullPageCapture.renderReply(raw, scale: scale)
+            try Task.checkCancellation()
+        } else {
+            // Older extensions send a bare base64 PNG.
+            let capture = Self.decodeCapture(raw)
+            let imageData = capture?["image"]?.stringValue ?? raw
+            if let failure = Self.captureFailure(imageData) { return Self.failureResult(failure) }
+            note = capture.flatMap(Self.captureNote)
+            png = Data(base64Encoded: imageData) ?? Data()
             let clip = try Self.captureClip(args, capture: capture, padding: padding)
             if clip != nil || scale < 1 {
                 let rendered = try Self.renderCapture(png, clip: clip, scale: scale)
+                sourceSize = rendered.clip.size
                 png = rendered.png
-                imageData = png.base64EncodedString()
                 note = [note, Self.renderNote(rendered, args: args, capture: capture, scale: scale)]
                     .compactMap { $0 }
                     .joined(separator: " ")
-            }
-        } catch {
-            return Self.failureResult(toolFailure(for: error))
+            } else { inlineImage = imageData }
+            captureDetails = capture ?? [:]
+            captureDetails.removeValue(forKey: "image")
         }
-
-        var captureDetails = capture ?? [:]
-        captureDetails.removeValue(forKey: "image")
-        captureDetails["mimeType"] = AnyCodable("image/png")
-        captureDetails["byteCount"] = AnyCodable(png.count)
+        let bytes: Data
+        if format == .pdf {
+            let pdf = try await VisualPDF.render(png, capture: captureDetails, scale: scale, sourceSize: sourceSize)
+            try Task.checkCancellation()
+            bytes = pdf.data
+            captureDetails["pixelWidth"] = AnyCodable(pdf.pixelWidth)
+            captureDetails["pixelHeight"] = AnyCodable(pdf.pixelHeight)
+            captureDetails["pageWidthPoints"] = AnyCodable(pdf.pageWidth)
+            captureDetails["pageHeightPoints"] = AnyCodable(pdf.pageHeight)
+            note = [note, pdf.note].compactMap { $0 }.joined(separator: " ")
+        } else { bytes = png }
+        captureDetails["mimeType"] = AnyCodable(format == .pdf ? "application/pdf" : "image/png")
+        captureDetails["byteCount"] = AnyCodable(bytes.count)
         captureDetails["scale"] = AnyCodable(scale)
         if let note { captureDetails["note"] = AnyCodable(note) }
 
         if let path = try Self.optionalString("filePath", in: args) {
             let url: URL
             do {
-                url = try Self.writeCapture(png, to: path)
+                url = try Self.writeCapture(bytes, to: path, format: format)
             } catch {
                 return Self.failureResult(ToolFailure(
                     code: "invalid_input",
@@ -1056,7 +1391,7 @@ actor SafariMCPServer {
                     recoveryAction: "fix_input"
                 ))
             }
-            let text = ["Saved PNG to \(url.path) (\(png.count) bytes).", note]
+            let text = ["Saved \(format.rawValue.uppercased()) to \(url.path) (\(bytes.count) bytes).", note]
                 .compactMap { $0 }
                 .joined(separator: "\n")
             captureDetails["filePath"] = AnyCodable(url.path)
@@ -1066,8 +1401,11 @@ actor SafariMCPServer {
             )
         }
 
+        if fullPage && png.count > 8 * 1024 * 1024 {
+            throw FullPageCapture.incomplete("PNG exceeds 8 MiB inline. Use filePath or a smaller scale.")
+        }
         var content: [Tool.Content] = [
-            Self.imageContent(data: imageData, mimeType: "image/png"),
+            Self.imageContent(data: inlineImage ?? png.base64EncodedString(), mimeType: "image/png"),
         ]
         if let note {
             content.append(Self.textContent(note))
@@ -1076,8 +1414,21 @@ actor SafariMCPServer {
     }
 
     private func handleJavaScript(_ args: [String: Value]) async throws -> CallTool.Result {
-        let response = try await send("javascript_tool", args, params: try Self.javaScriptParams(args))
-        return textResult(response, as: "result", decoding: .json)
+        var params = try Self.javaScriptParams(args)
+        params["typedReply"] = AnyCodable(true)
+        let response = try await send("javascript_tool", args, params: params)
+        if args["_batchDeadline"] != nil, (response.data?.stringValue?.utf8.count ?? 0) > 65536 {
+            throw ToolFailure(code: "batch_result_too_large", message: "JavaScript was dispatched. Its result exceeded 65536 bytes.",
+                              retryable: false, recoveryAction: "inspect_batch_result")
+        }
+        guard response.success, var reply = Self.structuredPayload(response.data).objectValue,
+              let value = reply.removeValue(forKey: "value"), reply["world"] != nil, reply["kind"] != nil else {
+            return textResult(response, as: "result", decoding: .json)
+        }
+        reply["result"] = value
+        var text = reply["kind"] == "undefined" ? "undefined" : Self.jsonText(value) ?? "null"
+        if let warning = reply["warning"]?.stringValue { text += "\n\n[" + warning + "]" }
+        return CallTool.Result(content: [Self.textContent(text)], structuredContent: .object(reply), isError: false)
     }
 
     private func handleReadConsole(_ args: [String: Value]) async throws -> CallTool.Result {
@@ -1087,11 +1438,52 @@ actor SafariMCPServer {
 
     private func handleReadNetwork(_ args: [String: Value]) async throws -> CallTool.Result {
         let response = try await send("read_network", args, params: try Self.readNetworkParams(args))
+        if response.success, let seconds = try Self.optionalInt("headerSeconds", in: args) {
+            let page = Self.structuredPayload(response.data).objectValue
+            guard page?["headerSeconds"]?.intValue == seconds, page?["cursor"]?.stringValue != nil,
+                  page?["requests"]?.arrayValue?.isEmpty == true else {
+                return Self.failureResult(ToolFailure(code: "outcome_unverified",
+                    message: "Header capture was not confirmed. Check the extension version and reload the page.",
+                    retryable: false, recoveryAction: "inspect_error"))
+            }
+        }
+        if response.success, let id = args["requestId"]?.stringValue {
+            guard let rows = Self.structuredPayload(response.data).objectValue?["requests"]?.arrayValue,
+                  rows.count == 1, rows[0].objectValue?["cursor"]?.stringValue == id else {
+                return Self.failureResult(ToolFailure(code: "network_cursor_lost",
+                    message: "That request is no longer available. Read a new checkpoint in the same tab and document.",
+                    retryable: false, recoveryAction: "inspect_error"))
+            }
+            let details: [String:Value] = ["requests":.array(rows), "requestId":.string(id), "source":"page"]
+            return CallTool.Result(content: [Self.textContent(Self.jsonText(details) ?? "{}")],
+                                   structuredContent: .object(details), isError: false)
+        }
+        if response.success, args["after"]?.stringValue != nil, let page = Self.structuredPayload(response.data).objectValue,
+           page["requests"]?.arrayValue != nil, page["cursor"]?.stringValue != nil {
+            return CallTool.Result(content: [Self.textContent(responseText(response))], structuredContent: .object(page), isError: false)
+        }
         return textResult(response, as: "requests")
     }
 
     private func handleResizeWindow(_ args: [String: Value]) async throws -> CallTool.Result {
-        let response = try await send("resize_window", args, params: try Self.resizeWindowParams(args))
+        let params = try Self.resizeWindowParams(args)
+        let action = params["measureInsets"]?.boolValue == true ? "measure_insets"
+            : params["restore"]?.boolValue == true ? "restore_window" : "resize_window"
+        let response = try await send(action, args, params: params)
+        if response.success, let width = params["viewportWidth"]?.intValue, let height = params["viewportHeight"]?.intValue {
+            // An older extension can acknowledge the resize without measuring it.
+            let reply = Self.structuredPayload(response.data).objectValue
+            guard let viewport = reply?["viewport"]?.objectValue,
+                  let actualWidth = viewport["width"]?.intValue, actualWidth > 0,
+                  let actualHeight = viewport["height"]?.intValue, actualHeight > 0,
+                  let matched = reply?["matched"]?.boolValue,
+                  matched == (actualWidth == width && actualHeight == height),
+                  reply?["partial"]?.boolValue == !matched else {
+                return Self.failureResult(ToolFailure(code: "viewport_unavailable",
+                    message: "Safari did not confirm the viewport size. Inspect the window and check the extension version.",
+                    retryable: false, recoveryAction: "inspect_error"))
+            }
+        }
         return textResult(response, as: "window")
     }
 
@@ -1105,22 +1497,25 @@ actor SafariMCPServer {
             profileIndex: try await resolveProfileIndex(args),
             endBy: Self.numberValue(args["_batchDeadline"])
         )
+        if response.success, args["target"] != nil || args["host"] != nil {
+            let single = args["target"] != nil
+            let marker = single ? "exact" : (args["host"]?.objectValue?["pageRoot"] == true ? "pageRoot" : "hostOnly")
+            let maximum = single ? 1 : 32
+            guard let reply = Self.structuredPayload(response.data).objectValue, reply.count == 2,
+                  reply[marker] == .bool(true), case let .int(count)? = reply["removed"], (0...maximum).contains(count) else {
+                return Self.failureResult(ToolFailure(code: "outcome_unverified",
+                    message: "Safari did not verify the requested cookie deletion. Check the site before retrying.",
+                    retryable: false, recoveryAction: "inspect_error"))
+            }
+            return CallTool.Result(content: [Self.textContent(#"{"\#(marker)":true,"removed":\#(count)}"#)],
+                                   structuredContent: .object(["cookies": .object(reply)]))
+        }
         return textResult(response, as: "cookies")
     }
 
-    private func handleRunSteps(_ args: [String: Value]) async throws -> CallTool.Result {
-        let plan: RunStepsPlan
-        do {
-            plan = try RunStepsPlan(arguments: args)
-        } catch let error as RunStepsInputError {
-            throw ToolInputError(error.description)
-        }
-        if let includeSnapshot = args["includeSnapshot"], includeSnapshot.boolValue == nil {
-            throw ToolInputError("includeSnapshot must be a boolean")
-        }
-
+    private func handleRunSteps(_ args: [String: Value], plan: RunStepsPlan, deadline: Double) async throws -> CallTool.Result {
         var batchArgs = args
-        batchArgs["_batchDeadline"] = .double(ProcessInfo.processInfo.systemUptime + plan.timeout)
+        batchArgs["_batchDeadline"] = .double(deadline)
         let traceSession = try await startTraceIfNeeded(batchArgs)
         let pin = BatchTabPin()
         // A trace lives on the tab it started on, and that is the batch's tab: the
@@ -1134,6 +1529,8 @@ actor SafariMCPServer {
         }
         var results: [Value] = []
         var content: [Tool.Content] = []
+        var verifiedTabs: [Int: Value] = [:]
+        var createdTabs = Set<String>()
 
         for (index, step) in plan.steps.enumerated() {
             guard Self.batchRemaining(batchArgs) > 0 else {
@@ -1154,15 +1551,41 @@ actor SafariMCPServer {
             }
 
             var stepArguments = step.arguments
-            stepArguments["_batchDeadline"] = batchArgs["_batchDeadline"]
-            // With no batch tab, step 1 acts on whichever tab is selected and
-            // every later step acts on that same one, even if the selection
-            // moves while the batch runs.
-            if stepArguments["tabId"] == nil, let tab = pin.handle {
-                stepArguments["tabId"] = .string(tab.description)
+            if ["type_text", "form_input"].contains(step.tool), stepArguments["native"]?.boolValue != true,
+               stepArguments["strict"]?.boolValue == nil {
+                stepArguments["strict"] = .bool(true)
             }
-            let result = await Self.$batchPin.withValue(pin) {
+            stepArguments["_batchDeadline"] = batchArgs["_batchDeadline"]
+            // A step reference is exact. An absent or malformed result
+            // must never redirect a script or mutation to a selected tab.
+            if let source = step.tabFrom {
+                guard let tab = verifiedTabs[source] else {
+                    return await runStepsFailure(ToolFailure(code: "outcome_unverified",
+                        message: "Step \(source) did not confirm a tab. No action was sent for step \(index).",
+                        retryable: false, recoveryAction: "inspect_batch_result"),
+                        failedStep: index, completedSteps: index, results: results, content: content,
+                        traceSession: traceSession, args: batchArgs)
+                }
+                stepArguments["tabId"] = tab
+            } else if stepArguments["tabId"] == nil {
+                stepArguments["tabId"] = pin.handle.map { .string($0.description) }
+            }
+            var result = await Self.$batchPin.withValue(pin) {
                 await dispatch(tool: step.tool, arguments: stepArguments)
+            }
+            if (step.changesTarget || step.observesPopup) && result.isError != true {
+                let payload = result.structuredContent?.objectValue
+                let handle = step.changesTarget ? payload?["tab"]?.objectValue?["id"]
+                    : payload?["observation"]?.objectValue?["tabId"]
+                if let handle, let tab = try? TabHandle.resolve(handle),
+                   step.tool != "tabs_create" || createdTabs.insert(tab.description).inserted {
+                    verifiedTabs[index] = handle
+                    if step.changesTarget { batchArgs["tabId"] = handle }
+                } else {
+                    result = Self.failureResult(ToolFailure(code: "outcome_unverified",
+                        message: "Tab action returned no usable handle. Inspect tabs_context before continuing.",
+                        retryable: false, recoveryAction: "call_tabs_context"))
+                }
             }
             if batchArgs["tabId"] == nil, let tab = pin.handle {
                 batchArgs["tabId"] = .string(tab.description)
@@ -1264,6 +1687,25 @@ actor SafariMCPServer {
             var params: [String: AnyCodable] = [:]
             if let selector { params["selector"] = AnyCodable(selector) }
             if let text { params["text"] = AnyCodable(text) }
+            let assertion = Self.selectorAssertions.first { args[$0] != nil && args[$0] != .null }
+            if let assertion {
+                // A zero count in an unrelated frame cannot satisfy an assertion.
+                params["frameId"] = AnyCodable(try Self.optionalInt("frameId", in: args) ?? 0)
+                if assertion == "expectCount", let count = try Self.optionalInt(assertion, in: args) {
+                    params[assertion] = AnyCodable(count)
+                } else if let flag = args[assertion]?.boolValue {
+                    params[assertion] = AnyCodable(flag)
+                } else if let value = args[assertion]?.stringValue {
+                    params[assertion] = AnyCodable(value)
+                }
+            }
+            if args["newTab"]?.boolValue == true { params["newTab"] = AnyCodable(true) }
+            let idle = try Self.optionalInt("networkIdleMs", in: args)
+            if let idle { params["networkIdleMs"] = AnyCodable(idle) }
+            if let status = try Self.optionalInt("responseStatus", in: args) { params["responseStatus"] = AnyCodable(status) }
+            for key in ["urlContains", "state", "responsePattern", "after"] {
+                if let value = args[key]?.stringValue { params[key] = AnyCodable(value) }
+            }
             let userTimeout = min(timeout, Self.batchRemaining(args))
             params["timeout"] = AnyCodable(userTimeout)
             // Extend bridge timeout to exceed the wait timeout so it doesn't race
@@ -1272,6 +1714,29 @@ actor SafariMCPServer {
                 params: params,
                 timeout: Self.bridgeTimeout(args, default: userTimeout + 5)
             )
+            if let idle, response.success {
+                let report = Self.structuredPayload(response.data).objectValue
+                guard report?["networkIdleMs"]?.intValue == idle, report?["pending"]?.intValue == 0, report?["source"] == "page" else {
+                    return Self.failureResult(ToolFailure(code: "network_cursor_lost",
+                        message: "The extension did not confirm network inactivity. Check the extension version and reload the page.",
+                        retryable: false, recoveryAction: "inspect_error"))
+                }
+            }
+            if let assertion, response.success {
+                let report = Self.structuredPayload(response.data).objectValue
+                guard report?["matched"]?.boolValue == true,
+                      report?["assertion"]?.stringValue == assertion.dropFirst(6).lowercased() else {
+                    return Self.failureResult(ToolFailure(code: "assertion_unverified",
+                        message: "The extension did not confirm this assertion. Check the extension version and reload the page.",
+                        retryable: false, recoveryAction: "inspect_error"))
+                }
+            }
+            if args["newTab"]?.boolValue == true, response.success, let index = response.profileIndex,
+               var event = Self.structuredPayload(response.data).objectValue, let id = event.removeValue(forKey: "newTabId")?.intValue {
+                event["tabId"] = .string(TabHandle(profileIndex: index, tabID: id).description)
+                return CallTool.Result(content: [Self.textContent(Self.jsonText(event) ?? "{}")],
+                                       structuredContent: .object(["wait": .object(event)]), isError: false)
+            }
             return textResult(response, as: "wait")
         }
     }
@@ -1311,10 +1776,43 @@ actor SafariMCPServer {
         // and report the bridge error in place of what happened.
         guard response.success else {
             details["result"] = nil // the action failed; the failure is its result
+            if response.errorCode == "input_not_applied",
+               let fields = Self.structuredPayload(response.data).objectValue?["fields"] {
+                details["fields"] = fields
+            }
             if let traceSession {
                 _ = await stopTrace(traceSession, args, waitForDuration: false, content: &content, details: &details)
             }
             return Self.failureResult(response.toolFailure, content: content, details: details)
+        }
+
+        if args["expectNewTab"]?.boolValue == true || args["expectResponsePattern"]?.stringValue != nil {
+            guard let payload = details["result"]?.objectValue, let action = payload["action"],
+                  var event = payload["observation"]?.objectValue, event["verified"]?.boolValue == true,
+                  let index = response.profileIndex,
+                  (args["expectNewTab"]?.boolValue == true
+                    ? (event["kind"] == "new_tab" && event["newTabId"]?.intValue != nil && event["openerVerified"] == true)
+                    : (event["kind"] == "response" && event["response"]?.objectValue != nil)) else {
+                if let traceSession { _ = try? await stopTraceResponse(traceSession, args, waitForDuration: false) }
+                return Self.failureResult(ToolFailure(code: "outcome_unverified",
+                    message: "Missing event evidence after dispatch. Inspect the result before repeating the action.",
+                    retryable: false, recoveryAction: "inspect_error"))
+            }
+            if args["expectNewTab"] == true {
+                guard case .int(let id) = event.removeValue(forKey: "newTabId"),
+                      (0...9_007_199_254_740_991).contains(id),
+                      let opener = Self.resolvedHandle(of: response), opener.tabID != id,
+                      args["tabId"]?.stringValue.map({ TabHandle.parse($0) == opener }) ?? true else {
+                    if let traceSession { _ = try? await stopTraceResponse(traceSession, args, waitForDuration: false) }
+                    return Self.failureResult(ToolFailure(code: "outcome_unverified",
+                        message: "The popup could not be distinguished from its opener. Inspect tabs_context.",
+                        retryable: false, recoveryAction: "call_tabs_context"))
+                }
+                event["tabId"] = .string(TabHandle(profileIndex: index, tabID: id).description)
+            }
+            details["result"] = action
+            details["observation"] = .object(event)
+            content = [Self.textContent(Self.jsonText(details) ?? "{}")]
         }
 
         // A step after the action can fail when the action itself did not. The
@@ -1471,7 +1969,9 @@ actor SafariMCPServer {
     }
 
     private func snapshotResponse(_ args: [String: Value]) async throws -> BridgeResponse {
-        try await send("snapshot", args)
+        var params: [String: AnyCodable] = [:]
+        if let revision = args["snapshotRevision"]?.stringValue { params["revision"] = AnyCodable(revision) }
+        return try await send("snapshot", args, params: params)
     }
 
     private static func batchRemaining(_ args: [String: Value]) -> Double {

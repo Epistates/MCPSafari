@@ -89,6 +89,7 @@ extension WebSocketBridge {
         let extensionVersion: String?
         let extensionProtocolVersion: Int?
         let profiles: [ProfileStatus]
+        var pinnedProfile: String? = nil
         let lastError: Failure?
 
         enum CodingKeys: String, CodingKey {
@@ -105,6 +106,7 @@ extension WebSocketBridge {
             case extensionVersion
             case extensionProtocolVersion
             case profiles
+            case pinnedProfile
             case lastError
         }
 
@@ -139,6 +141,7 @@ extension WebSocketBridge {
                 try container.encodeNil(forKey: .extensionProtocolVersion)
             }
             try container.encode(profiles, forKey: .profiles)
+            try container.encodeIfPresent(pinnedProfile, forKey: .pinnedProfile)
             if let lastError {
                 try container.encode(lastError, forKey: .lastError)
             } else {

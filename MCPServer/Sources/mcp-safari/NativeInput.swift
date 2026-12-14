@@ -87,7 +87,7 @@ extension SafariMCPServer {
         return resolved.keyCode
     }
 
-    private nonisolated static func checkNativeDeadline(_ deadline: Double?) throws {
+    nonisolated static func checkNativeDeadline(_ deadline: Double?) throws {
         guard let deadline, ProcessInfo.processInfo.systemUptime >= deadline else { return }
         throw NativeInputError(failure: ToolFailure(
             code: "batch_timeout",
@@ -149,18 +149,18 @@ extension SafariMCPServer {
         /// or Safari not being in front is checked first and is the clearer
         /// cause; a focus that is somewhere Accessibility can place outside the
         /// page is the next; a keyboard in a page other than `page`, where the
-        /// text began, is the last. A focus Accessibility cannot place at all is
-        /// allowed, which is how this behaved before the check existed.
+        /// text began, is the last. Unknown focus is unsafe for OS input.
         func focusProblem(stayingIn page: PageIdentity? = nil) -> (problem: NativeFocusProblem?, page: PageIdentity?) {
             if let problem = frontProblem() { return (problem, nil) }
             switch keyboardPlace() {
             case .outsidePage:
                 return (.focusOutsidePage, nil)
             case .page(let current):
+                if page != nil && current == nil { return (.unverified, nil) }
                 if let page, let current, current != page { return (.focusInAnotherPage, current) }
                 return (nil, current)
             case .unknown:
-                return (nil, nil)
+                return (.unverified, nil)
             }
         }
 
@@ -186,6 +186,7 @@ extension SafariMCPServer {
     enum NativeFocusProblem {
         case screenLocked
         case safariNotFrontmost
+        case unverified
         case focusOutsidePage
         case focusInAnotherPage
     }
@@ -228,11 +229,6 @@ extension SafariMCPServer {
     /// cap keeps one call from holding the user's keyboard for minutes.
     nonisolated static let maxNativeTextCharacters = 1000
 
-    /// How many characters go out between checks that Safari still has focus.
-    /// Every keystroke would be too chatty to be worth it, and one check at each
-    /// end leaves a long text typing into whatever took focus from Safari.
-    nonisolated static let nativeFocusCheckInterval = 16
-
     /// Types one character at a time, off the actor and yielding between
     /// characters. The posting is synchronous, so running it on the actor would
     /// stall every other tool call for as long as the text takes to type.
@@ -249,6 +245,10 @@ extension SafariMCPServer {
         let (problem, startingPage) = keyboard.focusProblem()
         if let problem {
             throw NativeInputError(failure: nativeFocusFailure(eventsAlreadySent: false, problem: problem))
+        }
+
+        guard startingPage != nil else {
+            throw NativeInputError(failure: nativeFocusFailure(eventsAlreadySent: false, problem: .unverified))
         }
 
         /// A key that moved focus mid-text, such as Command-L, sends what follows
@@ -283,13 +283,15 @@ extension SafariMCPServer {
                 try keyboard.postKey(selectAllKeyCode, .maskCommand)
                 try await nativeKeystrokePause()
                 try checkNativeDeadline(deadline)
+                try ensureFocus()
+                try ensureNoPointerInput()
                 try keyboard.postKey(51, [])
                 try await nativeKeystrokePause()
             }
             for (index, character) in characters.enumerated() {
                 try Task.checkCancellation()
                 try checkNativeDeadline(deadline)
-                if index > 0, index % nativeFocusCheckInterval == 0 { try ensureFocus() }
+                if index > 0 || input.selectAllKeyCode != nil { try ensureFocus() }
                 try ensureNoPointerInput()
                 try keyboard.postText(String(character))
                 delivered += 1
@@ -297,9 +299,6 @@ extension SafariMCPServer {
             }
             if let submitKeyCode = input.submitKeyCode {
                 try checkNativeDeadline(deadline)
-                // The Enter that submits is the keystroke that does the most harm
-                // in the wrong place, so it is not sent on the strength of a check
-                // made up to fifteen characters ago.
                 try ensureFocus()
                 try ensureNoPointerInput()
                 try keyboard.postKey(submitKeyCode, [])
@@ -355,6 +354,10 @@ extension SafariMCPServer {
         let progress = delivered.map { " Delivered \($0.sent) of \($0.total) characters before that." } ?? ""
         let message: String
         switch (problem, eventsAlreadySent) {
+        case (.unverified, true):
+            message = "Accessibility lost the identity of the focused page. Input stopped.\(progress) Inspect the page before retrying."
+        case (.unverified, false):
+            message = "Accessibility could not verify the focused page. Nothing was sent. Use synthetic input or focus the target page."
         case (.screenLocked, true):
             message = "The screen locked during native input, so some events may have gone to the lock screen instead of the page.\(progress) Tell the user before retrying: a retry sends the whole input again."
         case (.screenLocked, false):
@@ -1131,6 +1134,9 @@ extension SafariMCPServer {
         try ensurePointersAreOverSafari([start, target], windows: windows, pointer: pointer, agentWindow: agentWindow)
         try pointer.post(.mouseMoved, start)
         try await nativePointerPause(0.05)
+        try checkNativeDeadline(deadline)
+        try pointer.ensureInFront(eventsAlreadySent: true)
+        try ensurePointersAreOverSafari([start, target], windows: windows, pointer: pointer, agentWindow: agentWindow)
         try pointer.post(.leftMouseDown, start)
         do {
             // Pointer-sensor drag libraries arm on a delay or distance after
@@ -1169,11 +1175,19 @@ extension SafariMCPServer {
         let start = pointer.location() ?? target
         try await postPointerPath(from: start, to: target, mouseType: .mouseMoved, pointer: pointer)
         try await nativePointerPause(0.05)
-        try checkNativeDeadline(deadline)
-        try pointer.ensureInFront(eventsAlreadySent: true)
-        try ensurePointersAreOverSafari([target], windows: windows, pointer: pointer, agentWindow: agentWindow)
         for click in 1...max(1, clickCount) {
             if click > 1 { try await nativePointerPause(0.08) }
+            try checkNativeDeadline(deadline)
+            try pointer.ensureInFront(eventsAlreadySent: true)
+            do {
+                try ensurePointersAreOverSafari([target], windows: windows, pointer: pointer, agentWindow: agentWindow)
+            } catch where click > 1 {
+                throw NativeInputError(failure: ToolFailure(
+                    code: "native_input_focus_lost",
+                    message: "The first click was delivered. The target window changed before the second click. Inspect the page.",
+                    retryable: false, recoveryAction: "inspect_error"
+                ))
+            }
             try pointer.press(.leftMouseDown, target, Int64(click))
             do {
                 try await nativePointerPause(0.06)

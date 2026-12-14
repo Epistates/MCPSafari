@@ -9,11 +9,12 @@ import Foundation
 extension WebSocketBridge {
     enum BridgeError: Error, CustomStringConvertible {
         case notConnected
+        case outcomeUnknown(String, String)
         case profileNotConnected(Int)
-        case timeout(action: String, seconds: TimeInterval)
+        case timeout(action: String, seconds: TimeInterval, operationId: String? = nil)
         /// Timed out, and the extension then didn't answer a trivial check either,
         /// so it has stopped answering altogether rather than this one call being slow.
-        case stoppedAnswering(action: String, seconds: TimeInterval)
+        case stoppedAnswering(action: String, seconds: TimeInterval, operationId: String? = nil)
         case encodingFailed
         case decodingFailed(String)
         /// The extension answered, and the answer could not be read.
@@ -27,13 +28,15 @@ extension WebSocketBridge {
 
         var description: String {
             switch self {
+            case .outcomeUnknown(let action, let id):
+                "Lost the Safari connection after dispatching \(action) (request \(id)). It may have completed. Call status with operationId for a recent receipt and inspect browser state before repeating it."
             case .notConnected:
                 "No Safari extension connected. If Safari is open with MCPSafari turned on, it may still be reconnecting: call status, or retry in a few seconds. Otherwise open Safari and click the MCPSafari extension icon."
             case .profileNotConnected(let index):
                 "Safari profile p\(index) is not connected. Call status to see which profiles are connected, or tabs_context for current tab handles."
-            case .timeout(let action, let seconds):
+            case .timeout(let action, let seconds, _):
                 "Timed out waiting for \(action) after \(seconds) seconds. The operation may already have completed; inspect the browser state before retrying."
-            case .stoppedAnswering(let action, let seconds):
+            case .stoppedAnswering(let action, let seconds, _):
                 "Safari's MCPSafari extension stopped answering: \(action) got no reply in \(Int(seconds)) seconds, and neither did a check sent after it. Safari can pause extensions while its windows are hidden or all minimized. Ask the user to bring a Safari window into view, then inspect the browser state before retrying, since the operation may already have run."
             case .encodingFailed:
                 "Failed to encode bridge request."
@@ -58,13 +61,15 @@ extension WebSocketBridge {
         /// out on before an answer came.
         var isDisconnection: Bool {
             switch self {
-            case .notConnected, .profileNotConnected: true
+            case .notConnected, .profileNotConnected, .outcomeUnknown: true
             default: false
             }
         }
 
         var toolFailure: ToolFailure {
             switch self {
+            case .outcomeUnknown(_, let id):
+                ToolFailure(code: "outcome_unknown", message: description, retryable: false, recoveryAction: "inspect_error", operationId: id)
             case .notConnected:
                 ToolFailure(
                     code: "bridge_disconnected",
@@ -79,19 +84,21 @@ extension WebSocketBridge {
                     retryable: false,
                     recoveryAction: "call_status"
                 )
-            case .timeout:
+            case .timeout(_, _, let id):
                 ToolFailure(
                     code: "bridge_timeout",
                     message: description,
                     retryable: false,
-                    recoveryAction: "inspect_error"
+                    recoveryAction: "inspect_error",
+                    operationId: id
                 )
-            case .stoppedAnswering:
+            case .stoppedAnswering(_, _, let id):
                 ToolFailure(
                     code: "extension_not_responding",
                     message: description,
                     retryable: false,
-                    recoveryAction: "ask_user"
+                    recoveryAction: "ask_user",
+                    operationId: id
                 )
             case .authenticationFailed:
                 ToolFailure(

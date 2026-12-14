@@ -37,7 +37,7 @@ function loadBackground({
             }),
             query: async (filter = {}) => (filter.active ? tabs.filter((tab) => tab.active) : tabs),
             sendMessage: async (tabId, message, options) => {
-                if (message.action === "ping") return { data: { ready: true }, error: null };
+                if (message.action === "ping") return { data: { ready: true, generation: 3 }, error: null };
                 sent.push({ tabId, frameId: options ? options.frameId : 0, action: message.action });
                 afterSend(tabs);
                 return { data: [], error: null };
@@ -91,7 +91,7 @@ test("a pinned tab that was closed is an error, not a quiet switch to the active
     assert.equal(err.retryable, false);
     assert.equal(err.recoveryAction, "call_tabs_context");
     assert.match(err.message, /select_tab/);
-    assert.equal(harness.call("pinnedTabs.get(8089)?.tabId ?? null"), null, "the dead pin is cleared so the next call is not stuck");
+    assert.equal(harness.call("pinnedTabs.get(8089)?.tabId ?? null"), 7, "a retry must not hit the front tab");
 });
 
 test("an untabbed type_text after the pinned tab closed does not land on the user's tab", async () => {
@@ -107,13 +107,13 @@ test("an untabbed type_text after the pinned tab closed does not land on the use
     assert.equal(harness.sent.length, 0, "nothing may reach the page the user is looking at");
 });
 
-test("the call after a tab_closed refusal resolves normally again", async () => {
+test("repeated calls keep refusing until a new selection", async () => {
     const harness = loadBackground({ tabs: [{ id: 1, active: true, windowId: 1 }] });
     harness.call("pinnedTabs.set(8089, { tabId: 7, run: null })");
 
-    await rejection(harness.call("getActiveTabId(8089)"));
-
-    assert.equal(await harness.call("getActiveTabId(8089)"), 1);
+    for (let n = 0; n < 2; n++) {
+        assert.equal((await rejection(harness.call("getActiveTabId(8089)"))).code, "tab_closed");
+    }
 });
 
 test("a pinned tab whose lookup fails for another reason keeps its pin", async () => {

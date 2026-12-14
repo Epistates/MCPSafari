@@ -78,6 +78,30 @@ struct AsyncFIFOLockTests {
         }
     }
 
+    @Test func boundedQueueRejectsOverflowAndExpiresBeforeHandoff() async throws {
+        let lock = AsyncFIFOLock(capacity: 1)
+        try await lock.withLock {
+            let waiter = Task { try await lock.withLock { Issue.record("Cancelled waiter ran") } }
+            try await waitUntil("first waiter") { lock.queuedCount == 1 }
+            await #expect(throws: AsyncFIFOLock.AdmissionError.full) {
+                try await lock.withLock { Issue.record("Overflow admitted") }
+            }
+            waiter.cancel()
+            _ = await waiter.result
+            await #expect(throws: AsyncFIFOLock.AdmissionError.expired) {
+                try await lock.withLock(deadline: ProcessInfo.processInfo.systemUptime + 0.02) {
+                    Issue.record("Expired waiter ran")
+                }
+            }
+            #expect(lock.queuedCount == 0)
+        }
+        try await lock.withLock { #expect(lock.isHeld) }
+        await #expect(throws: AsyncFIFOLock.AdmissionError.expired) {
+            try await lock.withLock(deadline: 0) { Issue.record("Expired batch ran") }
+        }
+        #expect(!lock.isHeld)
+    }
+
     @Test func waitersAreServedInArrivalOrder() async throws {
         let lock = AsyncFIFOLock()
         let log = Log()

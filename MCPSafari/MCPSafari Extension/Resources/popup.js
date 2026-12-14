@@ -1,13 +1,19 @@
+let previousConnections;
 function renderConnections(ports) {
     const container = document.getElementById("connections");
+    ports = [...(ports ?? [])].sort((a, b) => a.port - b.port);
+    const signature = JSON.stringify(ports);
+    if (previousConnections === signature) return;
+    previousConnections = signature;
+    const active = /** @type {HTMLElement} */ (document.activeElement);
+    const focusedPort = active?.dataset?.port;
     container.innerHTML = "";
 
-    if (!ports || ports.length === 0) {
+    if (!ports.length) {
         container.innerHTML = '<div class="empty">Scanning for servers\u2026</div>';
+        if (focusedPort) document.getElementById("port-input").focus();
         return;
     }
-
-    ports.sort((a, b) => a.port - b.port);
 
     for (const status of ports) {
         const row = document.createElement("div");
@@ -34,6 +40,11 @@ function renderConnections(ports) {
             refresh();
         });
     });
+    if (focusedPort) {
+        const selector = active.classList.contains("btn-remove") ? ".btn-remove" : ".btn-reconnect";
+        const replacement = /** @type {HTMLElement} */ (container.querySelector(`${selector}[data-port="${focusedPort}"]`));
+        (replacement ?? document.getElementById("port-input")).focus();
+    }
 }
 
 // Several sessions can each run a server, and a port number says nothing about
@@ -43,7 +54,10 @@ function renderConnections(ports) {
 // connected, shows its state as before. The name and folder come from the
 // server, so they are escaped like any other text that did not start in this
 // file.
-function connectionRowMarkup({ port, state, manual, label, folder }) {
+function connectionRowMarkup({ port, state, manual, label, folder, mismatch }) {
+    const notice = mismatch
+        ? `<span class="protocol-note">Protocol mismatch (extension ${escapeHtml(mismatch.extension)}, server ${escapeHtml(mismatch.server ?? "unknown")}). Update both components and restart the MCP client using port ${port}.</span>`
+        : "";
     const auto = manual ? "" : '<span class="auto-badge">auto</span>';
     const named = isNamed(port, label);
     const described = named
@@ -57,9 +71,9 @@ function connectionRowMarkup({ port, state, manual, label, folder }) {
         <span class="conn-port">${port}</span>
         ${auto}
         ${described}
-        <button class="btn-icon btn-reconnect" data-port="${port}" title="Reconnect">&#x21bb;</button>
-        <button class="btn-icon btn-remove" data-port="${port}" title="Remove">&times;</button>
-        ${where}
+        <button class="btn-icon btn-reconnect" data-port="${port}" aria-label="Reconnect port ${port}" title="Reconnect">&#x21bb;</button>
+        <button class="btn-icon btn-remove" data-port="${port}" aria-label="Remove port ${port}" title="Remove">&times;</button>
+        ${where}${notice}
     `;
 }
 
@@ -93,9 +107,26 @@ function shortFolder(folder) {
 // page" from "the server is not connected", which are the two failures that
 // otherwise look identical from the outside.
 function siteAccessMarkup(access) {
-    if (!access || !access.origin) return "";
+    if (access?.rulesUnavailable) {
+        return '<p class="site-hint">Could not load automation blocks. Restart Safari and check again.</p>';
+    }
+    if (!access?.origin) return "";
 
     const host = access.origin.replace(/^https?:\/\//, "");
+    const privacy = access.privateWindow
+        ? '<p class="site-hint">Manage automation blocks in a regular window.</p>' : "";
+    const hostMarkup = `<span class="site-host">${escapeHtml(host)}</span>`;
+    if (access.blocked) {
+        return `<div class="site-row">${hostMarkup}<span class="site-state blocked">Automation blocked</span></div>${privacy}`;
+    }
+    if (access.reload) {
+        return `<div class="site-row">${hostMarkup}<span class="site-state">Reload needed</span></div>`
+            + '<p class="site-hint">Save any edits, then reload this tab to use the current extension.</p>' + privacy;
+    }
+    if (access.unchecked) {
+        return `<div class="site-row">${hostMarkup}<span class="site-state">Not checked</span></div>`
+            + (privacy || '<p class="site-hint">Checking access may open a Safari permission dialog. Allowed pages can be shared with your MCP client.</p>');
+    }
     const state = access.allowed
         ? '<span class="site-state allowed">Allowed</span>'
         : access.pending
@@ -115,7 +146,7 @@ function siteAccessMarkup(access) {
                 : '<p class="site-hint">Allow this site from Safari Settings &gt; Extensions to let '
                   + "MCPSafari read it. Results are shared with your MCP client.</p>";
 
-    return `<div class="site-row"><span class="site-host">${escapeHtml(host)}</span>${state}</div>${hint}`;
+    return `<div class="site-row">${hostMarkup}${state}</div>${hint}${privacy}`;
 }
 
 function escapeHtml(value) {
@@ -124,16 +155,141 @@ function escapeHtml(value) {
     })[c]);
 }
 
+let previousSite;
+let currentSite;
+let siteUpdatePending = false;
+let siteRevision = 0;
 let siteRefreshPending = false;
+let listRevision = 0;
+
+function renderSite(access, error = "") {
+    const markup = error ? escapeHtml(error) : siteAccessMarkup(access);
+    if (markup !== previousSite) {
+        document.getElementById("site").innerHTML = markup;
+        previousSite = markup;
+    }
+    const controls = document.getElementById("site-actions");
+    if (!controls) return;
+    const details = /** @type {HTMLDetailsElement} */ (document.getElementById("site-blocks"));
+    const available = access?.privateWindow === false && !access.rulesUnavailable;
+    if (!available && !details.hidden) {
+        details.open = false;
+        listRevision++;
+        document.getElementById("site-list").textContent = "";
+    }
+    details.hidden = !available;
+    const origin = access?.origin;
+    const canEdit = available && origin && /^https?:\/\//.test(origin);
+    if (!available || currentSite?.origin !== (canEdit ? origin : undefined)) {
+        document.getElementById("site-error").textContent = "";
+    }
+    currentSite = canEdit ? access : null;
+    controls.hidden = !canEdit;
+    if (!canEdit) return;
+    const button = document.getElementById("site-block");
+    document.getElementById("site-check").hidden = !access.unchecked;
+    const action = access.blocked ? "Unblock" : "Block automation";
+    if (button.textContent !== action) button.textContent = action;
+    const label = `${action} for ${new URL(origin).hostname}`;
+    if (button.getAttribute("aria-label") !== label) button.setAttribute("aria-label", label);
+}
+
+async function refreshSiteList() {
+    const revision = ++listRevision;
+    const details = /** @type {HTMLDetailsElement} */ (document.getElementById("site-blocks"));
+    const list = document.getElementById("site-list");
+    if (details.hidden || !details.open) {
+        list.textContent = "";
+        return;
+    }
+    list.textContent = "Loading\u2026";
+    try {
+        const result = await browser.runtime.sendMessage({ type: "listSiteBlocks" });
+        if (revision !== listRevision || details.hidden || !details.open) return;
+        if (!Array.isArray(result?.hosts)) throw new Error();
+        list.textContent = result.hosts.length ? "" : "No blocked sites.";
+        for (const host of result.hosts) {
+            const row = document.createElement("div");
+            row.className = "site-row";
+            const name = document.createElement("span");
+            name.className = "site-host";
+            name.textContent = host;
+            const remove = document.createElement("button");
+            remove.className = "btn-sm";
+            remove.textContent = "Unblock";
+            remove.setAttribute("aria-label", `Unblock ${host}`);
+            remove.addEventListener("click", () => updateBlock(remove, { type: "removeSiteBlock", host }));
+            row.append(name, remove);
+            list.appendChild(row);
+        }
+    } catch (_) {
+        if (revision === listRevision) list.textContent = "Blocked sites unavailable.";
+    }
+}
+
+async function toggleSiteBlock() {
+    if (!currentSite) return;
+    const { origin, blocked } = currentSite;
+    const button = document.getElementById("site-block");
+    await updateBlock(button, { type: "setSiteBlock", origin, blocked: !blocked });
+}
+
+async function updateBlock(button, message) {
+    if (siteUpdatePending) return;
+    const error = document.getElementById("site-error");
+    siteUpdatePending = true;
+    siteRevision++;
+    button.setAttribute("aria-disabled", "true");
+    error.textContent = "";
+    try {
+        const result = await browser.runtime.sendMessage(message);
+        if (result?.ok !== true) throw new Error();
+        if (message.type === "removeSiteBlock" && document.activeElement === button) {
+            document.getElementById("site-summary").focus();
+        }
+        refreshSiteList();
+        // Unblocking restores Safari's decision. Never assume access was granted.
+        if (message.blocked) renderSite({ origin: message.origin, blocked: true, privateWindow: false });
+        else await readSite();
+    } catch (_) {
+        error.textContent = "Could not confirm the change. Check the active site and its status before trying again.";
+    } finally {
+        siteUpdatePending = false;
+        button.removeAttribute("aria-disabled");
+    }
+}
+
+async function checkSiteAccess() {
+    if (!currentSite?.unchecked || siteUpdatePending) return;
+    siteUpdatePending = true;
+    siteRevision++;
+    const button = document.getElementById("site-check");
+    button.setAttribute("aria-disabled", "true");
+    try {
+        await readSite(currentSite.origin);
+        if (button.hidden && currentSite) document.getElementById("site-block").focus();
+    } finally {
+        button.removeAttribute("aria-disabled");
+        siteUpdatePending = false;
+    }
+}
+
+async function readSite(checkOrigin = null) {
+    // Ignore a status reply already in flight when the user clicked.
+    const revision = siteRevision;
+    try {
+        const access = await browser.runtime.sendMessage({ type: "tabAccess", ...(checkOrigin ? { checkOrigin } : {}) });
+        if (revision === siteRevision) renderSite(access);
+    } catch (_) {
+        if (revision === siteRevision) renderSite(null, "Could not check website access. Reopen the popup to try again.");
+    }
+}
 
 async function refreshSite() {
-    if (siteRefreshPending) return;
+    if (siteRefreshPending || siteUpdatePending) return;
     siteRefreshPending = true;
     try {
-        const access = await browser.runtime.sendMessage({ type: "tabAccess" });
-        document.getElementById("site").innerHTML = siteAccessMarkup(access);
-    } catch (_) {
-        document.getElementById("site").textContent = "Could not check website access. Reopen the popup to try again.";
+        await readSite();
     } finally {
         siteRefreshPending = false;
     }
@@ -149,6 +305,7 @@ async function refresh() {
             renderConnections(response.ports);
         }
     } catch (_) {
+        previousConnections = undefined;
         document.getElementById("connections").textContent = "Could not reach the extension. Reopen the popup to try again.";
     } finally {
         connectionRefreshPending = false;
@@ -164,6 +321,9 @@ async function refreshConnections() {
 
 document.addEventListener("DOMContentLoaded", async () => {
     document.getElementById("version").textContent = `v${browser.runtime.getManifest().version}`;
+    document.getElementById("site-check")?.addEventListener("click", checkSiteAccess);
+    document.getElementById("site-block")?.addEventListener("click", toggleSiteBlock);
+    document.getElementById("site-blocks")?.addEventListener("toggle", refreshSiteList);
     // Not awaited alongside the connection refresh: this one can sit for a
     // couple of seconds behind Safari's dialog, and the ports should paint
     // straight away rather than waiting on it.

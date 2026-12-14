@@ -7,6 +7,7 @@ function show(enabled) {
 }
 
 function openPreferences() {
+    document.querySelector(".preferences-note").hidden = true;
     webkit.messageHandlers.controller.postMessage("open-preferences");
 }
 
