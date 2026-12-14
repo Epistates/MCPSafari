@@ -65,7 +65,9 @@ struct ExtensionReloadTests {
         try await withStartedBridge { bridge, port in
             let socket = try await connect(bridge, port)
             let worker = BridgeHandshake.makeNonce()
-            let reload = Task { try await bridge.reloadExtension(profileIndex: 0, timeout: 4) }
+            // Every case ends as soon as the bridge decides, so a long budget only
+            // matters on a busy machine, where 4 s once ran out mid-handshake.
+            let reload = Task { try await bridge.reloadExtension(profileIndex: 0, timeout: 10) }
             defer { reload.cancel() }
             try await answer(socket, "worker_identity", worker)
             try await answer(socket, "reload_extension", worker)
