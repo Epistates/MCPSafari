@@ -123,7 +123,7 @@ function loadContent(target, { preview = null, gallery = [], nativeBase64 = fals
 
     const fire = (ms) => {
         for (const [id, timer] of timers) {
-            if (timer.ms !== ms) continue;
+            if (typeof ms === "function" ? !ms(timer.ms) : timer.ms !== ms) continue;
             timers.delete(id);
             timer.fn();
             return true;
@@ -141,7 +141,9 @@ function loadContent(target, { preview = null, gallery = [], nativeBase64 = fals
     };
     call.timeout = () => fire(MAIN_WORLD_TIMEOUT_MS) || fire(250);
     call.pollPreview = () => fire(100);
-    call.expirePicker = () => fire(45000);
+    // The picker arms its timer with `deadline - Date.now()`, so a millisecond
+    // that passes in between makes it 44999.
+    call.expirePicker = () => fire((ms) => ms > 44000 && ms <= 45000);
     call.idle = () => { while (fire(STAGED_IDLE_MS)); };
     call.decodedNatively = () => ContentUint8Array.decodedNatively;
     call.disableHelper = () => { window.noHelper = true; };
