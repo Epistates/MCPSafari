@@ -55,7 +55,11 @@ struct AppleSafariSessionTests {
             print(json.dumps({"jsonrpc":"2.0","id":msg["id"],"result":result}), flush=True)
         """#
         return AppleSafariSession(allowed: allowed, executable: "/usr/bin/python3", arguments: ["-u", "-c", script, mode, marker],
-                                  deadline: mode == "stall" ? .milliseconds(150) : .seconds(4),
+                                  // A cold python3 on a loaded CI runner can take longer
+                                  // than the driver's 4 s to answer, and discovery then
+                                  // fails as a timeout before the case it was testing.
+                                  // Only "stall" tests the deadline itself.
+                                  deadline: mode == "stall" ? .milliseconds(150) : .seconds(30),
                                   callDeadline: callDeadline, messageLimit: limit, onCatalogChanged: onChange)
     }
 
