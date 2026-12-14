@@ -98,7 +98,10 @@ struct ExtensionReloadTests {
         try await withStartedBridge { bridge, port in
             let socket = try await connect(bridge, port)
             let worker = BridgeHandshake.makeNonce()
-            let reload = Task { try await bridge.reloadExtension(profileIndex: 0, timeout: 0.6) }
+            // Long enough for both replies on a busy machine. A late reply to the
+            // identity check times the socket out, and the test then reads a
+            // closed socket instead of reaching the case it is about.
+            let reload = Task { try await bridge.reloadExtension(profileIndex: 0, timeout: 2) }
             defer { reload.cancel() }
             try await answer(socket, "worker_identity", worker)
             try await answer(socket, "reload_extension", worker)

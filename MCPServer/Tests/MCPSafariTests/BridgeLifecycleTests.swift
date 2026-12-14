@@ -353,7 +353,10 @@ struct BridgeLifecycleTests {
 
         let start = ContinuousClock.now
         let call = Task { await bridgeFailure { _ = try await bridge.send(action: "tabs_query", timeout: 2) } }
-        try await Task.sleep(for: .milliseconds(1500))
+        // Safari connects with 1 s of the call left, so a busy machine has time to
+        // finish the handshake. A call that took its whole timeout again would still
+        // run past 3 s (1 s waited, 2 s more and the check).
+        try await Task.sleep(for: .milliseconds(1000))
 
         // An extension that connects and then answers nothing, not even the check.
         let task = webSocketTask(port: port)
@@ -363,7 +366,7 @@ struct BridgeLifecycleTests {
 
         let failure = await call.value
         let elapsed = ContinuousClock.now - start
-        #expect(failure?.code == "extension_not_responding")
+        #expect(failure?.code == "extension_not_responding", "got \(String(describing: failure)) after \(ContinuousClock.now - start)")
         #expect(elapsed >= .seconds(2))
         #expect(elapsed < .milliseconds(3000), "took \(elapsed)")
     }
