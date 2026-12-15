@@ -179,7 +179,11 @@ input, textarea {
     padding: 6px 8px;
 }
 textarea { font: 12px/1.4 ui-monospace, monospace; resize: vertical; }
-#preview { background: var(--surface); }
+#preview, #entry { background: var(--surface); }
+.client { padding: 0 0 16px; }
+.client textarea { width: 100%; box-sizing: border-box; }
+.client p { margin: 8px 0 0; }
+button.link { background: none; border: none; padding: 0; color: LinkText; cursor: pointer; font: inherit; }
 #profiles #feedback, [role=alert] { font-weight: 600; color: CanvasText; }
 #decision { margin: 0; }
 @media (max-width: 470px) {

@@ -2,7 +2,11 @@
 
 ## [Unreleased]
 
-## [0.5.0] - Release candidate
+### Fixed
+- The app's Setup tab shows a ready MCP server entry for the bundled server, with its command and a Copy entry button. Before, an entry appeared only after creating a restricted profile.
+- The profile preview says it needs a setup name and an origin before it shows an entry.
+
+## [0.5.0] - 2026-12-15
 
 ### Changed
 - Direct Accessibility presses accept a unique top-frame CSS selector. Presses and text edits can verify controls without IDs by matching a unique aria-label. Shift selection works from a verified caret.
