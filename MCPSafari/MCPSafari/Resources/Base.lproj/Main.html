@@ -39,8 +39,14 @@
             <button class="open-preferences">Safari Settings…</button>
         </div>
         <div class="setting">
-            <div><h2>MCP client</h2><p id="helper">Choose a profile to prepare your client configuration.</p></div>
-            <button id="configure">Configure client</button>
+            <div><h2>MCP client</h2><p id="helper">Checking for the bundled server…</p></div>
+            <button id="copy-entry" disabled>Copy entry</button>
+        </div>
+        <div class="client">
+            <textarea id="entry" aria-label="MCP server entry" readonly rows="7" spellcheck="false"></textarea>
+            <p>Add this to your MCP client’s server list, then restart the client. Command: <code id="command"></code></p>
+            <p><button id="configure" class="link">Limit a client to chosen sites with a profile…</button></p>
+            <p id="entry-feedback" role="status"></p>
         </div>
         <div class="setting">
             <div><h2>Native input</h2><p>Optional. Grant Accessibility to the app that runs your server. Managed profiles disable native input.</p></div>
@@ -74,7 +80,7 @@
             </select>
             <button id="copy" disabled>Copy</button>
         </div>
-        <textarea id="preview" aria-label="Configuration preview" readonly rows="4" spellcheck="false"></textarea>
+        <textarea id="preview" aria-label="Configuration preview" readonly rows="4" spellcheck="false" placeholder="Enter a setup name and at least one origin to see the entry."></textarea>
         <p id="help"></p>
         <p id="feedback" role="status"></p>
         <div id="decision" hidden><span id="question"></span> <button id="cancel">Cancel</button> <button id="confirm">Confirm</button></div>

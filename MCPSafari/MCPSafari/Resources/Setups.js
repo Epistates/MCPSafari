@@ -33,6 +33,11 @@ function configuration({ name, mode, origins }, command, format) {
     return { value, text: [...vars, quote(command), "profile", "save", name].join(" ") };
 }
 
+// The entry for the default personal mode, which needs no profile.
+function clientEntry(command) {
+    return JSON.stringify({ mcpServers: { "mcp-safari": { command } } }, null, 2);
+}
+
 async function startSetups() {
     const byId = id => document.getElementById(id);
     const send = body => webkit.messageHandlers.setups.postMessage(body);
@@ -63,6 +68,16 @@ async function startSetups() {
     byId("helper").textContent = state.command === "mcp-safari"
         ? "This build needs mcp-safari on your client’s PATH. Check the toolbar for connected servers."
         : "Bundled server found. Check Safari’s toolbar for connected clients.";
+    byId("entry").value = clientEntry(state.command);
+    byId("command").textContent = state.command;
+    const copyEntry = byId("copy-entry");
+    copyEntry.disabled = false;
+    copyEntry.onclick = async () => {
+        try {
+            await send({ action: "copy", text: byId("entry").value });
+            byId("entry-feedback").textContent = "Copied to clipboard.";
+        } catch (error) { byId("entry-feedback").textContent = error.message; }
+    };
     const setups = new Map(Object.entries(state.setups));
     let selected = "", original, pending;
     const draft = () => ({ name: name.value, mode: mode.value, origins: origins.value });

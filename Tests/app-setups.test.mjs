@@ -98,3 +98,17 @@ test("a failed save keeps the user's draft and shows the error", async () => {
     assert.equal(fields.origins.value, draft.origins);
     assert.equal(fields.save.disabled, false);
 });
+
+test("the setup tab shows a ready entry for the default mode and copies it", async () => {
+    const { fields, copies } = await setup({});
+    const entry = JSON.parse(fields.entry.value);
+    assert.deepEqual(entry, { mcpServers: { "mcp-safari": { command: "mcp-safari" } } });
+    assert.equal(fields.command.textContent, "mcp-safari");
+    assert.equal(fields["copy-entry"].disabled, false);
+    await fields["copy-entry"].onclick();
+    assert.deepEqual(JSON.parse(copies[0]), entry);
+    assert.equal(fields["entry-feedback"].textContent, "Copied to clipboard.");
+    const bundled = "/Applications/MCPSafari.app/Contents/Helpers/mcp-safari";
+    const build = vm.runInNewContext(source.slice(0, source.indexOf("async function startSetups")) + "clientEntry", {});
+    assert.equal(JSON.parse(build(bundled)).mcpServers["mcp-safari"].command, bundled);
+});
