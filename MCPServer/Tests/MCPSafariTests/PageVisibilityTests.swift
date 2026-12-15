@@ -50,7 +50,7 @@ struct PageVisibilityTests {
         #expect(note.hasPrefix("Page visibility: hidden."))
         #expect(note.contains("select_tab"))
         #expect(noted.structuredContent == .object(["page": .string("page text"), "pageVisibility": .string("hidden")]))
-        #expect(noted.isError == nil)
+        #expect(noted.isError == false)
 
         let failure = SafariMCPServer.notingHiddenPage(SafariMCPServer.failureResult(
             ToolFailure(code: "target_not_found", message: "no", retryable: false, recoveryAction: "take_snapshot")

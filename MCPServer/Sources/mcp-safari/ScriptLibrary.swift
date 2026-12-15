@@ -60,14 +60,14 @@ struct ScriptLibrary: Sendable {
                 guard let source = String(data: data, encoding: .utf8) else { throw Self.invalid }
                 args["code"] = .string(source)
             } catch { throw Self.invalid }
-            return .init(name: call.name, arguments: args, meta: call._meta)
+            return .init(name: call.name, arguments: args, meta: call.meta)
         }
         guard let script = args.removeValue(forKey: "script") else { return call }
         guard args["code"] == nil, let key = script.stringValue, let code = sources[key] else {
             throw SafariMCPServer.ToolInputError("Use code or one approved script name from tools/list")
         }
         args["code"] = .string(code)
-        return .init(name: call.name, arguments: args, meta: call._meta)
+        return .init(name: call.name, arguments: args, meta: call.meta)
     }
 
     func definition(_ original: Tool) -> Tool {

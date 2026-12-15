@@ -5,12 +5,12 @@ import PackageDescription
 let package = Package(
     name: "MCPSafari",
     platforms: [
-        .macOS("14.0"),
+        .macOS("15.0"),
     ],
     dependencies: [
         .package(
             url: "https://github.com/modelcontextprotocol/swift-sdk.git",
-            exact: "0.12.1"
+            exact: "1.0.0-rc.2"
         ),
         .package(url: "https://github.com/apple/swift-log.git", from: "1.14.0"),
     ],

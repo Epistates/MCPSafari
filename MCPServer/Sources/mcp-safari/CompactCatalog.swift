@@ -13,7 +13,7 @@ extension ClientPolicy {
               let member = family.members.first(where: { $0.operation == operation }) else {
             throw SafariMCPServer.ToolInputError("\(family.name) requires a valid \(family.key). Check tools/list.")
         }
-        return .init(name: member.name, arguments: arguments, meta: request._meta)
+        return .init(name: member.name, arguments: arguments, meta: request.meta)
     }
 
     func advertisedTools() -> [Tool] {
@@ -261,7 +261,8 @@ extension ClientPolicy {
         default: break
         }
         schema["properties"] = .object(fields)
-        return Tool(name: tool.name, title: tool.title, description: description, inputSchema: .object(schema),
-                    annotations: tool.annotations, outputSchema: tool.outputSchema, icons: tool.icons, _meta: tool._meta)
+        return Tool(name: tool.name, description: description, inputSchema: .object(schema), title: tool.title,
+                    annotations: tool.annotations, outputSchema: tool.outputSchema, icons: tool.icons,
+                    execution: tool.execution, meta: tool.meta)
     }
 }

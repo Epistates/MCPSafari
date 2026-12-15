@@ -11,7 +11,8 @@ actor AppleSafariSession {
             name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" || $0 == ".") }
     }
 
-    private let client = Client(name: "MCPSafari", version: MCPSafariProduct.version)
+    // safaridriver speaks 2024-11-05, so skip `server/discover` and go straight to `initialize`.
+    private let client = Client(name: "MCPSafari", version: MCPSafariProduct.version, configuration: .handshake)
     private let process = Process()
     private let input = Pipe()
     private let output = Pipe()
@@ -88,7 +89,7 @@ actor AppleSafariSession {
             }
             // Never await retirement inside an SDK receive callback. The
             // disconnect itself waits for that same receive task to finish.
-            await client.onNotification(ToolListChangedNotification.self) { [weak self] _ in
+            await client.addNotificationHandler(for: ToolListChangedNotification.self) { [weak self] _ in
                 Task { await self?.retire(.catalogChanged) }
             }
             guard phase == "starting" else { return [] }

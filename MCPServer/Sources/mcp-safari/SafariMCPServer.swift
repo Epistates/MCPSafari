@@ -12,6 +12,9 @@ actor SafariMCPServer {
     private let server: Server
     private let bridge: WebSocketBridge
     private let logger: Logger
+    /// Clients the SDK admitted, in order. `initialize` names the client once; at
+    /// 2026-07-28 every request names it again, so repeats are dropped on the way.
+    private let introductions: AsyncStream<Implementation>
 
     /// Held for the whole of every call to a tool that is not annotated read-only.
     ///
@@ -48,6 +51,11 @@ actor SafariMCPServer {
             discoveryWindow: discoveryWindow,
             instance: instance
         )
+        let (introductions, introduced) = AsyncStream.makeStream(
+            of: Implementation.self,
+            bufferingPolicy: .bufferingNewest(1)
+        )
+        self.introductions = introductions
         let listing = policy.catalog == .compact ? "tabs(action=list)" : "tabs_context"
         let interactions = policy.catalog == .compact ? "pointer and type_text" : "click, type_text and hover"
         let host = Server(
@@ -67,7 +75,10 @@ actor SafariMCPServer {
             // and has no `logging/setLevel` for a client to call.
             capabilities: Server.Capabilities(
                 tools: .init(listChanged: policy.appleEnabled)
-            )
+            ),
+            admissionCheck: { context in
+                if let info = context.clientInfo { introduced.yield(info) }
+            }
         )
         self.server = host
         self.apple = policy.appleEnabled ? AppleSafariSession(allowed: policy.appleTools) { [weak host] in
@@ -80,16 +91,21 @@ actor SafariMCPServer {
         // finishes, tool calls fail with `bridge_unavailable` rather than waiting.
         Task { await bridge.start() }
         await registerToolHandlers()
-        let transport = ClientCapabilityNormalizingTransport(
-            wrapping: StdioTransport(),
-            logger: logger
-        )
-        do {
-            try await server.start(transport: transport) { [weak self] info, _ in
-                await self?.clientIntroduced(info)
+        let introductions = self.introductions
+        let naming = Task { [weak self] in
+            var last: ClientIdentity?
+            for await info in introductions {
+                let client = Self.identity(of: info)
+                guard client != last else { continue }
+                last = client
+                await self?.clientIntroduced(client)
             }
+        }
+        defer { naming.cancel() }
+        do {
+            try await server.start(transport: StdioTransport())
             logger.info("Safari MCP server started")
-            await server.waitUntilCompleted()
+            try await server.waitUntilFinished()
         } catch {
             await shutdown()
             throw error
@@ -103,12 +119,15 @@ actor SafariMCPServer {
     /// label is no reason to hold up the client. An extension that predates
     /// naming answers `identify` with "Unknown action", which is ignored with
     /// every other failure here.
-    private func clientIntroduced(_ info: Client.Info) async {
-        let client = ClientIdentity(name: String(info.name.prefix(100)), version: String(info.version.prefix(100)))
+    private func clientIntroduced(_ client: ClientIdentity) async {
         await bridge.setClient(client)
         Task { [bridge] in
             _ = try? await bridge.broadcast(action: "identify", params: client.parameters, timeout: 5, waitForConnection: false)
         }
+    }
+
+    static func identity(of info: Implementation) -> ClientIdentity {
+        ClientIdentity(name: String(info.name.prefix(100)), version: String(info.version.prefix(100)))
     }
 
     /// Takes the bridge down and removes its token files. For a signal, which ends the
@@ -124,12 +143,12 @@ actor SafariMCPServer {
         let allTools = policy.advertisedTools()
 
         let apple = self.apple
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             let developerTools = await apple?.tools() ?? []
             return .init(tools: allTools + developerTools)
         }
 
-        await server.withMethodHandler(CallTool.self) { [weak self] params -> CallTool.Result in
+        await server.setHandler(for: CallTool.self) { [weak self] params, _ -> CallTool.Result in
             guard let self else {
                 return Self.failureResult(
                     ToolFailure(
@@ -154,11 +173,11 @@ actor SafariMCPServer {
         .union(["_batchDeadline", "snapshotRevision"])
 
     static func textContent(_ text: String) -> Tool.Content {
-        .text(text: text, annotations: nil, _meta: nil)
+        .text(text)
     }
 
-    private static func imageContent(data: String, mimeType: String) -> Tool.Content {
-        .image(data: data, mimeType: mimeType, annotations: nil, _meta: nil)
+    private static func imageContent(_ data: Data, mimeType: String) -> Tool.Content {
+        .image(data, mimeType: mimeType)
     }
 
     // MARK: - Tool Dispatch
@@ -495,7 +514,7 @@ actor SafariMCPServer {
             structuredContent: structured,
             isError: result.isError
         )
-        noted._meta = result._meta
+        noted.meta = result.meta
         return noted
     }
 
@@ -518,12 +537,12 @@ actor SafariMCPServer {
         if inactiveRequested && tab["background"]?.boolValue != true {
             return Self.failureResult(ToolFailure(code: "background_unavailable",
                 message: "Tab created but inactivity was not confirmed. Inspect the returned tab before continuing.",
-                retryable: false, recoveryAction: "inspect_error"), content: content, details: ["tab": (try? Value(tab)) ?? .null])
+                retryable: false, recoveryAction: "inspect_error"), content: content, details: ["tab": (try? Value(encoding: tab)) ?? .null])
         }
         if let note = Self.newWindowNote(requested: newWindowRequested, tab: tab) { content.append(Self.textContent(note)) }
         return CallTool.Result(
             content: content,
-            structuredContent: .object(["tab": (try? Value(tab)) ?? .null])
+            structuredContent: .object(["tab": (try? Value(encoding: tab)) ?? .null])
         )
     }
 
@@ -620,8 +639,8 @@ actor SafariMCPServer {
             "catalog": .string(policy.catalog.rawValue),
             "readResults": policy.structuredReads ? "structured" : "both",
             "outputContractVersion": policy.outputSchemas ? 1 : .null,
-            "status": try Value(status),
-            "instance": try Value(AnyCodable(instance)),
+            "status": try Value(encoding: status),
+            "instance": try Value(encoding: AnyCodable(instance)),
         ]
         if let apple {
             let state = await apple.status
@@ -687,7 +706,7 @@ actor SafariMCPServer {
             ))
         }
         var structured: [String: Value] = [
-            "tabs": try Value(merged.tabs),
+            "tabs": try Value(encoding: merged.tabs),
             "profileFailures": .array(merged.failures.map(Value.string)),
         ]
         // A profile that hasn't found this server yet is missing without a trace,
@@ -1340,7 +1359,6 @@ actor SafariMCPServer {
         var png: Data
         var note: String?
         var sourceSize: CGSize?
-        var inlineImage: String?
         if fullPage {
             (png, captureDetails, note) = try await FullPageCapture.renderReply(raw, scale: scale)
             try Task.checkCancellation()
@@ -1359,7 +1377,7 @@ actor SafariMCPServer {
                 note = [note, Self.renderNote(rendered, args: args, capture: capture, scale: scale)]
                     .compactMap { $0 }
                     .joined(separator: " ")
-            } else { inlineImage = imageData }
+            }
             captureDetails = capture ?? [:]
             captureDetails.removeValue(forKey: "image")
         }
@@ -1397,7 +1415,7 @@ actor SafariMCPServer {
             captureDetails["filePath"] = AnyCodable(url.path)
             return CallTool.Result(
                 content: [Self.textContent(text)],
-                structuredContent: .object(["screenshot": try Value(captureDetails)])
+                structuredContent: .object(["screenshot": try Value(encoding: captureDetails)])
             )
         }
 
@@ -1405,12 +1423,12 @@ actor SafariMCPServer {
             throw FullPageCapture.incomplete("PNG exceeds 8 MiB inline. Use filePath or a smaller scale.")
         }
         var content: [Tool.Content] = [
-            Self.imageContent(data: inlineImage ?? png.base64EncodedString(), mimeType: "image/png"),
+            Self.imageContent(png, mimeType: "image/png"),
         ]
         if let note {
             content.append(Self.textContent(note))
         }
-        return CallTool.Result(content: content, structuredContent: .object(["screenshot": try Value(captureDetails)]))
+        return CallTool.Result(content: content, structuredContent: .object(["screenshot": try Value(encoding: captureDetails)]))
     }
 
     private func handleJavaScript(_ args: [String: Value]) async throws -> CallTool.Result {
@@ -1595,7 +1613,7 @@ actor SafariMCPServer {
             results.append(try .object([
                 "index": .int(index),
                 "tool": .string(step.tool),
-                "result": Value(result),
+                "result": Value(encoding: result),
             ]))
 
             if result.isError == true {

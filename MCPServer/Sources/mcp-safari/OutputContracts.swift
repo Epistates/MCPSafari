@@ -41,7 +41,8 @@ extension SafariMCPServer {
                 ["required": .array(errors.keys.sorted().map(Value.string))],
             ],
         ]
-        return Tool(name: tool.name, title: tool.title, description: tool.description, inputSchema: tool.inputSchema,
-                    annotations: tool.annotations, outputSchema: schema, icons: tool.icons, _meta: tool._meta)
+        return Tool(name: tool.name, description: tool.description, inputSchema: tool.inputSchema, title: tool.title,
+                    annotations: tool.annotations, outputSchema: schema, icons: tool.icons, execution: tool.execution,
+                    meta: tool.meta)
     }
 }

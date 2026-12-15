@@ -75,7 +75,7 @@ actor AppleDriverTransport: Transport {
         throw Failure.closed
     }
 
-    func send(_ data: Data) async throws {
+    func send(_ data: Data, options: TransportSendOptions) async throws {
         guard data.count <= limit else { throw Failure.oversizedRequest }
         try await writes.withLock {
             var line = data

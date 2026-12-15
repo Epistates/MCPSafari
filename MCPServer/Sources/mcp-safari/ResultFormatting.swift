@@ -103,7 +103,7 @@ extension SafariMCPServer {
     static func structuredPayload(_ data: AnyCodable?, decoding: PayloadDecoding = .containers) -> Value {
         guard let data else { return .null }
         guard let text = data.stringValue else {
-            return (try? Value(data)) ?? .null
+            return (try? Value(encoding: data)) ?? .null
         }
         guard decoding != .text,
               let json = try? JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed]),
