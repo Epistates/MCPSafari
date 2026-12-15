@@ -10,7 +10,7 @@ import PackageDescription
 let package = Package(
     name: "TokenReader",
     platforms: [
-        .macOS("14.0"),
+        .macOS("15.0"),
     ],
     products: [
         .library(name: "TokenReader", targets: ["TokenReader"]),

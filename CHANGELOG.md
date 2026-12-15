@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+- MCPSafari now requires macOS 15 (Sequoia) or later, with Safari 18. Stay on 0.5.x for macOS 14.
+- MCP clients that use the 2026-07-28 revision of the protocol can connect, alongside clients that start with `initialize` as before.
+
 ### Fixed
 - The app's Setup tab shows a ready MCP server entry for the bundled server, with its command and a Copy entry button. Before, an entry appeared only after creating a restricted profile.
 - The profile preview says it needs a setup name and an origin before it shows an entry.

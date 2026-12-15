@@ -20,7 +20,7 @@ Your agent starts with your existing logins, cookies, and history. Open a signed
 
 QA on real sites has shaped the tools, including fixes for [menus that ignored clicks](https://github.com/Epistates/MCPSafari/pull/74) and [drop zones that missed files](https://github.com/Epistates/MCPSafari/pull/75).
 
-Built with Swift and a Manifest V3 Safari extension. Requires macOS 14+ and Safari 17+. Xcode is only needed to build from source.
+Built with Swift and a Manifest V3 Safari extension. Requires macOS 15+ and Safari 18+. Xcode is only needed to build from source.
 
 ### Changes on main
 

@@ -4,7 +4,7 @@
 
 ## Build and test
 
-Source builds require macOS 14+, Safari 17+, Swift 6.3+, and Xcode 26.6 or later. Releases are built with Xcode 27.1, and CI builds and tests with both Xcode 27.1 and Xcode 26.6. The tests need Node 24 or later (CI uses Node 26), and the type check below needs [Bun](https://bun.sh).
+Source builds require macOS 15+, Safari 18+, Swift 6.3+, and Xcode 26.6 or later. Releases are built with Xcode 27.1, and CI builds and tests with both Xcode 27.1 and Xcode 26.6. The tests need Node 24 or later (CI uses Node 26), and the type check below needs [Bun](https://bun.sh).
 
 Clone the repository, then build from its root. The parentheses keep each command group in its own directory.
 
