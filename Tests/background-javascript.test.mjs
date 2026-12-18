@@ -51,6 +51,11 @@ function backgroundHarness({ cspBlockedWorlds = [], pageScript = null } = {}) {
                 calls.push({ name: func.name, world });
                 const injected = vm.runInContext(`(${func.toString()})`, worlds[world]);
                 const result = await injected(...args);
+                // Safari encodes the result with NSJSONSerialization, which aborts the
+                // whole browser on NaN or Infinity. Failing here stands in for that.
+                const encodable = (value) => typeof value === "number" ? Number.isFinite(value)
+                    : value === null || typeof value !== "object" || Object.values(value).every(encodable);
+                if (!encodable(result)) throw new Error("Invalid number value (NaN or infinite) in JSON write");
                 // What crosses back is a structured clone, never the page's own objects.
                 return [{ result: result === undefined ? undefined : JSON.parse(JSON.stringify(result)) }];
             },
@@ -277,6 +282,20 @@ test("typed results preserve JSON values under CSP and distinguish undefined", a
     assert.equal(reply.value, 42);
     assert.equal((await run("undefined", true)).kind, "undefined");
     assert.equal((await run("null", true)).kind, "json");
+});
+
+test("NaN and Infinity come back as null instead of reaching Safari's JSON encoder", async () => {
+    const run = backgroundHarness();
+    assert.equal(await run("[NaN, Infinity, { d: -Infinity }]"), '[null,null,{"d":null}]');
+    assert.equal(await run("NaN"), "null");
+    assert.equal(JSON.stringify((await run("[NaN]", true)).value), "[null]");
+});
+
+test("a page whose JSON.stringify returns no JSON text neither crashes Safari nor hides that the code ran", async () => {
+    const garbage = backgroundHarness({ pageScript: "JSON.stringify = () => '{oops';" });
+    await assert.rejects(garbage("1", true), /Code may have run/);
+    const nan = backgroundHarness({ pageScript: "JSON.stringify = () => NaN;" });
+    assert.equal((await nan("1", true)).kind, "undefined");
 });
 
 function editorHarness() {
