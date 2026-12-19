@@ -85,8 +85,9 @@ Pull request runs for CI and the security scans are cancelled when a newer push 
 
 ### MCP server (`MCPServer/`)
 
-A Swift executable using the official [modelcontextprotocol/swift-sdk](https://github.com/modelcontextprotocol/swift-sdk). Communicates with MCP clients via **stdio** and with the Safari extension via a **WebSocket** bridge using `Network.framework`.
+A Swift executable using the official [modelcontextprotocol/swift-sdk](https://github.com/modelcontextprotocol/swift-sdk). Communicates with MCP clients via **stdio** or the opt-in [HTTP daemon](deployment.md#shared-http-daemon) and with the Safari extension via a **WebSocket** bridge using `Network.framework`.
 
+- `HTTPDaemon.swift` — SwiftNIO loopback listener, SDK transports and per-session bridge lifecycle
 - `main.swift` — Entry point, parses CLI flags, starts the server
 - `SafariMCPServer.swift` — The actor itself: tool dispatch, profile routing, and the tool handlers
 - `WebSocketBridge.swift` — WebSocket server with request/response correlation (actor). Most of this actor is one state machine running from listener to connection to handshake to authenticated send, and it stays in one file for that reason: the steps share mutable bookkeeping and are far easier to follow together. What sits beside it is the part that holds no state: `BridgeHandshake.swift` (the challenge-response exchange: the two proofs, and how a frame is judged the next valid step), `BridgeStatus.swift` (the `Codable` shapes `status` and `doctor` report), `BridgeListenerAttempt.swift` (which listener states settle a bind attempt, and the deadline for one that never does), `BridgeError.swift` (every failure and the message it gives the MCP client), `BridgeOwnerRecord.swift` (the `<port>.pid` file and the lock a live server holds on it), and `BridgeLogThrottle.swift` (lets a warning that can repeat without bound through once per interval)
@@ -169,3 +170,30 @@ The release workflow assumes three settings that live in GitHub, not in the repo
 - **Immutable releases** (Settings, General, Releases), so a published release's assets and tag cannot be altered or replaced after the fact.
 
 The checks that read `origin` (an unused version, a release commit on `main`) do so without credentials, which works while the repository is public.
+
+## Compare MCP servers
+
+The [comparison harness](../.github/scripts/compare_safari.py) starts a fresh stdio process for each sample. Build the release CLI first. Point the harness at a trusted safari-mcp checkout with its runtime dependencies installed. The default run uses temporary homes, distinct loopback ports and no browser tool calls.
+
+```sh
+python3 .github/scripts/compare_safari.py ../reference/safari-mcp --runs 20
+```
+
+Use `--binary PATH` for a different release executable. Add `--tokens` with `tiktoken` installed to count the compact JSON encoding of the tools array using `o200k_base`. Client prompts, framing, caching and tokenizers can change actual usage. The JSON report includes individual observations, medians and nearest-rank p95 values.
+
+### Local measurements
+
+On December 19, 2026, a 20-run comparison used arm64 macOS 27.2.1, Swift 6.4.2 in release configuration and Node 24.22.1. The reference was safari-mcp 2.25.0 at `6e0d379`, launched through its local `index.js`. The harness rotated launch order with warm filesystem caches. Readiness measures elapsed time from process launch through initialization and the first tool listing. CPU and peak resident memory cover the server process through shutdown. The table excludes Safari, the model, network navigation and the time to perform any browser action.
+
+| Server and catalog | Tools | Catalog tokens | Median ready | p95 ready | Median CPU | Median peak memory |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| MCPSafari full | 28 | 11,952 | 18.4 ms | 19.5 ms | 20.9 ms | 18.4 MiB |
+| MCPSafari compact | 21 | 10,872 | 18.4 ms | 19.1 ms | 20.9 ms | 18.5 MiB |
+| MCPSafari core | 17 | 7,267 | 15.6 ms | 16.2 ms | 18.4 ms | 18.1 MiB |
+| safari-mcp | 98 | 14,556 | 118.9 ms | 122.9 ms | 153.6 ms | 99.3 MiB |
+
+Catalogs differ in scope. Core intentionally omits tools. Full and compact share underlying operations. None of these numbers measures task success.
+
+### Live form check
+
+`--live --runs 1` starts a temporary HTTP fixture on 127.0.0.1 and opens real Safari tabs. Use a disposable browser environment. MCPSafari needs its matching extension and site access. It runs with an owned-tab policy restricted to the fixture. The reference uses a temporary home and separate bridge ports, so its AppleScript path requires Automation and JavaScript from Apple Events. The harness checks the snapshot for a closed component, fills a field, clicks once and verifies a page-generated confirmation. It asks each server to close its test tab. A failed open or lost connection may require manual cleanup. A failed workflow exits nonzero and its elapsed time includes the failure.

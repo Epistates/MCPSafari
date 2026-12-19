@@ -9,6 +9,8 @@ enum CLICommand: Equatable {
         name: String? = nil,
         profile: String? = nil
     )
+    case setup([String: String])
+    case daemon(UInt16, [String: String])
     case profile(LaunchProfiles.Command)
     case doctor(port: UInt16, portCount: UInt16 = WebSocketBridge.defaultPortCount, json: Bool)
     case help
@@ -32,6 +34,22 @@ func parseCommand(
     // them: someone reaching for --help is asking what the arguments are.
     if arguments.contains(where: { $0 == "--help" || $0 == "-h" }) { return .help }
     if arguments.contains(where: { $0 == "--version" || $0 == "-V" }) { return .version }
+
+    if arguments.first == "setup" || arguments.first == "daemon" {
+        let daemon = arguments.first == "daemon"
+        let origins = arguments.dropFirst(daemon ? 2 : 1)
+        guard !origins.isEmpty, origins.allSatisfy({ !$0.contains(",") }) else {
+            throw CLIError(description: "Supply one or more exact origins, for example https://example.org.")
+        }
+        let settings = ["MCP_SAFARI_MODE": "owned", "MCP_SAFARI_ORIGINS": origins.joined(separator: ","),
+                        "MCP_SAFARI_CATALOG": "core", "MCP_SAFARI_READ_RESULTS": "structured"]
+        _ = try ClientPolicy(environment: settings)
+        if !daemon { return .setup(settings) }
+        guard let port = UInt16(arguments[1]), port == 0 || port >= 1024 else {
+            throw CLIError(description: "Use daemon PORT ORIGIN... with a port from 1024 to 65535 or 0.")
+        }
+        return .daemon(port, settings)
+    }
 
     if arguments.first == "profile" {
         if arguments == ["profile", "list"] { return .profile(.list) }
@@ -172,6 +190,8 @@ let usageText = """
 
     USAGE:
       mcp-safari [options]          Serve MCP over stdio
+      mcp-safari setup ORIGIN...   Check installation and print an owned-tab MCP entry
+      mcp-safari daemon PORT ORIGIN...  Share a loopback HTTP listener (set MCP_SAFARI_HTTP_TOKEN)
       mcp-safari doctor [options]   Report on the installation and exit
       mcp-safari profile save NAME  Save managed settings from the environment with exact origins
       mcp-safari profile list       List saved launch profiles

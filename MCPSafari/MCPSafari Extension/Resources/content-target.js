@@ -7,7 +7,7 @@
     const mcp = window.__mcpSafari;
     if (!mcp || mcp.loaded.has("target")) return;
     mcp.loaded.add("target");
-    const { clipText, deepQueryAll, deepQueryFirst, getAccessibleName, getElementByUid, getRole, getUid, isSensitiveInput, renderedElements, renderedText, toolError, truncateText } = mcp;
+    const { accessibleRoot, clipText, deepQueryAll, deepQueryFirst, getAccessibleName, getElementByUid, getRole, getUid, isSensitiveInput, renderedElements, renderedText, toolError, truncateText } = mcp;
 
     // --- Element Finding ---------------------------------------------
 
@@ -232,12 +232,14 @@
     // The element that has the keyboard, which is what a call that names no
     // target acts on. `document.activeElement` is retargeted to the shadow host,
     // as the HTML spec says, so on a page built from web components it names
-    // the component and never the field inside it. Each open root says which
+    // the component and never the field inside it. Each accessible root says which
     // of its own elements is focused, so this steps in until one does not.
     function deepActiveElement() {
         let active = document.activeElement;
-        while (active && active.shadowRoot && active.shadowRoot.activeElement) {
-            active = active.shadowRoot.activeElement;
+        while (active) {
+            const inner = accessibleRoot(active)?.activeElement;
+            if (!inner || inner === active) break;
+            active = inner;
         }
         return active;
     }
@@ -245,11 +247,11 @@
     // `document.elementFromPoint` stops at a shadow host: it answers with the
     // host and never the button inside, so a coordinate click on a web
     // component landed on the component rather than on what the user sees. Each
-    // open root is asked in turn, as a pointer would descend into it.
+    // accessible root is asked in turn, as a pointer would descend into it.
     function elementAtPoint(x, y) {
         let hit = document.elementFromPoint(x, y);
-        while (hit && hit.shadowRoot) {
-            const inner = hit.shadowRoot.elementFromPoint(x, y);
+        while (hit) {
+            const inner = accessibleRoot(hit)?.elementFromPoint(x, y);
             if (!inner || inner === hit) break;
             hit = inner;
         }

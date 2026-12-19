@@ -266,3 +266,20 @@ For example, a client without `read_network` sees no response or network idle
 conditions on `wait`. Managed sessions omit native action flags. The server
 still checks authorization on every call, including calls from clients using
 cached definitions.
+
+## Shared HTTP daemon
+
+Run one listener for trusted local MCP clients that support Streamable HTTP and the `initialize` handshake. For example, configure a random token in a trusted launcher and the same bearer token in your clients.
+
+```sh
+export MCP_SAFARI_HTTP_TOKEN="$(openssl rand -hex 32)"
+mcp-safari daemon 9123 https://example.com
+```
+
+Use `http://127.0.0.1:9123/mcp`. Send `Authorization: Bearer <token>` on every request. A client that supports reading bearer tokens from the environment can use `MCP_SAFARI_HTTP_TOKEN` in the same environment. Keep the token out of command arguments and source control. Changing it requires restarting the daemon. Port 0 selects an available port. The daemon prints the URL on stderr.
+
+Each successful initialization returns an `Mcp-Session-Id`. Send that header on subsequent requests, including DELETE to release the session. POST returns an event stream for requests. Standalone GET streams are unavailable. Stateless clients should use stdio. Clients that probe the newer protocol receive the supported handshake versions.
+
+The daemon uses the same owned-tab, core-catalog settings as `setup`. Each session gets a separate Safari bridge, owned tabs and selected profile. The origin list belongs to the launcher. All sessions share the daemon token, origin list and underlying Safari profile data. Use separate processes and Safari profiles for separate trust domains. Closing a session releases its bridge. Close any tabs you want removed before ending the session.
+
+The endpoint accepts up to eight sessions, 16 outstanding requests per session and 4 MiB per request. Idle sessions expire after ten minutes, checked every 30 seconds. Browser requests with an Origin header are refused. Keep the listener local and use one daemon per trust domain.

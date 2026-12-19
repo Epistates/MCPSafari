@@ -76,3 +76,26 @@ struct LaunchProfileTests {
         #expect(throws: CLIError.self) { try store.load("safe") }
     }
 }
+
+extension LaunchProfileTests {
+    @Test func setupAndDaemonShareARestrictedPolicy() throws {
+        let origins = ["https://one.example", "http://127.0.0.1:8080"]
+        let inherited = ["MCP_SAFARI_MODE": "personal", "MCP_SAFARI_APPLE": "1"]
+        guard case let .setup(settings) = try parseCommand(arguments: ["setup"] + origins, environment: inherited) else {
+            Issue.record("No setup entry")
+            return
+        }
+        let policy = try ClientPolicy(environment: settings)
+        #expect(policy.mode == .owned)
+        #expect(policy.origins == origins)
+        #expect(policy.allowed.contains("tabs_create"))
+        #expect(!policy.allowed.contains("javascript_tool"))
+        #expect(!policy.appleEnabled)
+        #expect(try parseCommand(arguments: ["daemon", "9123"] + origins) == .daemon(9123, settings))
+        for bad in [["daemon"], ["daemon", "9000"], ["setup"], ["setup", "https://one.example/path"],
+                    ["daemon", "80", "https://one.example"], ["setup", "https://*.example"]] {
+            #expect(throws: (any Error).self) { try parseCommand(arguments: bad) }
+        }
+        #expect(throws: CLIError.self) { try HTTPDaemon(settings: settings, token: nil) }
+    }
+}

@@ -58,13 +58,15 @@ actor SafariMCPServer {
         self.introductions = introductions
         let listing = policy.catalog == .compact ? "tabs(action=list)" : "tabs_context"
         let interactions = policy.catalog == .compact ? "pointer and type_text" : "click, type_text and hover"
+        let discovery = policy.allowed.contains("status")
+            ? "Use status(capabilities=true) for the enabled operations and read formats. " : ""
         let host = Server(
             name: "mcp-safari",
             version: MCPSafariProduct.version,
             instructions: policy.allowed.contains("reload_extension")
                 ? "Maintenance only. Check status. Reload the extension only on explicit operator request, with one idle host and one profile. Never retry an uncertain reload."
                 : """
-                Safari browser automation. When available, use \(listing) to list tabs, snapshot for element UIDs, \
+                Safari browser automation. \(discovery)When available, use \(listing) to list tabs, snapshot for element UIDs, \
                 then \(interactions) by UID. Use includeSnapshot on interactions to see updated state. \
                 Tab handles look like p0t5, where p0 names the Safari profile. Read handles from the tab listing. \
                 If a call reports bridge_disconnected right after \
@@ -86,21 +88,30 @@ actor SafariMCPServer {
         } : nil
     }
 
+    private var httpNaming: Task<Void, Never>?
+
+    func startHTTP(_ transport: StatefulHTTPServerTransport) async throws {
+        await bridge.start()
+        guard await bridge.status().listener == .listening else {
+            throw CLIError(description: "Could not start a Safari bridge.")
+        }
+        await registerToolHandlers()
+        httpNaming = watchClient()
+        try await server.start(transport: transport)
+    }
+
+    func stopHTTP() async {
+        httpNaming?.cancel()
+        await shutdown()
+        await server.stop()
+    }
+
     func start() async throws {
         // Not awaited: a bind that stalls must not hold up `initialize`. Until it
         // finishes, tool calls fail with `bridge_unavailable` rather than waiting.
         Task { await bridge.start() }
         await registerToolHandlers()
-        let introductions = self.introductions
-        let naming = Task { [weak self] in
-            var last: ClientIdentity?
-            for await info in introductions {
-                let client = Self.identity(of: info)
-                guard client != last else { continue }
-                last = client
-                await self?.clientIntroduced(client)
-            }
-        }
+        let naming = watchClient()
         defer { naming.cancel() }
         do {
             try await server.start(transport: StdioTransport())
@@ -111,6 +122,19 @@ actor SafariMCPServer {
             throw error
         }
         await shutdown()
+    }
+
+    private func watchClient() -> Task<Void, Never> {
+        let introductions = self.introductions
+        return Task { [weak self] in
+            var last: ClientIdentity?
+            for await info in introductions {
+                let client = Self.identity(of: info)
+                guard client != last else { continue }
+                last = client
+                await self?.clientIntroduced(client)
+            }
+        }
     }
 
     /// Tells Safari which MCP client is behind this server, for the tooltip on the
@@ -646,6 +670,13 @@ actor SafariMCPServer {
             let state = await apple.status
             fields["apple"] = state
             content.append(Self.textContent(Self.jsonText(["apple": state]) ?? "{}"))
+        }
+        if args["capabilities"]?.boolValue == true {
+            let capabilities = policy.capabilityIndex()
+            fields["capabilities"] = .object(capabilities)
+            if let json = try? encoder.encode(capabilities) {
+                content.append(Self.textContent(String(decoding: json, as: UTF8.self)))
+            }
         }
         if let id = args["operationId"]?.stringValue {
             let replies = try? await bridge.broadcast(action: "lookup_receipt", params: ["operationId": AnyCodable(id.uppercased())],

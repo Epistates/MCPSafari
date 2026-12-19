@@ -14,7 +14,7 @@ Additional tools are opt-in. [Single-origin QA](qa.md) offers `page_fixture`, `s
 
 | Tool | Description |
 |-|-|
-| `status` | Report listener, the port it bound and the range it was allowed to try (`requestedPort` through `lastPort`), authenticated bridge, version, token health, and connected Safari profiles without requiring a Safari connection |
+| `status` | Report listener, the port it bound and the range it was allowed to try (`requestedPort` through `lastPort`), authenticated bridge, version, token health, and connected Safari profiles without requiring a Safari connection. Pass `capabilities: true` for the enabled extension tools and their operation and format choices. |
 
 ### Tab management
 
@@ -217,7 +217,9 @@ Every targeting strategy reaches into open shadow roots, so pages built on web c
 
 The events the interaction tools dispatch carry the flags a browser's own do: they bubble, can be cancelled, and cross shadow boundaries (`composed`), except where the UI Events and HTML specs say otherwise. `pointerenter` and `mouseenter` do not bubble, `input`, `change` and `dragend` cannot be cancelled, and `change` is not composed. So a listener on a shadow host, or outside the component, sees a click on a button inside it as it would a real one.
 
-MCPSafari doesn't read inside closed shadow roots. A visible custom element with nothing readable inside it most likely has one, so rather than reporting it as empty, `snapshot` marks it `"shadowClosed": true`, which tells a missing control apart from one the tools can't see.
+On Safari 26 and later, the isolated content script uses [WebKit's extension API](https://webkit.org/blog/17333/webkit-features-in-safari-26-0/) to read author-created closed roots. Snapshots, selectors, text, keyboard focus and point targeting use the same traversal. The page still sees its roots as closed. Browser-internal controls are excluded. File drops that need the page-world helper still require an open root.
+
+If the API is unavailable or Safari declines access, `snapshot` marks apparently empty, visible custom elements with `"shadowClosed": true`. This is a hint. The element might simply be empty.
 
 ### Iframes
 

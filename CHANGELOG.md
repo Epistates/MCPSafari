@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+- Run `mcp-safari setup ORIGIN...` to check the installation and generate an owned-tab client entry.
+- Share a local HTTP endpoint with `mcp-safari daemon PORT ORIGIN...`. Each session has its own bridge and owned tabs.
+- Request `status` with `capabilities: true` to discover enabled extension operations and read formats.
+- Read and interact with author-created closed shadow roots when Safari exposes them to extensions.
+
 ### Changed
 - MCPSafari now requires macOS 15 (Sequoia) or later, with Safari 18. Stay on 0.5.x for macOS 14.
 - Updated the Swift MCP SDK to 1.0.0. Clients can use MCP 2026-07-28 or connect with `initialize` as before.

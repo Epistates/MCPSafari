@@ -24,7 +24,7 @@ Built with Swift and a Manifest V3 Safari extension. Requires macOS 15+ and Safa
 
 ### Changes on main
 
-The 0.5.0 release candidate uses bridge protocol 3. Install the app and CLI from the same build and reload open pages. Existing releases use their own [versioned instructions](https://github.com/Epistates/MCPSafari/releases).
+MCPSafari 0.5.0 uses bridge protocol 3. Install the app and CLI from the same build and reload open pages. Existing releases use their own [versioned instructions](https://github.com/Epistates/MCPSafari/releases).
 
 - [Scoped snapshots and revisions](docs/tools.md#scoped-reads-and-revisions) track moved and changed elements across calls.
 - [Response and popup waits](docs/events.md) and [full-page screenshots and visual PDFs](docs/full-page.md) help verify the outcome of an action.
@@ -79,6 +79,16 @@ Homebrew installs the published release. This README and the [tool reference](do
 
 ### 2. Connect your client
 
+For an agent working on a particular site, generate an **owned-tab** entry with the current build. Replace the example origin with your site. Pass more origins as separate arguments if needed.
+
+```sh
+mcp-safari setup https://example.com
+```
+
+Copy the JSON into your client's server configuration. Diagnostics go to stderr. The entry uses the core catalog and limits the agent to tabs it creates for the listed origins. It leaves existing tabs alone. Clients that share a local HTTP endpoint can use the [session daemon](docs/deployment.md#shared-http-daemon).
+
+For personal access to existing tabs, use the commands below.
+
 For Claude Code:
 
 ```sh
@@ -97,7 +107,7 @@ Start a new client session after adding the server. For Claude Desktop, Cursor, 
 
 Ask your agent:
 
-> Open example.com in a new Safari tab, read the page heading, and take a screenshot.
+> Open example.com in a new Safari tab, read the page heading, and close the tab you created.
 
 The heading should be “Example Domain”. If the connection fails, see [troubleshooting](docs/setup.md#troubleshooting). `mcp-safari doctor` checks the installation without changing it.
 

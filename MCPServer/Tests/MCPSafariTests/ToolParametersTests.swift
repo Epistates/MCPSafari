@@ -258,7 +258,7 @@ struct ToolParametersTests {
         let typo = refusal("click", ["selector": "#a", "waitForSelctor": "#b"])
         #expect(typo?.hasPrefix("click does not take the argument \"waitForSelctor\"") == true)
 
-        #expect(refusal("status", ["anything": 1]) == "status does not take the argument \"anything\". Its arguments are: operationId.")
+        #expect(refusal("status", ["anything": 1]) == "status does not take the argument \"anything\". Its arguments are: capabilities, operationId.")
         #expect(refusal("tabs_context", ["tabId": "p0t1"])?.hasPrefix("tabs_context does not take") == true)
         #expect(refusal("click", ["b": 1, "a": 2, "selector": "#a"])?.hasPrefix("click does not take the arguments \"a\", \"b\". ") == true)
     }

@@ -117,7 +117,8 @@ function shadowRoot(children) {
 function attachShadow(host, children) {
     host.shadowRoot = shadowRoot(children);
     host.shadowRoot.host = host;
-    Object.defineProperty(host.shadowRoot, "activeElement", { get: () => retarget(focused, host.shadowRoot) });
+    const root = host.shadowRoot;
+    Object.defineProperty(root, "activeElement", { get: () => retarget(focused, root) });
     for (const child of children) {
         markRoot(child, host.shadowRoot);
         // A shadow root's top-level elements have no parent element; their
@@ -182,7 +183,7 @@ function mutateIn(root) {
 
 // `subframe` loads the script as an iframe's; `hasFocus` is whether the
 // document holds the keyboard.
-function loadContent(body, { subframe = false, hasFocus = true } = {}) {
+function loadContent(body, { subframe = false, hasFocus = true, dom } = {}) {
     let listener;
     focused = null;
     const document = {
@@ -236,7 +237,7 @@ function loadContent(body, { subframe = false, hasFocus = true } = {}) {
     };
     windowRef.top = subframe ? {} : windowRef;
     vm.runInNewContext(source, {
-        browser: { runtime: { onMessage: { addListener: (fn) => { listener = fn; } } } },
+        browser: { dom, runtime: { onMessage: { addListener: (fn) => { listener = fn; } } } },
         document,
         Node: { ELEMENT_NODE, TEXT_NODE },
         NodeFilter: { SHOW_ELEMENT: 1, FILTER_ACCEPT: 1, FILTER_SKIP: 3 },
@@ -585,4 +586,42 @@ test("a drag still hears a change in the document, and lets go of every root it 
     const dragObservers = [...FakeMutationObserver.all].filter((observer) => !before.has(observer));
     assert.equal(dragObservers.length, 1);
     assert.equal(dragObservers[0].targets.size, 0);
+});
+
+test("Safari's extension API resolves closed roots for snapshots, search and clicks", async () => {
+    const { body, host, shadowButton } = cardFixture();
+    const root = host.shadowRoot;
+    host.shadowRoot = null;
+    const call = loadContent(body, { dom: { openOrClosedShadowRoot: node => node === host ? root : null } });
+    const { data } = await call("snapshot", {});
+    const button = flatten(data).find(node => node.tag === "button");
+    assert.equal(button?.text, "Submit order");
+    assert.equal((await call("find", { selector: "button" })).data[0].uid, button.uid);
+    assert.equal((await call("click", { uid: button.uid })).errorCode, undefined);
+    assert.ok(shadowButton.clicked > 0);
+    assert.equal(host.shadowRoot, null);
+});
+
+test("an unavailable closed root still reports a boundary", async () => {
+    const { body, host } = cardFixture();
+    host.shadowRoot = null;
+    const call = loadContent(body, { dom: { openOrClosedShadowRoot() { throw Error("unavailable"); } } });
+    const { data } = await call("snapshot", {});
+    assert.ok(flatten(data).some(node => node.shadowClosed));
+});
+
+test("closed roots keep focused typing on the nested field and redact password values", async () => {
+    const { body, host, input } = fieldFixture();
+    const root = host.shadowRoot;
+    host.shadowRoot = null;
+    const call = loadContent(body, { dom: { openOrClosedShadowRoot: node => node === host ? root : null } });
+    input.focus();
+    assert.equal((await call("type_text", { text: "hello" })).errorCode, undefined);
+    assert.equal(input.value, "hello");
+    input.type = "password";
+    input.attributes.type = "password";
+    input.value = "secret-fixture";
+    const { data } = await call("snapshot", {});
+    assert.ok(flatten(data).some(node => node.tag === "input"));
+    assert.doesNotMatch(JSON.stringify(data), /secret-fixture/);
 });

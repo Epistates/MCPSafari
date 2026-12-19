@@ -95,7 +95,9 @@ The [QA tools](docs/qa.md) act in owned tabs on a single configured test origin.
 
 ### WebSocket authentication
 
-The server generates a random UUID token at startup and writes it to `~/Library/Application Support/MCPSafari/tokens/<port>` (mode `0600`). The extension reads the per-port token map via native messaging from the host app, so multiple server instances can authenticate independently. The token never crosses the WebSocket. Each side proves it holds the token by returning an HMAC-SHA256 over both sides' fresh nonces, keyed with the token, and the extension checks the server's proof before it sends its own:
+The optional [HTTP daemon](docs/deployment.md#shared-http-daemon) accepts local clients with a shared bearer token. Every client with this token can create owned sessions for the configured origins. Keep session IDs private and use separate daemons for separate trust domains. Session tab ownership does not isolate cookies, site data or the person's Safari account. The bearer token is independent of the extension bridge.
+
+Each bridge generates a random UUID token at startup and writes it to `~/Library/Application Support/MCPSafari/tokens/<port>` (mode `0600`). The extension reads the per-port token map via native messaging from the host app, so multiple server instances can authenticate independently. The token never crosses the WebSocket. Each side proves it holds the token by returning an HMAC-SHA256 over both sides' fresh nonces, keyed with the token, and the extension checks the server's proof before it sends its own:
 
 1. The extension sends `hello` with a random 32-byte `clientNonce`, its version, the bridge protocol version and its Safari profile id.
 2. The server answers with a `challenge`: a random 32-byte `serverNonce` and `serverProof`, the HMAC of `mcpsafari-v<N>-server|<port>|<clientNonce>|<serverNonce>`.

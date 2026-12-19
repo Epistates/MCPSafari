@@ -1572,3 +1572,88 @@ test("combined state grants are supplied only by the launcher and stay out of th
     }
     assert.equal(runInContext("scopedCookie", context), "__Secure-MCPSafari-%2Fcart$demo-ui=wide");
 });
+
+test("capabilities use the authorized compact schema and omit disabled tools", async t => {
+    const { ask } = await startServer(t, "capabilities", { settings: {
+        MCP_SAFARI_CATALOG: "compact", MCP_SAFARI_TOOLS: "status,tabs_context,read_page",
+    } });
+    const status = args => ask("tools/call", { name: "status", arguments: args });
+    assert.equal((await status({})).structuredContent.capabilities, undefined);
+    const { capabilities } = (await status({ capabilities: true })).structuredContent;
+    assert.deepEqual(Object.keys(capabilities).sort(), ["read_page", "status", "tabs"]);
+    assert.deepEqual(capabilities.tabs.action, ["list"]);
+    assert.ok(capabilities.read_page.format.includes("tables"));
+    assert.equal((await status({ capabilities: "yes" })).isError, true);
+});
+
+test("HTTP daemon isolates two owned sessions and retires both bridges", { timeout: 30000 }, async t => {
+    const root = await mkdtemp(join(tmpdir(), "mcp-http-"));
+    const token = randomBytes(32).toString("hex");
+    const child = spawn(binary, ["daemon", "0", "https://qa.example"], {
+        env: { ...serverEnvironment(root), MCP_SAFARI_HTTP_TOKEN: token },
+        stdio: ["ignore", "ignore", "pipe"],
+    });
+    const exited = once(child, "exit");
+    const lines = createInterface({ input: child.stderr });
+    t.after(async () => {
+        if (child.exitCode == null && !child.signalCode) child.kill();
+        try { await bounded(exited, "daemon exit", 3000); } catch { child.kill("SIGKILL"); }
+        lines.close();
+        await rm(root, { recursive: true, force: true });
+    });
+    const { value: url } = await bounded(lines[Symbol.asyncIterator]().next(), "daemon startup");
+    assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
+    const request = (message, session, headers = {}) => fetch(url, {
+        method: message ? "POST" : "DELETE",
+        headers: {
+            Authorization: "Bearer " + token, Accept: "application/json, text/event-stream",
+            "Content-Type": "application/json",
+            ...(session ? { "Mcp-Session-Id": session, "MCP-Protocol-Version": "2025-11-25" } : {}),
+            ...headers,
+        },
+        body: message ? JSON.stringify({ jsonrpc: "2.0", ...message }) : undefined,
+        signal: AbortSignal.timeout(8000),
+    });
+    const rpc = async (message, session) => {
+        const response = await request(message, session);
+        const text = await response.text();
+        assert.equal(response.status, 200, text);
+        const frame = text.split(/\r?\n/).find(line => line.startsWith("data:") && line.includes('"jsonrpc"'));
+        assert.ok(frame, text);
+        const reply = JSON.parse(frame.slice(5));
+        assert.equal(reply.error, undefined, text);
+        return { result: reply.result, session: response.headers.get("mcp-session-id") };
+    };
+    const init = { id: 1, method: "initialize", params: {
+        protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "loopback", version: "1" },
+    } };
+    assert.equal((await request(init, null, { Authorization: "" })).status, 401);
+    assert.equal((await request(init, null, { Origin: "https://qa.example" })).status, 403);
+    const discovery = await request({ id: 7, method: "server/discover", params: {} }, null,
+        { "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "server/discover" });
+    const unsupported = await discovery.json();
+    assert.equal(unsupported.id, 7);
+    assert.equal(unsupported.error.code, -32022);
+    assert.equal((await request({ id: 1, method: "initialize", params: { clientInfo: false } })).status, 400);
+    const [a, b] = await Promise.all([rpc(init), rpc(init)]);
+    assert.ok(a.session && b.session && a.session !== b.session);
+    const check = async ({ session }) => {
+        assert.equal((await request({ method: "notifications/initialized" }, session)).status, 202);
+        const { result } = await rpc({ id: 2, method: "tools/call",
+            params: { name: "status", arguments: { capabilities: true } } }, session);
+        const { policy, capabilities, status } = result.structuredContent;
+        assert.equal(policy, "owned");
+        assert.ok(capabilities.tabs_create);
+        assert.equal(capabilities.javascript_tool, undefined);
+        assert.equal(status.tokenRootOverride, root);
+        return status.port;
+    };
+    const ports = await Promise.all([check(a), check(b)]);
+    assert.notEqual(...ports);
+    assert.ok((await request(null, a.session)).ok);
+    assert.equal((await request({ id: 3, method: "tools/list" }, a.session)).status, 404);
+    assert.ok((await rpc({ id: 3, method: "tools/list" }, b.session)).result.tools.length);
+    child.kill("SIGTERM");
+    assert.equal((await bounded(exited, "daemon shutdown"))[0], 0);
+    for (const port of ports) await assert.rejects(readFile(join(root, "tokens", String(port))), { code: "ENOENT" });
+});

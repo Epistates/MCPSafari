@@ -64,6 +64,24 @@ case .doctor(let port, let portCount, let json):
     print(output)
     exit(report.exitCode)
 
+case .setup(let settings):
+    let report = Doctor.inspect(registration: Doctor.extensionRegistration(),
+                                registeredCopies: Doctor.registeredExtensionCopies())
+    FileHandle.standardError.write(Data((Doctor.humanReadable(report) + "\n").utf8))
+    let entry: [String: Any] = ["command": DoctorPaths.resolveExecutableURL().path, "env": settings]
+    let data = try JSONSerialization.data(withJSONObject: ["mcpServers": ["mcp-safari": entry]],
+                                          options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+    print(String(decoding: data, as: UTF8.self))
+    exit(report.exitCode)
+
+case .daemon(let port, let settings):
+    do {
+        try await HTTPDaemon.run(port: port, settings: settings)
+    } catch {
+        FileHandle.standardError.write(Data("mcp-safari: \(error)\n".utf8))
+        exit(2)
+    }
+
 case .profile(let action):
     do {
         print(try LaunchProfiles().run(action, environment: ProcessInfo.processInfo.environment))

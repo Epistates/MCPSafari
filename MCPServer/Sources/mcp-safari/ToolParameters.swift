@@ -51,6 +51,7 @@ extension SafariMCPServer {
         case "clipboard": _ = try ClipboardRequest(args)
         case "reload_extension": _ = try ExtensionReload(args)
         case "status":
+            _ = try optionalBool("capabilities", in: args)
             if let id = try optionalString("operationId", in: args), UUID(uuidString: id) == nil {
                 throw ToolInputError("operationId must be a request UUID from a timeout or outcome_unknown")
             }

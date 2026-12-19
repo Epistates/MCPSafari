@@ -12,6 +12,7 @@ let package = Package(
             url: "https://github.com/modelcontextprotocol/swift-sdk.git",
             exact: "1.0.0"
         ),
+        .package(url: "https://github.com/apple/swift-nio.git", from: "2.106.1"),
         .package(url: "https://github.com/apple/swift-log.git", from: "1.14.0"),
     ],
     targets: [
@@ -19,6 +20,9 @@ let package = Package(
             name: "MCPSafari",
             dependencies: [
                 .product(name: "MCP", package: "swift-sdk"),
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOHTTP1", package: "swift-nio"),
                 .product(name: "Logging", package: "swift-log"),
             ],
             swiftSettings: [

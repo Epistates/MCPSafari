@@ -266,3 +266,20 @@ extension ClientPolicy {
                     execution: tool.execution, meta: tool.meta)
     }
 }
+
+extension ClientPolicy {
+    /// Derive choices from the published schemas after all policy filters.
+    func capabilityIndex() -> [String: Value] {
+        var index = [String: Value]()
+        let selectors = ["action", "method", "source", "format", "operation", "mode"]
+        for tool in advertisedTools() {
+            let properties = tool.inputSchema.objectValue?["properties"]?.objectValue ?? [:]
+            var choices = [String: Value]()
+            for key in selectors {
+                if let values = properties[key]?.objectValue?["enum"] { choices[key] = values }
+            }
+            index[tool.name] = .object(choices)
+        }
+        return index
+    }
+}

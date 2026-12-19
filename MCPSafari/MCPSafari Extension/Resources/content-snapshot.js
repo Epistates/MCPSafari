@@ -712,16 +712,38 @@
 
     // --- Shadow DOM Traversal ----------------------------------------
 
+    // Consult Safari only for author shadow hosts. Never enter the browser's
+    // internal controls. A component can attach its root after the first read.
+    const shadowHosts = new Set("article aside blockquote body div footer h1 h2 h3 h4 h5 h6 header main nav p section span".split(" "));
+    const closedRoots = new WeakMap();
+    function accessibleRoot(element) {
+        const open = element.shadowRoot;
+        if (open) return open;
+        if (typeof browser === "undefined" || !browser.dom?.openOrClosedShadowRoot) return null;
+        const tag = element.tagName?.toLowerCase();
+        if (!tag || (!tag.includes("-") && !shadowHosts.has(tag))) return null;
+        const known = closedRoots.get(element);
+        if (known) return known;
+        try {
+            const root = browser.dom.openOrClosedShadowRoot(element);
+            if (root && root.host === element) {
+                closedRoots.set(element, root);
+                return root;
+            }
+        } catch { /* Keep the boundary marker when Safari declines access. */ }
+        return null;
+    }
+
     // querySelector and TreeWalker each see a single tree, so anything inside
     // a shadow root is invisible to them and a page built on web components
     // returns results that look complete and are not. Every lookup below
-    // repeats itself against each open root instead. Closed roots stay
-    // unreachable: the page chose that, and no API reaches in.
+    // repeats itself against each root Safari exposes.
     /** @param {Document | ShadowRoot} [root] */
     function* allRoots(root = document) {
         yield root;
         for (const element of root.querySelectorAll("*")) {
-            if (element.shadowRoot) yield* allRoots(element.shadowRoot);
+            const inner = accessibleRoot(element);
+            if (inner) yield* allRoots(inner);
         }
     }
 
@@ -749,7 +771,8 @@
     // appear where a <slot> puts them, so walking both would report slotted
     // content twice. This follows the flattened tree the user actually sees.
     function renderedChildren(element) {
-        if (element.shadowRoot) return Array.from(element.shadowRoot.children);
+        const root = accessibleRoot(element);
+        if (root) return Array.from(root.children);
         if (typeof element.assignedElements === "function") {
             // flatten resolves nested slots and falls back to the slot's own
             // children when nothing is assigned.
@@ -763,7 +786,7 @@
     // while reporting no content of its own is rendering something we cannot
     // see. Marking it beats reporting an empty element that looks absent.
     function hasClosedShadowRoot(element) {
-        if (element.shadowRoot) return false;
+        if (accessibleRoot(element)) return false;
         if (!element.tagName || !element.tagName.includes("-")) return false;
         if (element.children.length > 0) return false;
         if (element.textContent && element.textContent.trim()) return false;
@@ -1350,7 +1373,8 @@
     // of its light children, and a slot's assigned nodes (text included) in
     // place of the slot's own.
     function renderedChildNodes(element) {
-        if (element.shadowRoot) return Array.from(element.shadowRoot.childNodes);
+        const root = accessibleRoot(element);
+        if (root) return Array.from(root.childNodes);
         if (typeof element.assignedNodes === "function") {
             return element.assignedNodes({ flatten: true });
         }
@@ -1526,5 +1550,5 @@
     }
 
 
-    Object.assign(mcp, { roleCandidates, visibilityOf, allRoots, deepQueryAll, deepQueryFirst, getAccessibleName, getPageText, getRole, isSensitiveInput, pageShowsText, readPage, renderedElements, renderedText, takeSnapshot, truncateText });
+    Object.assign(mcp, { accessibleRoot, roleCandidates, visibilityOf, allRoots, deepQueryAll, deepQueryFirst, getAccessibleName, getPageText, getRole, isSensitiveInput, pageShowsText, readPage, renderedElements, renderedText, takeSnapshot, truncateText });
 })();
