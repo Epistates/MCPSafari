@@ -35,13 +35,13 @@ test("profile drafts reject invalid modes, credentials, paths and shell input", 
     }
 });
 
-async function setup(store, reject = false) {
+async function setup(store, reject = false, command = "mcp-safari") {
     const fields = Object.fromEntries([...html.matchAll(/ id="([\w-]+)"/g)].map(([, id]) =>
         [id, { value: "", focus() {}, add() {}, replaceChildren() {} }]));
     fields.format.value = "json";
     const copies = [];
     const postMessage = async ({ action, name, previous, value, text }) => {
-        if (action === "load") return { setups: { ...store }, command: "mcp-safari", version: "0.5.0" };
+        if (action === "load") return { setups: { ...store }, command, version: "0.6.0" };
         if (action === "copy") { copies.push(text); return true; }
         if (reject) throw Error("Unable to save");
         assert.equal(store[name], previous);
@@ -129,4 +129,14 @@ test("development preview formats mixed lists and limits the exported owned sess
     fields.origins.oninput();
     assert.equal(fields.copy.disabled, true);
     assert.match(fields.feedback.textContent, /Origin 3/);
+});
+
+test("repair guidance copies only the installed helper or CLI command on request", async () => {
+    for (const command of ["mcp-safari", "/Applications/MCPSafari.app/Contents/Helpers/mcp-safari"]) {
+        const { fields, copies } = await setup({}, false, command);
+        assert.deepEqual(copies, []);
+        assert.equal(fields["repair-command"].textContent, command + " repair-extension");
+        await fields["copy-repair"].onclick();
+        assert.deepEqual(copies, [command + " repair-extension"]);
+    }
 });

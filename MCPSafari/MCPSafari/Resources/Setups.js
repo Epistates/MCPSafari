@@ -74,6 +74,17 @@ async function startSetups() {
     byId("helper").textContent = state.command === "mcp-safari"
         ? "This build needs mcp-safari on your client’s PATH. Check the toolbar for connected servers."
         : "Bundled server found. Check Safari’s toolbar for connected clients.";
+    const repair = state.command === "mcp-safari" ? "mcp-safari repair-extension"
+        : "/Applications/MCPSafari.app/Contents/Helpers/mcp-safari repair-extension";
+    byId("repair-command").textContent = repair;
+    const copyRepair = byId("copy-repair");
+    copyRepair.disabled = false;
+    copyRepair.onclick = async () => {
+        try {
+            await send({ action: "copy", text: repair });
+            byId("repair-feedback").textContent = "Copied. Run the command in Terminal.";
+        } catch (error) { byId("repair-feedback").textContent = error.message; }
+    };
     byId("entry").value = clientEntry(state.command);
     byId("command").textContent = state.command;
     const copyEntry = byId("copy-entry");

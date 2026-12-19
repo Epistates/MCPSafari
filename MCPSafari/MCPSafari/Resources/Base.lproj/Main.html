@@ -38,6 +38,16 @@
             </div>
             <button class="open-preferences">Safari Settings…</button>
         </div>
+        <details id="extension-help">
+            <summary>Extension missing from Safari Settings?</summary>
+            <p>Install MCPSafari.app in Applications and open it once. If the extension is still missing, run this command in Terminal to check and repair its registration.</p>
+            <div class="line">
+                <code id="repair-command"></code>
+                <button id="copy-repair" disabled>Copy command</button>
+            </div>
+            <p id="repair-feedback" role="status"></p>
+            <p>Reopen Safari and enable the extension under Settings → Extensions. Website permissions stay unchanged.</p>
+        </details>
         <div class="setting">
             <div><h2>MCP client</h2><p id="helper">Checking for the bundled server…</p></div>
             <button id="copy-entry" disabled>Copy entry</button>

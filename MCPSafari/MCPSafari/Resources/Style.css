@@ -148,6 +148,11 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-
 }
 article { border-top: 1px solid var(--border); padding: 16px 0; }
 article p + p { margin-top: 10px; }
+#extension-help { padding: 10px 0; border-top: 1px solid var(--border); }
+#extension-help summary { cursor: pointer; font-weight: 600; }
+#extension-help .line { padding: 8px; background: var(--surface); border-radius: 7px; }
+#repair-command { overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+#copy-repair { flex: none; margin-left: auto; }
 aside, #decision {
     padding: 14px;
     background: var(--surface);

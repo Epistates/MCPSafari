@@ -13,6 +13,7 @@ enum CLICommand: Equatable {
     case daemon(UInt16, [String: String])
     case profile(LaunchProfiles.Command)
     case doctor(port: UInt16, portCount: UInt16 = WebSocketBridge.defaultPortCount, json: Bool)
+    case repairExtension
     case help
     case version
 }
@@ -50,6 +51,8 @@ func parseCommand(
         }
         return .daemon(port, settings)
     }
+
+    if arguments == ["repair-extension"] { return .repairExtension }
 
     if arguments.first == "profile" {
         if arguments == ["profile", "list"] { return .profile(.list) }
@@ -193,6 +196,7 @@ let usageText = """
       mcp-safari setup ORIGIN...   Check installation and print an owned-tab MCP entry
       mcp-safari daemon PORT ORIGIN...  Share a loopback HTTP listener (set MCP_SAFARI_HTTP_TOKEN)
       mcp-safari doctor [options]   Report on the installation and exit
+      mcp-safari repair-extension   Register a missing Safari extension from /Applications
       mcp-safari profile save NAME  Save managed settings from the environment with exact origins
       mcp-safari profile list       List saved launch profiles
       mcp-safari profile show NAME  Print the saved settings
@@ -329,6 +333,10 @@ struct DoctorPaths {
         URL(fileURLWithPath: bundlePath ?? argv0).resolvingSymlinksInPath()
     }
 
+    var extensionURL: URL {
+        appURL.appendingPathComponent("Contents/PlugIns/MCPSafari Extension.appex")
+    }
+
     static var system: DoctorPaths {
         DoctorPaths(
             executableURL: resolveExecutableURL(),
@@ -401,9 +409,7 @@ enum Doctor {
             checks.append(versionCheck(code: "app_version", label: "App", version: appVersion))
         }
 
-        let extensionURL = paths.appURL
-            .appendingPathComponent("Contents/PlugIns")
-            .appendingPathComponent("MCPSafari Extension.appex")
+        let extensionURL = paths.extensionURL
         let extensionInstalled = fileManager.fileExists(atPath: extensionURL.path)
         checks.append(check(
             code: "extension_installed",
@@ -441,7 +447,9 @@ enum Doctor {
                 code: "extension_registered",
                 status: .error,
                 message: "Safari extension is not registered with PlugInKit.",
-                recovery: "Open /Applications/MCPSafari.app once, then reopen Safari."
+                recovery: extensionInstalled
+                    ? "Open /Applications/MCPSafari.app once. If still missing, run mcp-safari repair-extension and reopen Safari."
+                    : "Install MCPSafari.app in /Applications before checking registration again."
             ))
         case nil:
             checks.append(.init(
@@ -533,13 +541,55 @@ enum Doctor {
     /// how the extension Safari actually loaded gets identified, and that is not
     /// always the one inside the installed app.
     static func extensionRegistration() -> ExtensionRegistration {
-        guard let output = pluginkitOutput(["-m", "-v", "-i", MCPSafariProduct.extensionBundleIdentifier]) else {
+        extensionRegistration(using: pluginkitOutput)
+    }
+
+    private static func extensionRegistration(using run: ([String]) -> String?) -> ExtensionRegistration {
+        guard let output = run(["-m", "-v", "-i", MCPSafariProduct.extensionBundleIdentifier]) else {
             return .unknown
         }
         guard output.contains(MCPSafariProduct.extensionBundleIdentifier) else {
             return .notRegistered
         }
         return .registered(bundlePath: parseExtensionPath(from: output))
+    }
+
+    /// Explicit maintenance only. Neither diagnostics nor server startup registers anything.
+    static func repairExtension(
+        paths: DoctorPaths = .system,
+        run: ([String]) -> String? = pluginkitOutput
+    ) throws -> String {
+        let installed = paths.extensionURL
+        guard installed.resolvingSymlinksInPath().path == installed.standardizedFileURL.path,
+              Bundle(url: paths.appURL)?.bundleIdentifier == "com.epistates.MCPSafari",
+              Bundle(url: installed)?.bundleIdentifier == MCPSafariProduct.extensionBundleIdentifier,
+              bundleVersion(at: paths.appURL) == MCPSafariProduct.version,
+              bundleVersion(at: installed) == MCPSafariProduct.version else {
+            throw CLIError(description: "Install matching copies of MCPSafari.app and the server in the standard locations before repairing registration.")
+        }
+
+        func registered() throws -> Bool {
+            switch extensionRegistration(using: run) {
+            case .notRegistered: return false
+            case .unknown: throw CLIError(description: "Could not query PlugInKit. Run mcp-safari doctor in your macOS login session.")
+            case .registered(let path):
+                guard path == installed.path else {
+                    throw CLIError(description: "Could not confirm the registered copy is the installed extension. Check mcp-safari doctor for other copies.")
+                }
+                return true
+            }
+        }
+
+        if try registered() {
+            return "The installed extension is already registered. Check Safari Settings > Extensions."
+        }
+        guard run(["-a", installed.path]) != nil else {
+            throw CLIError(description: "PlugInKit could not register the installed extension. Check the app installation and run mcp-safari doctor.")
+        }
+        guard try registered() else {
+            throw CLIError(description: "PlugInKit has not confirmed registration. Reopen Safari and run mcp-safari doctor.")
+        }
+        return "Registered the installed extension. Reopen Safari and enable MCPSafari Extension in Settings > Extensions."
     }
 
     /// Every copy of the extension PlugInKit knows of. Without `-A` and `-D` it
@@ -615,7 +665,7 @@ enum Doctor {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/pluginkit")
         process.arguments = arguments
         process.standardOutput = output
-        process.standardError = Pipe()
+        process.standardError = FileHandle.nullDevice
 
         do {
             try process.run()

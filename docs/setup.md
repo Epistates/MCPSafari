@@ -54,6 +54,21 @@ See [build and test](development.md#build-and-test). The macOS deployment target
 3. Grant website access in Safari. A host listed under **Blocked sites** also needs to be unblocked before direct automation can run.
 4. Run `mcp-safari doctor`. If you installed only the app archive, use `/Applications/MCPSafari.app/Contents/Helpers/mcp-safari doctor`.
 
+### Repair missing registration
+
+If **MCPSafari Extension** is absent from Safari Settings after opening the app, check `mcp-safari doctor`. When `extension_registered` reports a missing registration and the installed app and extension match the server, use the 0.6.0 repair command in Terminal as your normal macOS user.
+
+```sh
+mcp-safari repair-extension
+mcp-safari doctor
+```
+
+For the bundled server, open **MCPSafari → Setup → Extension missing from Safari Settings?** and choose **Copy command**. Run the copied command in Terminal.
+
+The command checks PlugInKit, registers the embedded extension in `/Applications/MCPSafari.app` only if absent, and queries PlugInKit again to verify the path. It leaves other copies and Safari preferences alone. Quit and reopen Safari, then enable the extension in **Settings → Extensions**. If the extension is already listed but disabled, enable it there directly.
+
+If the app or extension is missing or mismatched, reinstall matching versions. For duplicate copies, inspect the paths in `doctor` before changing anything. If the problem returns after a restart, include the macOS and Safari versions and the affected diagnostic check in your report.
+
 ### Upgrade both parts
 
 ```sh

@@ -53,6 +53,15 @@ case .version:
     print("mcp-safari \(MCPSafariProduct.version)")
     exit(0)
 
+case .repairExtension:
+    do {
+        print(try Doctor.repairExtension())
+        exit(0)
+    } catch {
+        FileHandle.standardError.write(Data("mcp-safari: \(error)\n".utf8))
+        exit(1)
+    }
+
 case .doctor(let port, let portCount, let json):
     let report = Doctor.inspect(
         port: port,

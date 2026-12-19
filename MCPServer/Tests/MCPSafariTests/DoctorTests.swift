@@ -444,6 +444,61 @@ struct DoctorTests {
         #expect(unasked.checks.contains { $0.code == "extension_copies" } == false)
     }
 
+    @Test func repairIsExplicitAndVerifiesTheInstalledCopy() throws {
+        #expect(try parseCommand(arguments: ["repair-extension"]) == .repairExtension)
+        #expect(throws: CLIError.self) { try parseCommand(arguments: ["repair-extension", "/tmp/other.appex"]) }
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = DoctorPaths(executableURL: root, appURL: root.appendingPathComponent("MCPSafari.app"), tokenDirectoryURL: root)
+        try writeBundle(at: paths.appURL, identifier: "com.epistates.MCPSafari")
+        try writeBundle(at: paths.extensionURL, identifier: MCPSafariProduct.extensionBundleIdentifier)
+        let report = Doctor.inspect(paths: paths, registration: .notRegistered)
+        #expect(report.checks.first { $0.code == "extension_registered" }?.recovery?.contains("repair-extension") == true)
+        let id = MCPSafariProduct.extensionBundleIdentifier
+        let query = ["-m", "-v", "-i", id]
+        let add = ["-a", paths.extensionURL.path]
+        let registered = "  \(id)(1)\t\(paths.extensionURL.path)\n"
+        let missing = " (0 plug-ins)\n"
+        var requests: [[String]] = []
+        var answers: [String?] = [missing, "", registered]
+        func run(_ args: [String]) -> String? {
+            requests.append(args)
+            return answers.isEmpty ? nil : answers.removeFirst()
+        }
+        let result = try Doctor.repairExtension(paths: paths, run: run)
+        #expect(result.contains("Registered"))
+        #expect(requests == [query, add, query])
+        requests = []
+        answers = [registered]
+        _ = try Doctor.repairExtension(paths: paths, run: run)
+        #expect(requests == [query])
+        for reply: String? in [nil, id, "\(id) /other.appex"] {
+            requests = []
+            answers = [reply]
+            #expect(throws: CLIError.self) { try Doctor.repairExtension(paths: paths, run: run) }
+            #expect(requests == [query])
+        }
+        for failure: [String?] in [[missing, nil], [missing, "", missing], [missing, "", nil]] {
+            requests = []
+            answers = failure
+            #expect(throws: CLIError.self) { try Doctor.repairExtension(paths: paths, run: run) }
+            #expect(requests.filter { $0 == add }.count == 1)
+        }
+    }
+
+    @Test func repairRefusesMissingWrongOrMismatchedBundlesBeforeCallingPlugInKit() throws {
+        for (identifier, version) in [("", ""), ("other", MCPSafariProduct.version), (MCPSafariProduct.extensionBundleIdentifier, "0.1.0")] {
+            let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let paths = DoctorPaths(executableURL: root, appURL: root.appendingPathComponent("MCPSafari.app"), tokenDirectoryURL: root)
+            try writeBundle(at: paths.appURL, identifier: "com.epistates.MCPSafari")
+            if !identifier.isEmpty { try writeBundle(at: paths.extensionURL, identifier: identifier, version: version) }
+            #expect(throws: CLIError.self) {
+                try Doctor.repairExtension(paths: paths) { _ in Issue.record("Unexpected PlugInKit request"); return nil }
+            }
+        }
+    }
+
     private func writeBundle(
         at url: URL,
         identifier: String,

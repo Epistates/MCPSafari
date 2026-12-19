@@ -39,6 +39,8 @@ Prefer a single download? The [release app](https://github.com/Epistates/MCPSafa
 
 Open **MCPSafari** once. In **Safari → Settings → Extensions**, enable **MCPSafari Extension** for the profile you want to use. Open [example.com](https://example.com) in that profile and open the extension’s toolbar menu. Choose **Check access** if offered and allow that site in Safari.
 
+If Safari does not list the extension, see [Repair missing registration](docs/setup.md#repair-missing-registration).
+
 ### 2. Connect an MCP client
 
 For a first run, limit the agent to tabs it creates on `https://example.com`. Add this entry to a client that reads `mcpServers`, then restart the client. If you installed the app archive, use `/Applications/MCPSafari.app/Contents/Helpers/mcp-safari` as the command.
