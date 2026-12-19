@@ -13,6 +13,7 @@ struct ClientPolicy: Sendable {
     let artifactRoot: String?
     let mode: Mode
     let allowed: Set<String>
+    let development: Bool
     let audit: Bool
     let auditLog: PrivateAuditLog?
     let confirmAdoption: Bool
@@ -97,7 +98,13 @@ struct ClientPolicy: Sendable {
         guard !requireHidden || (mode == .owned && origins != nil) else {
             throw SafariMCPServer.ToolInputError("MCP_SAFARI_INACTIVE requires owned mode and explicit MCP_SAFARI_ORIGINS")
         }
-        audit = try flag("MCP_SAFARI_AUDIT")
+        development = try flag("MCP_SAFARI_DEV")
+        if development {
+            guard mode == .owned, origins != nil, !requireHidden, catalog == .full || catalog == .compact else {
+                throw SafariMCPServer.ToolInputError("MCP_SAFARI_DEV requires owned mode, explicit MCP_SAFARI_ORIGINS and the full or compact catalog")
+            }
+        }
+        audit = try flag("MCP_SAFARI_AUDIT") || development
         confirmAdoption = try flag("MCP_SAFARI_CONFIRM_ADOPTION")
         guard !confirmAdoption || mode == .adopted else {
             throw SafariMCPServer.ToolInputError("MCP_SAFARI_CONFIRM_ADOPTION requires adopted mode")
@@ -156,6 +163,9 @@ struct ClientPolicy: Sendable {
         case .owned, .adopted:
             // These can reach outside a single leased tab or write local data.
             tools.subtract(["javascript_tool", "resize_window", "clear_cookies", "screenshot", "upload_file", "drop_file"])
+        }
+        if development {
+            tools.formUnion(["dev_probe", "page_fixture", "javascript_tool"])
         }
         if origins != nil {
             // A dialog policy can affect a later interaction outside the target document.
@@ -225,6 +235,7 @@ struct ClientPolicy: Sendable {
 
     func authorize(_ tool: String, _ args: [String: Value]) throws {
         guard allowed.contains(tool) else { throw Self.denied }
+        if development, tool == "javascript_tool", args["frameId"] != nil { throw Self.denied }
         if tool == "site_storage", fixtureOrigin != nil || args["fixtureOrigin"] != nil || args["fixturePage"] != nil {
             guard let fixtureOrigin, args["fixtureOrigin"] == .string(fixtureOrigin) else { throw Self.denied }
             _ = try FixtureStorage(args)

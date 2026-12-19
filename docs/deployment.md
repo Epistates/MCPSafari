@@ -1,34 +1,26 @@
 # Deployment and support boundaries
 
-MCPSafari is a local browser-automation bridge, with the authority of the Safari
-profile and sites the user grants. Tool results go to the MCP client; review that
-client's model-provider, retention, and tool-approval settings before using signed-in
-work accounts. Local transport does not make those downstream disclosures local.
+[Documentation](README.md) · [Tool reference](tools.md) · [Saved profiles](profiles.md)
 
-The app and CLI target macOS 15 or later and ship arm64 and x86_64 artifacts. Build
-targets are compatibility intentions, not evidence of testing every OS/browser pair.
-CI uses a simulated extension for tool contracts and cannot certify real Safari
-permissions, multi-profile behavior, VoiceOver, or browser dialogs.
+[Launch policies](#launch-policies) · [Approvals](#independent-adoption-approval) · [Audit records](#local-audit-retention) · [Restrictions](#optional-restrictions) · [Catalogs](#catalog-and-result-options) · [HTTP](#shared-http-daemon)
 
-Use [saved launch profiles](profiles.md) for reusable restrictions. Review [site preferences](profiles.md#site-preferences) when upgrading.
+## Choose a deployment
 
-Deploy matching app and CLI versions. Keep Developer ID signing, notarization, and
-Gatekeeper enabled. Avoid experimental unsigned extension builds in managed fleets.
-Grant specific sites in Safari settings; broad site access is an explicit user choice.
-The extension does not currently supply an organization-wide domain allowlist,
-central audit service, remote policy enforcement, or an enterprise support SLA.
-Organizations requiring those controls should qualify that gap before deployment.
+| Need | Start with | Verify |
+| --- | --- | --- |
+| Inspect existing pages quietly | [Background reader](profiles.md) | Confirm an existing listener can answer `read_page`. |
+| Let an agent work in new tabs | [Owned quick start](../README.md#quick-start) | Check `status` and open a tab on the allowed origin. |
+| Hand over a specific existing tab | Adopted mode with [approval](#independent-adoption-approval) | Confirm the tab before granting control. |
+| Test a site with synthetic data | [Owned QA](qa.md) in a dedicated Safari profile | Check the exact origin and storage grants. |
+| Share a listener between local clients | [HTTP daemon](#shared-http-daemon) | Initialize each client separately and keep its session ID. |
 
-Use `mcp-safari doctor` and `status` for local setup and connection diagnostics.
-Do not treat page-world console/network captures as tamper-proof audit evidence.
-Logs, traces, screenshots, and tool results can contain sensitive page data: retain
-and share them according to your organization's policy. MCPSafari adds no telemetry
-backend; this does not constrain the MCP client's own collection.
+## Installation boundaries
 
-Report suspected vulnerabilities privately to support@epistates.com, following
-[SECURITY.md](../SECURITY.md). Public issues are suitable for reproducible defects
-with secrets and personal browsing data removed. No fixed response-time or security
-backport commitment is implied; releases and changelogs describe shipped fixes.
+Deploy matching app and CLI builds. Source builds target macOS 15 or later. Check the [installation guide](setup.md) for release requirements and the [development guide](development.md) for CI coverage. Test website grants, profile selection and dialogs in the actual Safari environment.
+
+Review the MCP client’s model-provider, retention and approval settings before using a signed-in account. Page results, traces, logs and screenshots may contain private information. Treat page-generated network and console records as untrusted. Review [browser access and data](../SECURITY.md#browser-access-and-data) and [site preferences](profiles.md#site-preferences).
+
+Configure restrictions in the trusted launcher. Each process enforces its own settings. A saved profile does not enforce an organization-wide policy. Check the effective policy with `status` and the local installation with `mcp-safari doctor`.
 
 ## Launch policies
 
@@ -45,8 +37,9 @@ builds. Reload open pages after updating. The bundled command in new releases is
 | `adopted` | Also allow the client to lease a tab through `select_tab` with an explicit handle and `adopt: true`. The client chooses the tab. Enable [independent approval](#independent-adoption-approval) for a local confirmation. |
 
 Managed modes disable native input and tracing. Owned and adopted modes also
-exclude JavaScript evaluation, window resize, cookie clearing, screenshots,
-file uploads and drops. Managed and private tab listings withhold titles and
+exclude window resize, cookie clearing, screenshots, file uploads and drops.
+JavaScript evaluation is disabled in both by default. [Development mode](qa.md#development-mode)
+can enable it in owned tabs on up to 100 exact test origins. Managed and private tab listings withhold titles and
 URLs and return `access: "unknown"`. Creating a managed or private tab reports
 the URL requested by the caller and withholds redirect metadata. The personal listing can use historical
 site access information. See [permission caching](../SECURITY.md#tabs-on-sites-you-have-not-granted).

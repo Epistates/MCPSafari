@@ -1,10 +1,14 @@
 # Development
 
-[Back to README](../README.md) · [Setup](setup.md)
+[Documentation](README.md) · [Tool reference](tools.md) · [Launch policies](deployment.md#launch-policies)
+
+[Build and test](#build-and-test) · [CI](#ci) · [Architecture](#architecture) · [Releasing](#releasing) · [Compare servers](#compare-mcp-servers)
+
+Use a standalone server build to check MCP schemas and protocol behavior. Build the app when a change crosses into Safari, the native extension handler or the setup UI. For a local client test, keep the server and extension at the same revision.
 
 ## Build and test
 
-Source builds require macOS 15+, Safari 18+, Swift 6.3+, and Xcode 26.6 or later. Releases are built with Xcode 27.1, and CI builds and tests with both Xcode 27.1 and Xcode 26.6. The tests need Node 24 or later (CI uses Node 26), and the type check below needs [Bun](https://bun.sh).
+The app and CLI target macOS 15 or later. The server package uses Swift tools 6.3. CI tests Xcode 26.6 and 27.1 with Node 26. Use Bun for the TypeScript check and Python 3 for the packaging and smoke tests.
 
 Clone the repository, then build from its root. The parentheses keep each command group in its own directory.
 
@@ -12,8 +16,9 @@ Clone the repository, then build from its root. The parentheses keep each comman
 git clone https://github.com/Epistates/MCPSafari.git
 cd MCPSafari
 
-(cd MCPServer && swift build && swift test)
-node --test Tests/*.mjs
+(cd MCPServer && swift build --force-resolved-versions && swift test --force-resolved-versions)
+node --test --test-timeout=60000 Tests/*.mjs
+python3 -m unittest discover -s .github/scripts -p 'test_*.py'
 
 .github/scripts/build_app.sh DerivedData/local Debug \
   CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO
@@ -24,7 +29,7 @@ swift test --package-path MCPSafari/TokenReader
 Xcode can register a second copy of the extension alongside your installed app. Safari may run both, which can change tab handles between calls. Avoid local builds during automation. The wrapper resolves relative paths from your working directory and tries to unregister the build even when compilation fails. If cleanup fails, check the reported path and keep Safari automation paused until the duplicate is gone. To unregister a build manually, use the path of the generated app.
 
 ```sh
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u <path to the built MCPSafari.app>
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "DerivedData/local/Build/Products/Debug/MCPSafari.app"
 ```
 
 `mcp-safari doctor` warns when more than one copy is registered. To install a development build, open `MCPSafari/MCPSafari.xcodeproj` in Xcode, configure signing for your team, and build and run the app. Enable its extension in Safari settings.
@@ -32,13 +37,14 @@ Xcode can register a second copy of the extension alongside your installed app. 
 Point your MCP client at `MCPServer/.build/debug/MCPSafari` using an absolute path. Add `--verbose` to its arguments for debug logs. For a release server binary:
 
 ```sh
-(cd MCPServer && swift build -c release)
+(cd MCPServer && swift build -c release --force-resolved-versions)
 ```
 
 The binary is `MCPServer/.build/release/MCPSafari`. Run both MCP handshakes and the simulated profile checks against it with these commands.
 
 ```sh
 python3 .github/scripts/smoke_mcp.py MCPServer/.build/release/MCPSafari
+node --test .github/scripts/test_mcp_results.mjs
 node .github/scripts/benchmark_mcp.mjs
 ```
 
@@ -83,81 +89,41 @@ Pull request runs for CI and the security scans are cancelled when a newer push 
 
 ## Architecture
 
+Follow a `click` from the MCP client to Safari. The server checks its arguments and policy, resolves the tab handle and sends a request to the extension in the chosen profile. The background scripts route it to the right frame. A content script locates the target and dispatches the event. The response travels back through the bridge for formatting.
+
 ### MCP server (`MCPServer/`)
 
-A Swift executable using the official [modelcontextprotocol/swift-sdk](https://github.com/modelcontextprotocol/swift-sdk). Communicates with MCP clients via **stdio** or the opt-in [HTTP daemon](deployment.md#shared-http-daemon) and with the Safari extension via a **WebSocket** bridge using `Network.framework`.
-
-- `HTTPDaemon.swift` — SwiftNIO loopback listener, SDK transports and per-session bridge lifecycle
-- `main.swift` — Entry point, parses CLI flags, starts the server
-- `SafariMCPServer.swift` — The actor itself: tool dispatch, profile routing, and the tool handlers
-- `WebSocketBridge.swift` — WebSocket server with request/response correlation (actor). Most of this actor is one state machine running from listener to connection to handshake to authenticated send, and it stays in one file for that reason: the steps share mutable bookkeeping and are far easier to follow together. What sits beside it is the part that holds no state: `BridgeHandshake.swift` (the challenge-response exchange: the two proofs, and how a frame is judged the next valid step), `BridgeStatus.swift` (the `Codable` shapes `status` and `doctor` report), `BridgeListenerAttempt.swift` (which listener states settle a bind attempt, and the deadline for one that never does), `BridgeError.swift` (every failure and the message it gives the MCP client), `BridgeOwnerRecord.swift` (the `<port>.pid` file and the lock a live server holds on it), and `BridgeLogThrottle.swift` (lets a warning that can repeat without bound through once per interval)
-- `BridgeMessage.swift` — Wire protocol types and `AnyCodable` serialization
-- `Diagnostics.swift` — CLI flag parsing and the `doctor` checks
-- `TabHandle.swift` / `FileAttachment.swift` — Profile-qualified tab handles, and loading local files for upload
-- `RunStepsPlan.swift` — Validates a whole `run_steps` batch before any of it runs
-- `ProtectedPaths.swift` — The token directories, and whether a caller-named path or `file:` URL reaches into them
-- `AsyncFIFOLock.swift` — The in-process lock that serialises every tool that is not read-only, held across `await`
-- `NativeInputLock.swift` — The `flock` that keeps two server processes from posting native input at once
-
-Six `extension SafariMCPServer` files carry the parts that need no actor state, so the actor file stays about dispatch and handlers:
-
-- `ToolCatalog.swift` — Every advertised `inputSchema` and the fragments they are built from
-- `ToolArguments.swift` — Reading optional arguments so a wrong type is refused rather than read as absent
-- `ToolParameters.swift` — What each tool sends the extension, validated, shared by the handlers and `preflight`
-- `NativeInput.swift` — Real keyboard and mouse events for the `native: true` paths (Carbon, `CGEvent`)
-- `ScreenshotCapture.swift` — Writing, clipping, scaling and describing a capture
-- `ResultFormatting.swift` — Turning a bridge response or an error into a `CallTool.Result`
-
-In those files, an `internal` member is one the handlers call; everything else is `private`. Swift scopes `private` to the file, so the access level marks the seam between a subsystem and the rest of the server.
+| Stage | Where to start |
+| --- | --- |
+| Launch | [main.swift](../MCPServer/Sources/mcp-safari/main.swift) starts the executable. [Diagnostics](../MCPServer/Sources/mcp-safari/Diagnostics.swift) covers CLI options and installation checks. [HTTPDaemon](../MCPServer/Sources/mcp-safari/HTTPDaemon.swift) manages the optional loopback listener. |
+| Discover | [ToolCatalog](../MCPServer/Sources/mcp-safari/ToolCatalog.swift) defines extension tools. [CompactCatalog](../MCPServer/Sources/mcp-safari/CompactCatalog.swift) adapts discovery to the configuration. [AppleSafariSession](../MCPServer/Sources/mcp-safari/AppleSafariSession.swift) discovers the separate driver catalog. |
+| Validate | Check [ClientPolicy](../MCPServer/Sources/mcp-safari/ClientPolicy.swift), [ToolParameters](../MCPServer/Sources/mcp-safari/ToolParameters.swift) and [RunStepsPlan](../MCPServer/Sources/mcp-safari/RunStepsPlan.swift) together. Batch steps must pass preflight before execution. |
+| Route | [SafariMCPServer](../MCPServer/Sources/mcp-safari/SafariMCPServer.swift) dispatches calls. [WebSocketBridge](../MCPServer/Sources/mcp-safari/WebSocketBridge.swift) connects the authenticated extension and correlates replies. |
+| Return | [ResultFormatting](../MCPServer/Sources/mcp-safari/ResultFormatting.swift) builds MCP results. [OutputContracts](../MCPServer/Sources/mcp-safari/OutputContracts.swift) describes output schemas. |
 
 ### Safari extension (`MCPSafari/`)
 
-A Manifest V3 Safari Web Extension with:
+The [Manifest V3 script lists](../MCPSafari/MCPSafari%20Extension/Resources/manifest.json) determine load order, execution world and frame coverage. The scripts in each group share globals. Check the manifest and [global declarations](../extension-globals.d.ts) when moving code.
 
-- The background, split across ten files of its own and one vendored library that the manifest loads in order. These are classic scripts sharing one global, so a function in any of them may call a function in any other without imports. Order matters only at load time: a statement that runs while the page is loading can see only what the files before it declared, which is why `background.js` is last. The background is deliberately **not** declared `"type": "module"`, because that would give each file its own scope and break every cross-file reference:
-  - `background-config.js` — the cap on discovered ports, timeouts, and the deadline helper the others measure against
-  - `background-state.js` — connection, profile and tab state, and the website-access checks that read it
-  - `background-bridge.js` — the WebSocket client: connecting, its half of the handshake, reconnecting, reporting each port
-  - `background-router.js` — `handleRequest`, one bridge request in and one response out
-  - `background-tabs.js` — tab and window tools, and the native-input handlers that foreground a tab
-  - `background-navigation.js` — `navigate`, and waiting for the load it starts
-  - `background-page.js` — screenshots, page JavaScript execution, window resizing
-  - `background-frames.js` — talking to content scripts, and routing across a page's frames
-  - `vendor/tldts.umd.min.js` — [tldts](https://github.com/remusao/tldts), the Public Suffix List, loaded just before the one file that uses it. It's pinned in the repository's top-level `vendor/package.json`; after changing the pin, `node .github/scripts/vendor_tldts.mjs` copies that release in, with characters past ASCII written as `\u` escapes because Safari doesn't read background scripts as UTF-8, and records its checksums, and the tests fail until it has
-  - `background-cookies.js` — `clear_cookies`, removing one domain's cookies from the profile's store
-  - `background.js` — event listeners, the keepalive, token loading, and startup
-- The content script, split across eight files that the manifest injects in order. Each is its own IIFE and they share one namespace on the isolated world, `window.__mcpSafari`, because the background script re-injects them by name and top-level declarations would collide on the second pass. A file reads only what the ones before it published, so the load order below is also the dependency order:
-  - `content-core.js` — the namespace, element uid bookkeeping, tool errors, event primitives, the bridge to the MAIN-world interceptors
-  - `content-snapshot.js` — page text, shadow-DOM traversal, the accessibility snapshot with its roles, names and redaction
-  - `content-target.js` — turning a uid, selector or text into one element, and whether a real pointer could reach it
-  - `content-input.js` — clicks, React-compatible value setting, typing, form fills, select options
-  - `content-gesture.js` — scrolling, key presses, hover, drag, native-pointer measurement
-  - `dialog-interceptor.js` — the page world's dialog interceptor, loaded here too, for the dialogs that `javascript_tool` code opens in this world when a page's Content Security Policy forbids eval
-  - `content-io.js` — file attachment, element measurement, waiting, interceptor delegates
-  - `content.js` — loaded last, routes one bridge action to the handler that owns it
-- `trace-interceptor.js` — Captures action-window URL, history, console, network, and DOM mutation events
-- `dialog-interceptor.js` — Patches `window.alert/confirm/prompt` before page scripts run. It runs in the isolated world too (above), and a dialog answered in either world uses up the arm in both
-- `console-interceptor.js` — Captures console messages for `read_console`
-- `network-interceptor.js` — Captures XHR/fetch requests for `read_network`
-- `file-drop.js` — Dispatches `drop_file`'s drag events from the page's own world, so page listeners see files they can read
-- `popup.html/js/css` — Extension popup showing connection status
+- **Background** — `background-bridge.js` manages connections, `background-router.js` dispatches requests and `background-frames.js` delivers page operations. Check `background-state.js` and `background-sites.js` for access decisions. `background-tabs.js` handles tab operations and `background-developer.js` supports QA workflows.
+- **Isolated scripts** — `content.js` routes actions. `content-snapshot.js` traverses the DOM, `content-target.js` resolves elements, `content-input.js` handles controls and `content-gesture.js` handles gestures. `content-io.js` includes file operations and waits.
+- **Top-level page scripts** — the trace, dialog, console and network interceptors and `file-drop.js` run in the page world on permitted pages. Treat the evidence they return as page-controlled. The dialog interceptor also loads in the isolated world.
+- **Toolbar** — `popup.html` and `popup.js` show connection status and site controls.
 
 ### macOS host app
 
-A minimal macOS app (`AppDelegate.swift`, `ViewController.swift`) that registers the Safari extension, and the extension's native messaging handler (`SafariWebExtensionHandler.swift`) that serves the auth tokens. The extension compiles `TokenReader/Sources/TokenReader/TokenStore.swift` directly. The standalone `MCPSafari/TokenReader` package tests the same source with `swift test` without building the app. Xcode registers every app it builds, and a registered build beside the installed app lets Safari run a second copy of the extension. The two `.entitlements` files are the only source of the sandbox grants; keep build settings from adding to them.
+The [companion app](../MCPSafari/MCPSafari) includes [SetupBridge](../MCPSafari/MCPSafari/SetupBridge.swift) for locally saved setups. The extension’s native messaging handler reads server tokens using [TokenStore](../MCPSafari/TokenReader/Sources/TokenReader/TokenStore.swift). Run the standalone TokenReader tests to exercise that source without registering another app build.
 
 ## Releasing
 
 CI drives a simulated extension, so it can't exercise Safari's own permission
 prompts, profiles or native input. Check those in Safari itself, on the draft's files, before publishing.
 
-A release is built once and published as built:
-
-1. Dispatch the Release workflow from `main` with the version (`v1.2.3`) and `draft` checked. It checks that the version is unused and that the CLI, extension manifest, Xcode project and a dated changelog entry all carry it, then requires a passing CI run on `main` for that commit and runs the dependency audit. Dispatch once CI has passed on the commit. Only then does it build both architectures unsigned, import the signing certificate, sign, notarize and staple the app, notarize the CLI binaries (including the universal one), re-verify the app extracted from each shipped archive (signature, stapled ticket, Gatekeeper, team, hardened runtime, architecture and entitlements), attest build provenance, and create a **draft** release with the files, their checksums and the changelog entry as its notes.
-2. Test the draft's files: `gh run download <run id> -n final-release` downloads exactly what the draft holds.
-3. Publish the draft with `gh release edit v1.2.3 --draft=false`. Publishing creates the tag, at the commit the files were built from. Don't edit the draft in GitHub's release editor, which can reset its target to a branch. Until then nothing is public and no version number is used up: if the run fails or the files fail testing, delete the draft and dispatch again.
-4. Publishing starts the Published release workflow. It checks every published file against `SHA256SUMS`, its build attestation and Apple's notarization.
-5. Once it passes, update the Homebrew tap. Download the release's checksums with `gh release download v1.2.3 -p SHA256SUMS`, run `python3 .github/scripts/bump_tap.py <checkout of Epistates/homebrew-tap> v1.2.3 SHA256SUMS`, and open a pull request on the tap with the result. The script changes only the version and checksums, and fails rather than half-updating a cask or formula in an unexpected shape.
+1. Check the version in the CLI, manifest, Xcode project and dated changelog entry. Dispatch [Release](../.github/workflows/release.yml) on `main` with an unused version such as `v1.2.3` and `draft` checked.
+2. Preflight checks CI and audits pinned Swift dependencies. If there is no run for the commit, the workflow can accept an earlier passing ancestor when only Markdown files, `LICENSE` or `.gitignore` changed. A run on the commit itself must pass.
+3. The workflow builds both architectures, signs and notarizes the products, verifies the packaged app and creates a draft with artifacts, checksums, provenance attestations and release notes. Download the exact files with `gh run download RUN_ID -n final-release`.
+4. Test those files before publishing. Keep the draft’s target commit intact. Publish a verified draft with `gh release edit v1.2.3 --draft=false`. Publication creates the tag and triggers verification of the published assets.
+5. After verification, download checksums with `gh release download v1.2.3 -p SHA256SUMS`. Run `python3 .github/scripts/bump_tap.py /path/to/homebrew-tap v1.2.3 SHA256SUMS` and open a pull request in the tap repository.
 
 Without `draft`, the Release workflow builds and packages unsigned and creates nothing. Pull requests that touch the release workflow or its scripts run it that way, so a packaging step that only a release exercises fails in review.
 
@@ -181,18 +147,11 @@ python3 .github/scripts/compare_safari.py ../reference/safari-mcp --runs 20
 
 Use `--binary PATH` for a different release executable. Add `--tokens` with `tiktoken` installed to count the compact JSON encoding of the tools array using `o200k_base`. Client prompts, framing, caching and tokenizers can change actual usage. The JSON report includes individual observations, medians and nearest-rank p95 values.
 
-### Local measurements
+### Interpret the report
 
-On December 19, 2026, a 20-run comparison used arm64 macOS 27.2.1, Swift 6.4.2 in release configuration and Node 24.22.1. The reference was safari-mcp 2.25.0 at `6e0d379`, launched through its local `index.js`. The harness rotated launch order with warm filesystem caches. Readiness measures elapsed time from process launch through initialization and the first tool listing. CPU and peak resident memory cover the server process through shutdown. The table excludes Safari, the model, network navigation and the time to perform any browser action.
+Readiness covers process launch, MCP initialization and the first tool listing. Compare the same build configuration, machine and run count. Report the executable revisions and catalog choices alongside medians and p95 values.
 
-| Server and catalog | Tools | Catalog tokens | Median ready | p95 ready | Median CPU | Median peak memory |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| MCPSafari full | 28 | 11,952 | 18.4 ms | 19.5 ms | 20.9 ms | 18.4 MiB |
-| MCPSafari compact | 21 | 10,872 | 18.4 ms | 19.1 ms | 20.9 ms | 18.5 MiB |
-| MCPSafari core | 17 | 7,267 | 15.6 ms | 16.2 ms | 18.4 ms | 18.1 MiB |
-| safari-mcp | 98 | 14,556 | 118.9 ms | 122.9 ms | 153.6 ms | 99.3 MiB |
-
-Catalogs differ in scope. Core intentionally omits tools. Full and compact share underlying operations. None of these numbers measures task success.
+Full and compact expose the same underlying extension operations. Core omits tools, so compare its smaller catalog only for tasks it can complete. Startup timing excludes navigation, model latency and browser actions. Use the live check for a separate measure of workflow success.
 
 ### Live form check
 

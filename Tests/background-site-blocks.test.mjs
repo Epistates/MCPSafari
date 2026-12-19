@@ -85,6 +85,28 @@ test("blocks survive a worker replacement and override granted origins before pr
     assert.equal(saved.blockedHostsV1.length, 0);
 });
 
+test("a page evaluation refusal preserves a popup block across worker restarts", async () => {
+    const saved = {};
+    const w = worker(saved);
+    assert.equal((await w.popup(block)).ok, true);
+    w.tab.url = w.frames[0].url = "https://other.example/";
+    const injections = [];
+    w.context.browser.scripting.executeScript = async ({ func, world }) => {
+        if (func.name === "probeTabAccess") return [{ result: true }];
+        injections.push([func.name, world]);
+        return [{ result: "refused" }];
+    };
+    const request = { tabId: 4, code: "document.title" };
+    const result = await w.send("javascript_tool", request);
+    assert.match(result.error, /Content Security Policy/);
+    assert.deepEqual(injections, [["probeUserCode", "MAIN"]]);
+    assert.deepEqual([...saved.blockedHostsV1], ["pay.example"]);
+    w.tab.url = w.frames[0].url = origin;
+    for (const session of [w, worker(saved)]) {
+        assert.equal((await session.send("javascript_tool", request)).errorCode, "policy_denied");
+    }
+});
+
 test("only the extension popup on a matching regular site can save a decision", async () => {
     const saved = {};
     const w = worker(saved);
@@ -165,5 +187,22 @@ test("transient storage errors recover through one delayed read without a grant 
     assert.deepEqual(JSON.parse(a.data), []);
     assert.equal(b.blocked, true);
     assert.equal(reads, 2);
+    assert.deepEqual(w.calls, []);
+});
+
+test("only a regular-window popup can add a canonical host without visiting it", async () => {
+    const saved = {};
+    const w = worker(saved);
+    const add = { type: "addSiteBlock", host: "other.example" };
+    assert.equal(w.receive(add, { url: origin }, assert.fail), false);
+    w.tab.incognito = true;
+    assert.equal((await w.popup(add)).ok, false);
+    w.tab.incognito = false;
+    for (const host of ["*.example", "example.org:443", "https://example.org/", "a..test", "user@host", ""]) {
+        assert.equal((await w.popup({ ...add, host })).ok, false);
+    }
+    assert.equal((await w.popup(add)).ok, true);
+    assert.deepEqual([...saved.blockedHostsV1], [add.host]);
+    assert.equal((await w.send("tabs_create", { url: "http://other.example:3000/" })).errorCode, "policy_denied");
     assert.deepEqual(w.calls, []);
 });

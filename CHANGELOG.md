@@ -2,14 +2,20 @@
 
 ## [Unreleased]
 
+## [0.6.0] - Pending release
+
+**Upgrade notes** — The app, extension and server require macOS 15 or later. Update all three together, restart MCP clients and reload open pages. Version 0.5.0 targets macOS 14.
+
 ### Added
+- Paste a list of origins in Profiles, format it and preview the unique count. Search, add or remove host blocks in the Safari popup without visiting a site.
+- Set `MCP_SAFARI_DEV=1` to enable development mode for owned tabs on up to 100 exact test origins. Inspect layout and application markers with `dev_probe`, use temporary fixtures or run page JavaScript where policy permits.
 - Run `mcp-safari setup ORIGIN...` to check the installation and generate an owned-tab client entry.
 - Share a local HTTP endpoint with `mcp-safari daemon PORT ORIGIN...`. Each session has its own bridge and owned tabs.
 - Request `status` with `capabilities: true` to discover enabled extension operations and read formats.
 - Read and interact with author-created closed shadow roots when Safari exposes them to extensions.
 
 ### Changed
-- MCPSafari now requires macOS 15 (Sequoia) or later, with Safari 18. Stay on 0.5.x for macOS 14.
+- The documentation now includes a restricted quick start and worked examples for reading pages, verifying saves and checking layouts.
 - Updated the Swift MCP SDK to 1.0.0. Clients can use MCP 2026-07-28 or connect with `initialize` as before.
 - Updated the Public Suffix List used by `clear_cookies` to the version bundled with tldts 7.6.9.
 
@@ -17,6 +23,10 @@
 - The app's Setup tab shows a ready MCP server entry for the bundled server, with its command and a Copy entry button. Before, an entry appeared only after creating a restricted profile.
 - The profile preview says it needs a setup name and an origin before it shows an entry.
 - `javascript_tool` no longer crashes Safari when a result holds `NaN` or `Infinity`, such as an unloaded `<video>`'s `duration`. Results cross from the page as JSON text, so those numbers read as `null`.
+
+### Security
+- Native `press_key` refuses Command+C, Command+V and Command+X, including variants with extra modifiers. The server checks the requested shortcut and its keyboard layout mapping before sending an event. For clipboard access, use the opt-in clipboard tool with local approval.
+- `javascript_tool` runs client code only in the page context. When Content Security Policy prevents evaluation, the tool returns an error and keeps client code out of the extension’s isolated world. Use `snapshot`, `find` or `read_page` for DOM inspection.
 
 ## [0.5.0] - 2026-12-15
 

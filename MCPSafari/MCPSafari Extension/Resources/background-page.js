@@ -249,19 +249,8 @@ async function capturePageContext(tabId) {
 
 // --- JavaScript execution --------------------------------------------
 //
-// The agent's code is compiled in the page's own world, so it sees the page's
-// globals. A page whose Content Security Policy forbids evaluating strings
-// refuses that compile, and then the code runs in the content scripts' isolated
-// world instead, which shares the DOM.
-//
-// Where the code runs is decided before any of it runs, by a probe that only
-// compiles, and never from how a run turned out. A run in the page's world goes
-// through the page's own `Promise`, `Function` and error objects, so a page can
-// make a finished run look like anything, including a refusal; deciding from
-// that once ran the code a second time in the isolated world, repeating every
-// click, submission or purchase it made. A page sets its own CSP, so it can
-// still choose the isolated world by refusing; what it cannot do is get the
-// code run twice.
+// Client source belongs exclusively in MAIN. The isolated world has extension
+// privileges. Never send it client code, even for a compile-only probe.
 
 /**
  * The two forms the agent's code is tried in: a bare expression, then a function body.
@@ -283,8 +272,9 @@ function userCodeSources(code) {
 // "statements", "refused" (this world will not compile strings), or "syntax"
 // (neither form is valid code). The sources arrive ready-made and the answer is
 // a string, so there is nothing of the page's in the result.
-function probeUserCode(expressionSource, statementsSource) {
+function probeUserCode(expressionSource, statementsSource, origin) {
     "use strict";
+    if (origin != null && (location.origin !== origin || window.origin !== origin)) return "denied";
     const refused = (e) => typeof EvalError !== "undefined" && e instanceof EvalError;
     try {
         new Function(expressionSource);
@@ -306,8 +296,9 @@ function probeUserCode(expressionSource, statementsSource) {
 // user's value only ever sits inside `json`, so nothing it holds can read as an
 // outcome. Safari encodes the envelope with NSJSONSerialization, which aborts
 // the whole browser on NaN or Infinity, so the value never crosses as a value.
-function runUserCode(source) {
+function runUserCode(source, origin) {
     "use strict";
+    if (origin != null && (location.origin !== origin || window.origin !== origin)) return { denied: true };
     const failure = (e) => ({ ok: false, error: e && e.message ? String(e.message) : String(e) });
     const success = (value) => {
         try {
@@ -330,45 +321,31 @@ function runUserCode(source) {
     }
 }
 
-const USER_CODE_FORMS = new Set(["expression", "statements", "refused", "syntax"]);
-
 async function handleJavaScript(params) {
+    await ensureTabAccess(params.tabId);
+    return evaluatePageCode(params);
+}
+
+async function evaluatePageCode(params, origin = null, beforeRun = null) {
     const tabId = params.tabId;
-    await ensureTabAccess(tabId);
     const sources = userCodeSources(params.code);
-    const inWorld = async (world, func, args) => {
-        const target = params.frameId === undefined ? { tabId } : { tabId, frameIds: [params.frameId] };
-        const results = await browser.scripting.executeScript({ target, func, args, world });
-        return results && results.length > 0 ? results[0].result : undefined;
+    const target = params.frameId === undefined ? { tabId } : { tabId, frameIds: [params.frameId] };
+    const inPage = async (func, args) => {
+        const results = await browser.scripting.executeScript({ target, func, args, world: "MAIN" });
+        return results?.[0]?.result;
     };
-    const probe = async (world) => {
-        const form = await inWorld(world, probeUserCode, [sources.expression, sources.statements]);
-        // Anything else is a probe that did not run as written; the plain run
-        // below then reports whatever the code does.
-        return USER_CODE_FORMS.has(form) ? form : "statements";
-    };
-
-    let world = "MAIN";
-    let form = await probe("MAIN");
+    const form = await inPage(probeUserCode, [sources.expression, sources.statements, origin]);
+    if (origin !== null && !["expression", "statements", "syntax", "refused"].includes(form)) throw ownershipFailure();
     if (form === "refused") {
-        // The isolated world does not inherit the page's CSP and still shares
-        // the DOM, so DOM-based code survives a strict script-src. Page
-        // JavaScript globals do not exist there, which the caller is told.
-        world = "ISOLATED";
-        form = await probe("ISOLATED");
-        if (form === "refused") {
-            throw new Error(
-                "The page's Content Security Policy blocks evaluating code as a string, "
-                + "in both the page world and the extension's isolated world. "
-                + "Use snapshot, find, or read_page to inspect the page, and click or "
-                + "type_text to drive it."
-            );
-        }
+        throw new Error(
+            "The page's Content Security Policy blocks string evaluation. "
+            + "Use snapshot, find or read_page to inspect the page, and click or type_text to drive it."
+        );
     }
-
-    // Exactly one run, in the world the probe settled on. A form that will not
-    // compile is run as a body, which reports the syntax error as it stands.
-    const outcome = await inWorld(world, runUserCode, [form === "expression" ? sources.expression : sources.statements]);
+    // A body preserves the syntax error when neither form compiled.
+    if (beforeRun) await beforeRun();
+    const outcome = await inPage(runUserCode, [form === "expression" ? sources.expression : sources.statements, origin]);
+    if (origin !== null && outcome?.denied === true) throw ownershipFailure();
     const envelope = outcome && typeof outcome.ok === "boolean" ? outcome : null;
     if (params.typedReply) {
         const lost = () => new Error("No execution result. Code may have run. Check the page before repeating.");
@@ -380,16 +357,12 @@ async function handleJavaScript(params) {
             try { value = JSON.parse(envelope.json); } catch { throw lost(); }
         }
         const kind = envelope.json === undefined ? "undefined" : "json";
-        return { world, kind, value, ...(world === "ISOLATED"
-            ? { warning: "Ran in the extension's isolated world because CSP blocked page evaluation. Only the DOM is shared." } : {}) };
+        return { world: "MAIN", kind, value };
     }
     // No envelope at all has always read as a value of `undefined`.
     const result = envelope ?? { ok: true, json: undefined };
     if (!result.ok) throw new Error(result.error);
-    const value = result.json ?? "undefined";
-    return world === "ISOLATED"
-        ? `${value}\n\n[Ran in the extension's isolated world: the page's CSP blocked evaluation in the page world. The DOM is shared, but page JavaScript globals such as window properties set by the site are not visible.]`
-        : value;
+    return result.json ?? "undefined";
 }
 
 // --- Explicit code editor replacement -------------------------------

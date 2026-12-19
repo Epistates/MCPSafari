@@ -1,52 +1,28 @@
-# Contributing
+# Contributing to MCPSafari
 
-Issues and pull requests are both welcome.
+[Build and test](docs/development.md#build-and-test) · [Architecture](docs/development.md#architecture) · [Tool contracts](docs/tools.md) · [Security reporting](SECURITY.md#reporting-a-vulnerability)
 
-## Before you start
+For changes larger than a bug fix, open an issue first. Describe the browser task, the expected result and the behavior you saw. Use a small public or synthetic page where possible. Remove account data, private URLs, tokens and identifying screenshots. Report suspected vulnerabilities [privately](SECURITY.md#reporting-a-vulnerability).
 
-[docs/development.md](docs/development.md) has the build, the test commands, the
-architecture, and how releases are built. Everything below assumes you can run the
-suites it lists.
+## Find the right test
 
-For anything larger than a bug fix, open an issue first. The tab surface and the
-permission model are both mid-redesign, which is better to hear before you write
-the code than after.
+| If you change… | Exercise… |
+| --- | --- |
+| Tool arguments, discovery or launch policy | [Swift tests](MCPServer/Tests) and the [MCP client harness](.github/scripts/test_mcp_results.mjs). Include a restricted configuration. |
+| Page behavior or extension state | [JavaScript tests](Tests) and the [TypeScript check](docs/development.md#build-and-test). |
+| The bridge | A loopback test using real sockets. [Isolate the token root](docs/development.md#tests-that-start-the-server) when starting a test server. |
+| Permissions or Safari profiles | Real Safari with the matching app and CLI. Record the versions and the grant state. |
+| App packaging and releases | [Packaging tests](.github/scripts) and the [local build wrapper](docs/development.md#build-a-local-app-with-the-cli). |
 
-## What a change needs
+Add a regression test for each behavior change and confirm it fails against the previous implementation. Follow the [development guide](docs/development.md#build-and-test) for local commands and compare with the [CI workflow](.github/workflows/ci.yml).
 
-Every behaviour change carries a test that fails without it. Check that by reverting
-your change and watching the test go red, rather than assuming it would.
+## Check the documentation
 
-Run all four suites before you push:
+Use the implementation and executable tests to verify claims. Check examples against `tools/list` under the documented launch policy. For new options, distinguish source builds from published releases. Link to the relevant [guide](docs/README.md) from the tool reference.
 
-```sh
-(cd MCPServer && swift build && swift test)
-node --test Tests/*.mjs
-node --test .github/scripts/test_mcp_results.mjs
-python3 .github/scripts/test_prepare_release.py
-```
+## Open a pull request
 
-Two kinds of change need more than that. Anything touching the bridge needs a
-loopback test over real sockets, because a faked transport would have passed the
-profile-flapping bug in #54. Anything touching Safari's permission or profile model
-has to be checked against real Safari, because Safari has now twice behaved
-differently from what its documentation implies. Say in the pull request which of
-these you ran, and on which macOS and Safari versions.
-
-## Pull requests
-
-Describe the defect mechanism, then the fix. Naming the behaviour that changed is
-more useful than listing the files you touched.
-
-Add a `CHANGELOG.md` entry under `[Unreleased]`, in one of Added, Changed,
-Deprecated, Removed, Fixed, or Security. The release workflow copies that entry
-onto the release page verbatim, so those headings are the ones that reach users.
-
-Keep unrelated cleanup out of the diff. If you notice something adjacent and wrong,
-say so in the pull request and we will take it separately.
-
-## Security
-
-Please do not open a public issue for a suspected vulnerability.
-[SECURITY.md](SECURITY.md) has the reporting address, and a threat model saying
-what we treat as a vulnerability.
+- Describe what went wrong, why it happened and how the change fixes it.
+- List tests and browser checks you ran, including macOS and Safari versions where relevant. Identify anything still unverified.
+- Keep unrelated cleanup separate.
+- Add a user-facing [changelog](CHANGELOG.md) entry under `[Unreleased]`. Use Added, Changed, Deprecated, Removed, Fixed or Security as appropriate. Before tagging, move the entries into a versioned section. The release workflow uses the section matching the tag.

@@ -27,7 +27,7 @@ test("companion previews exact origins and quotes CLI values without executing t
 
 test("profile drafts reject invalid modes, credentials, paths and shell input", () => {
     for (const origins of ["", "file:///tmp", "https://u:p@example.com", "https://*.example", "https://x.test/",
-        "https://example.com?q=a", "https://url.example:0", "https://x;id", "https://x'$(id)", "https://x,https://y"]) {
+        "https://example.com?q=a", "https://url.example:0", "https://x;id", "https://x'$(id)", "https://x,https://*.example"]) {
         assert.throws(() => build({ ...draft, origins }, "mcp-safari", "json"));
     }
     for (const fields of [{ mode: "personal" }, { name: "-foo" }, { name: "foo;id" }, { name: "x".repeat(49) }]) {
@@ -111,4 +111,22 @@ test("the setup tab shows a ready entry for the default mode and copies it", asy
     const bundled = "/Applications/MCPSafari.app/Contents/Helpers/mcp-safari";
     const build = vm.runInNewContext(source.slice(0, source.indexOf("async function startSetups")) + "clientEntry", {});
     assert.equal(JSON.parse(build(bundled)).mcpServers["mcp-safari"].command, bundled);
+});
+
+test("development preview formats mixed lists and limits the exported owned session", async () => {
+    const { fields } = await setup({});
+    fields.name.value = "qa";
+    fields.mode.value = "development";
+    fields.origins.value = "https://qa.example, http://localhost:3000\nhttps://qa.example";
+    fields.origins.oninput();
+    assert.equal(fields["origin-count"].textContent, "2 / 100 unique");
+    fields.tidy.onclick();
+    assert.equal(fields.origins.value, "https://qa.example\nhttp://localhost:3000");
+    assert.deepEqual(JSON.parse(fields.preview.value).env, {
+        MCP_SAFARI_MODE: "owned", MCP_SAFARI_ORIGINS: "https://qa.example,http://localhost:3000", MCP_SAFARI_DEV: "1",
+    });
+    fields.origins.value += "\nhttps://invalid.example/path";
+    fields.origins.oninput();
+    assert.equal(fields.copy.disabled, true);
+    assert.match(fields.feedback.textContent, /Origin 3/);
 });

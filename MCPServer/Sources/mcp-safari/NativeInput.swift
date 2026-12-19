@@ -773,7 +773,7 @@ extension SafariMCPServer {
         let name: String
     }
 
-    /// Everything here ends the session, takes Safari away from the caller, or
+    /// Everything here accesses the clipboard, ends the session, takes Safari away from the caller, or
     /// opens something outside the page: quit, close, hide, minimize, switch
     /// application, window or Space, go full screen, show the desktop, take a
     /// screenshot, log out, lock, force quit, empty the Trash, raise the open,
@@ -784,6 +784,9 @@ extension SafariMCPServer {
     /// own, so unlike a synthetic one there is no page to contain it. Kept short
     /// on purpose; documented in docs/tools.md.
     nonisolated static let blockedNativeCombos: [BlockedNativeCombo] = [
+        .init(modifiers: .maskCommand, key: "c", name: "Command+C"),
+        .init(modifiers: .maskCommand, key: "v", name: "Command+V"),
+        .init(modifiers: .maskCommand, key: "x", name: "Command+X"),
         .init(modifiers: .maskCommand, key: "q", name: "Command+Q"),
         .init(modifiers: .maskCommand, key: "w", name: "Command+W"),
         .init(modifiers: .maskCommand, key: "h", name: "Command+H"),
@@ -851,7 +854,11 @@ extension SafariMCPServer {
         guard let blocked = blockedNativeCombos.first(where: { combo in
             identities.contains { $0 == combo.key } && flags.isSuperset(of: combo.modifiers)
         }) else { return }
-        throw ToolInputError("Native press_key does not send \(label): it includes \(blocked.name), which quits, closes, hides, or leaves Safari, switches windows or Spaces, shows the desktop, takes a screenshot, opens a file or print sheet or Settings, moves the keyboard into the menus or the toolbar, changes a system setting, or locks, logs out, or empties the Trash, and a real key event cannot be contained to the page. Use close_tab to close a tab, or omit native to send the key to the page only.")
+        let reason = "Native press_key does not send \(label): it includes \(blocked.name)."
+        if ["c", "v", "x"].contains(blocked.key) {
+            throw ToolInputError("\(reason) Use the opt-in clipboard tool with local approval for clipboard access.")
+        }
+        throw ToolInputError("\(reason) A real key event cannot be contained to the page. Use close_tab to close a tab, or omit native to send the key to the page only.")
     }
 
     /// Off the actor like the typing loop: the pause is a suspension, so the

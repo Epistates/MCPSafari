@@ -3,7 +3,7 @@
 }
 
 body {
-    width: 288px;
+    width: 324px;
     padding: 12px;
     margin: 0;
     color: CanvasText;
@@ -94,7 +94,13 @@ body {
 
 #site-check { width: 100%; margin-bottom: 6px; background: #0060bf; }
 #site-block { width: 100%; }
-#site-summary { cursor: pointer; }
+#site-summary { cursor: pointer; font-weight: 600; }
+#site-blocks { border-block: 1px solid rgba(128, 128, 128, 0.25); padding: 10px 0; }
+#site-blocks .block-row { margin: 8px 0 6px; }
+.block-row input { min-width: 0; }
+#block-add:disabled { opacity: .55; cursor: default; }
+#block-count { font-size: 11px; font-variant-numeric: tabular-nums; color: -apple-system-secondary-label; }
+#site-list:not(:empty) { margin-top: 6px; }
 #site-list {
     max-height: 160px;
     overflow-y: auto;

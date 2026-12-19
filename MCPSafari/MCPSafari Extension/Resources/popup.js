@@ -112,7 +112,7 @@ function siteAccessMarkup(access) {
     }
     if (!access?.origin) return "";
 
-    const host = access.origin.replace(/^https?:\/\//, "");
+    const host = access.origin;
     const privacy = access.privateWindow
         ? '<p class="site-hint">Manage automation blocks in a regular window.</p>' : "";
     const hostMarkup = `<span class="site-host">${escapeHtml(host)}</span>`;
@@ -128,7 +128,7 @@ function siteAccessMarkup(access) {
             + (privacy || '<p class="site-hint">Checking access may open a Safari permission dialog. Allowed pages can be shared with your MCP client.</p>');
     }
     const state = access.allowed
-        ? '<span class="site-state allowed">Allowed</span>'
+        ? '<span class="site-state allowed">Allowed by Safari</span>'
         : access.pending
             ? '<span class="site-state">Asking\u2026</span>'
             : access.unresponsive
@@ -175,7 +175,7 @@ function renderSite(access, error = "") {
     if (!available && !details.hidden) {
         details.open = false;
         listRevision++;
-        document.getElementById("site-list").textContent = "";
+        clearBlockList();
     }
     details.hidden = !available;
     const origin = access?.origin;
@@ -194,37 +194,70 @@ function renderSite(access, error = "") {
     if (button.getAttribute("aria-label") !== label) button.setAttribute("aria-label", label);
 }
 
+let listedHosts = null;
+const blockQuery = () => /** @type {HTMLInputElement} */ (document.getElementById("block-query"));
+const blockAdd = () => /** @type {HTMLButtonElement} */ (document.getElementById("block-add"));
+
+function clearBlockList() {
+    listedHosts = null;
+    blockQuery().value = "";
+    blockAdd().disabled = true;
+    document.getElementById("site-list").textContent = "";
+    document.getElementById("block-count").textContent = "";
+}
+
 async function refreshSiteList() {
     const revision = ++listRevision;
     const details = /** @type {HTMLDetailsElement} */ (document.getElementById("site-blocks"));
     const list = document.getElementById("site-list");
     if (details.hidden || !details.open) {
-        list.textContent = "";
+        clearBlockList();
         return;
     }
+    listedHosts = null;
+    blockAdd().disabled = true;
     list.textContent = "Loading\u2026";
     try {
         const result = await browser.runtime.sendMessage({ type: "listSiteBlocks" });
         if (revision !== listRevision || details.hidden || !details.open) return;
         if (!Array.isArray(result?.hosts)) throw new Error();
-        list.textContent = result.hosts.length ? "" : "No blocked sites.";
-        for (const host of result.hosts) {
-            const row = document.createElement("div");
-            row.className = "site-row";
-            const name = document.createElement("span");
-            name.className = "site-host";
-            name.textContent = host;
-            const remove = document.createElement("button");
-            remove.className = "btn-sm";
-            remove.textContent = "Unblock";
-            remove.setAttribute("aria-label", `Unblock ${host}`);
-            remove.addEventListener("click", () => updateBlock(remove, { type: "removeSiteBlock", host }));
-            row.append(name, remove);
-            list.appendChild(row);
-        }
+        listedHosts = result.hosts;
+        renderBlockList();
     } catch (_) {
         if (revision === listRevision) list.textContent = "Blocked sites unavailable.";
     }
+}
+
+function renderBlockList() {
+    if (!listedHosts) return;
+    const query = (blockQuery().value || "").trim().toLowerCase();
+    const list = document.getElementById("site-list");
+    const matches = listedHosts.filter(host => host.includes(query));
+    const existing = listedHosts.includes(query);
+    blockAdd().disabled = !query || existing;
+    document.getElementById("block-count").textContent = existing ? "Already blocked" :
+        query ? matches.length + " of " + listedHosts.length + " blocked sites" : listedHosts.length + " blocked";
+    list.textContent = matches.length ? "" : query ? "No matching blocks." : "No blocked sites.";
+    for (const host of matches) {
+        const row = document.createElement("div");
+        row.className = "site-row";
+        const name = document.createElement("span");
+        name.className = "site-host";
+        name.textContent = host;
+        const remove = document.createElement("button");
+        remove.className = "btn-sm";
+        remove.textContent = "Unblock";
+        remove.setAttribute("aria-label", `Unblock ${host}`);
+        remove.addEventListener("click", () => updateBlock(remove, { type: "removeSiteBlock", host }));
+        row.append(name, remove);
+        list.appendChild(row);
+    }
+}
+
+async function addBlock() {
+    if (!listedHosts || blockAdd().disabled || siteUpdatePending) return;
+    const host = blockQuery().value.trim().toLowerCase();
+    await updateBlock(blockAdd(), { type: "addSiteBlock", host });
 }
 
 async function toggleSiteBlock() {
@@ -243,7 +276,20 @@ async function updateBlock(button, message) {
     error.textContent = "";
     try {
         const result = await browser.runtime.sendMessage(message);
+        if (result?.reason === "host") {
+            error.textContent = "Enter an exact hostname such as shop.example.com. Omit ports and wildcards.";
+            blockQuery().focus();
+            return;
+        }
+        if (result?.reason === "limit") {
+            error.textContent = "You have 512 blocked sites. Remove one before adding another.";
+            return;
+        }
         if (result?.ok !== true) throw new Error();
+        if (message.type === "addSiteBlock") {
+            blockQuery().value = "";
+            blockQuery().focus();
+        }
         if (message.type === "removeSiteBlock" && document.activeElement === button) {
             document.getElementById("site-summary").focus();
         }
@@ -323,6 +369,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     document.getElementById("version").textContent = `v${browser.runtime.getManifest().version}`;
     document.getElementById("site-check")?.addEventListener("click", checkSiteAccess);
     document.getElementById("site-block")?.addEventListener("click", toggleSiteBlock);
+    blockQuery()?.addEventListener("input", renderBlockList);
+    blockAdd()?.addEventListener("click", addBlock);
     document.getElementById("site-blocks")?.addEventListener("toggle", refreshSiteList);
     // Not awaited alongside the connection refresh: this one can sit for a
     // couple of seconds behind Safari's dialog, and the ports should paint

@@ -1,11 +1,23 @@
 # Test a site with a dedicated Safari profile
 
+[Documentation](README.md) · [Tool reference](tools.md) · [Launch policies](deployment.md#launch-policies)
+
+| Test goal | Tool | Extra configuration |
+| --- | --- | --- |
+| Verify layout and app state on a strict CSP page | [`dev_probe`](#development-mode) | Choose Development and list your test origins. |
+| Simulate an API response or change page behavior | [`page_fixture`](#temporary-page-overrides) | Enable QA on one owned origin. |
+| Seed or verify known test keys | [`site_storage`](#storage) | Grant specific keys, including any [synthetic cookies](qa-cookies.md). |
+| Exercise arbitrary Web Storage keys | [Disposable Web Storage](#disposable-web-storage) | Use the separate confirmed or loopback fixture policy. |
+| Inspect a downloaded file | [`download`](#save-a-test-artifact) | Set an artifact directory. |
+
+## Configure the test run
+
 Use synthetic data in a dedicated test account and a site you control. Start a new server run and open its own tab with `tabs_create`. The QA tools require an explicit handle for a non-private tab in this run, a Safari site grant and exactly one HTTP(S) origin. They target the top document. Use `status` and `tools/list` to check the active policy and tool availability.
 
 ```json
 {
   "MCP_SAFARI_MODE": "owned",
-  "MCP_SAFARI_CATALOG": "compact",
+  "MCP_SAFARI_CATALOG": "full",
   "MCP_SAFARI_ORIGINS": "https://qa.example",
   "MCP_SAFARI_QA": "1",
   "MCP_SAFARI_STORAGE_KEYS": "theme,cart,cookie/layout,idb/demo/items/order",
@@ -16,6 +28,46 @@ Use synthetic data in a dedicated test account and a site you control. Start a n
 Replace the example site and use an existing private directory. Omit the directory to disable downloads. Omit both key grants and the [disposable fixture grant](#disposable-web-storage) to disable storage. The full and compact catalogs support QA tools. A launch allowlist can narrow these further. Passive and inactive modes cannot enable them.
 
 The origin check applies to tool targets. It cannot constrain every effect of a page or prevent a server from changing state on a GET. Web Storage and cookies can affect other tabs. The server trusts the launcher, and page results are untrusted. Never allow production credentials, authentication state or personal data in these fixtures. A missing acknowledgement can follow a completed write. Inspect state before any repeat.
+
+## Development mode
+
+New in 0.6.0 (unreleased). Use matching builds of the server and extension, a dedicated Safari profile and an app you control. To inspect layout without granting JavaScript evaluation, start with this client environment.
+
+```json
+{
+  "MCP_SAFARI_MODE": "owned",
+  "MCP_SAFARI_ORIGINS": "https://qa.example,https://staging.example:8443",
+  "MCP_SAFARI_DEV": "1",
+  "MCP_SAFARI_TOOLS": "status,tabs_create,tabs_context,dev_probe,close_tab"
+}
+```
+
+Replace the example origins and restart the server. Check `development`, `developmentOriginCount` and `audit` in the structured `status` result. The example enables two origins. You can also build a [Development profile](profiles.md) in the companion app. That preset includes JavaScript and fixtures by default. Open the app with `tabs_create`. Give the component a stable HTML ID and optionally publish a short, non-sensitive state marker in your test build.
+
+```html
+<section id="cart" data-test-state="ready">Your cart</section>
+```
+
+Call `dev_probe` with the returned tab handle and the ID without a leading `#`.
+
+```json
+{"tabId":"p0t5","elementId":"cart"}
+```
+
+Check `structuredContent.result.matches` first. A missing or duplicate ID returns only the count. One match returns these additional fields.
+
+| Fields | What to check |
+| --- | --- |
+| `rect` | Viewport-relative `x`, `y`, `width` and `height` in CSS pixels. |
+| `overflowX`, `overflowY` | Whether scroll dimensions exceed client dimensions. |
+| `display`, `visibility`, `opacity`, `pointerEvents` | Computed style values. These alone do not establish clickability. |
+| `state`, `truncated` | First 256 UTF-16 units of `data-test-state`, or null when absent. Check for truncation before comparing. |
+
+The probe runs fixed extension code and accepts IDs of 1–128 ASCII letters, digits, dots, underscores, colons or hyphens. It searches the top document's light DOM and needs no string evaluation. Treat all returned data as page-controlled.
+
+**Choose the permissions your test needs.** Without the tool allowlist, development mode adds `dev_probe`, `page_fixture` and `javascript_tool` to the owned catalog. Add `page_fixture` to the example allowlist to simulate an API response. Add `javascript_tool` only for trusted clients that should be able to run arbitrary page code. The page can access its own storage and issue requests even when the QA storage tool is disabled. Use synthetic data. For scoped storage testing, use the QA configuration above with development mode off.
+
+Development mode requires 1–100 exact HTTP(S) origins, owned tabs and full or compact discovery. Each probe, script or fixture targets the current tab’s origin. If the tab changes origins during a permission check, inspect the new page before making another call. Site blocks override matching launch entries. The separate `MCP_SAFARI_QA=1` option still requires a single origin, including when used with development mode. Keep QA off for multi-site development. Private tabs, inactive mode and frame targeting for these operations are unsupported. Safari permissions and site blocks apply. A Content Security Policy refusal ends JavaScript evaluation. Use `dev_probe` to inspect the component instead. Audit notices cover each MCP call, including refused calls. See [audit settings](deployment.md#optional-restrictions) for retention.
 
 ## Temporary page overrides
 

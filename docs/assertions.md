@@ -1,5 +1,17 @@
 # Verifying page changes
 
+[Documentation](README.md) · [Tool reference](tools.md) · [Launch policies](deployment.md#launch-policies)
+
+| What must be true? | Check |
+| --- | --- |
+| A confirmation appeared or a list changed | Use a `wait` assertion on a unique selector or count the matches. |
+| An editor stored the intended text | [Read back the editor model](#replacing-an-editor-model) in personal mode with `javascript_tool` allowed. |
+| A menu accepted a choice | [Check the ARIA widget](#open-aria-menus). The React Select adapter also needs personal mode and `javascript_tool`. |
+| A form was submitted | [Check the input and submission](#verified-input-and-submission), then verify the resulting page or [response](events.md). |
+| A file appeared in the page | [Check file selection](#assisted-file-selection) and the preview before submitting. |
+
+## Assert a DOM change
+
 Use `wait` with a CSS selector, one assertion and an optional timeout in seconds. A successful response includes `structuredContent.wait` with `matched: true` and the assertion name. The extension observes DOM changes and polls for changes to properties such as `value`. It does not click, scroll or focus the element.
 
 ```json
@@ -119,28 +131,6 @@ Add one exact `value` or case-sensitive `label` to choose an enabled option. For
 
 Ambiguous labels and repeated target values prevent dispatch. The extension skips an already selected item. It calls `selectOption` at most once and checks `getValue()` on the same instance after a render opportunity. A controlled parent has up to 500 ms after that checkpoint to commit while the previous choice remains unchanged. If the component remounts or rejects the change, inspect before repeating. Treat results as page evidence. They cannot prove a server commit.
 
-## Verified input and submission
-
-* `type_text` with `{"selector":"#query","text":"map","perKey":true}` dispatches synthetic keyboard and input events one Unicode code point at a time. Use a unique visible, writable, non-sensitive input, textarea or text-only contenteditable and up to 512 printable UTF-16 units. For nested frames, use `find` with `unique:true` first, then pass the returned UID instead of a selector. Alternatively provide a selector and `frameId`.
-* Text appends unless `clearFirst` is true. Contenteditable targets can contain plain text, a placeholder break or one plain paragraph or div. Existing editor text is limited to 32,768 UTF-16 units. The extension checks focus, content and target identity between events and verifies the final result after a render opportunity. Cancellation, a focus change or an unexpected value can leave a partial edit. Inspect before continuing. This mode does not emulate IME composition, edit formatted text or accept submit keys.
-* `form_input` with `{"fields":{"#name":"Ada"},"submit":true}` accepts visible text controls and single selects. It verifies the fields together in the same form before activating its single submit button. Supply `submitSelector` for a specific button when several exist. This requires access to `click`. A failed check may leave field edits. The browser or site can prevent submission, so verify the resulting state separately.
-* `upload_file` with `verifyPreview: true` watches up to 512 candidate elements in the target frame for two seconds. It expects one distinct new visible blob or data source per file. It checks loaded HTML images and video frames. SVG images and single inline background URLs provide source evidence only. Unrelated gallery changes can produce false matches. Prefer a specific `previewSelector` when available. It takes precedence over automatic detection.
-* `upload_file` with `{"selector":"#photo","filePath":"/absolute/path/photo.png","previewSelector":"#preview img"}` requires a changed, loaded, visible blob or data image within two seconds of file delivery. This verifies the preview only. It cannot confirm image identity or a server-side upload. A missing preview can mean the file was already delivered. Inspect before repeating.
-
-## Drag points
-
-For a synthetic `drag`, specify `fromX` and `fromY`, `toX` and `toY`, or both pairs in top-frame viewport CSS pixels. For example, `{"fromSelector":"#tile","toX":246,"toY":128}` drags from the tile to that point. A point fixes the viewport for both ends, disabling automatic scrolling. Both ends must be reachable. Omit `native` and `force` and verify the application's final state.
-
-### Assisted file selection
-
-Use this standalone mode when a site requires a trusted file selection. Tell the user the exact input and files before starting the call. Ask them to click the visible, empty top-frame input once and choose the named files in order while the call is waiting.
-
-```json
-{"tabId":"p0t7","selector":"#document","filePath":"/absolute/path/report.txt","userPicker":true}
-```
-
-The extension waits up to 45 seconds after staging. It observes the trusted click and selection, checks the target again and compares the names, sizes and bytes in order. A successful result includes `pickerVerified: true`. **The page can receive the files before verification finishes.** A mismatch cannot undo an upload. Cancellation, tab changes or missed events require inspection before another attempt. The observer never clicks, dismisses the chooser or retries. Use a separate call from preview verification and batches.
-
 ### Stock widget check
 
 Run from the repository root with Bun and Node 24. The dependencies live in a temporary directory. This test uses an unmodified single-select without an application-provided ref.
@@ -155,7 +145,29 @@ NODE_ENV=production node .github/scripts/check_react_select.mjs "$widget"
 
 The test uses the adapter from the extension in jsdom. Run live Safari checks before relying on a different renderer or version.
 
-### Experimental native file selection
+## Verified input and submission
+
+* `type_text` with `{"selector":"#query","text":"map","perKey":true}` dispatches synthetic keyboard and input events one Unicode code point at a time. Use a unique visible, writable, non-sensitive input, textarea or text-only contenteditable and up to 512 printable UTF-16 units. For nested frames, use `find` with `unique:true` first, then pass the returned UID instead of a selector. Alternatively provide a selector and `frameId`.
+* Text appends unless `clearFirst` is true. Contenteditable targets can contain plain text, a placeholder break or one plain paragraph or div. Existing editor text is limited to 32,768 UTF-16 units. The extension checks focus, content and target identity between events and verifies the final result after a render opportunity. Cancellation, a focus change or an unexpected value can leave a partial edit. Inspect before continuing. This mode does not emulate IME composition, edit formatted text or accept submit keys.
+* `form_input` with `{"fields":{"#name":"Ada"},"submit":true}` accepts visible text controls and single selects. It verifies the fields together in the same form before activating its single submit button. Supply `submitSelector` for a specific button when several exist. This requires access to `click`. A failed check may leave field edits. The browser or site can prevent submission, so verify the resulting state separately.
+* `upload_file` with `verifyPreview: true` watches up to 512 candidate elements in the target frame for two seconds. It expects one distinct new visible blob or data source per file. It checks loaded HTML images and video frames. SVG images and single inline background URLs provide source evidence only. Unrelated gallery changes can produce false matches. Prefer a specific `previewSelector` when available. It takes precedence over automatic detection.
+* `upload_file` with `{"selector":"#photo","filePath":"/absolute/path/photo.png","previewSelector":"#preview img"}` requires a changed, loaded, visible blob or data image within two seconds of file delivery. This verifies the preview only. It cannot confirm image identity or a server-side upload. A missing preview can mean the file was already delivered. Inspect before repeating.
+
+## Drag points
+
+For a synthetic `drag`, specify `fromX` and `fromY`, `toX` and `toY`, or both pairs in top-frame viewport CSS pixels. For example, `{"fromSelector":"#tile","toX":246,"toY":128}` drags from the tile to that point. A point fixes the viewport for both ends, disabling automatic scrolling. Both ends must be reachable. Omit `native` and `force` and verify the application's final state.
+
+## Assisted file selection
+
+Use this standalone mode when a site requires a trusted file selection. Tell the user the exact input and files before starting the call. Ask them to click the visible, empty top-frame input once and choose the named files in order while the call is waiting.
+
+```json
+{"tabId":"p0t7","selector":"#document","filePath":"/absolute/path/report.txt","userPicker":true}
+```
+
+The extension waits up to 45 seconds after staging. It observes the trusted click and selection, checks the target again and compares the names, sizes and bytes in order. A successful result includes `pickerVerified: true`. **The page can receive the files before verification finishes.** A mismatch cannot undo an upload. Cancellation, tab changes or missed events require inspection before another attempt. The observer never clicks, dismisses the chooser or retries. Use a separate call from preview verification and batches.
+
+## Experimental native file selection
 
 For a trusted HTTPS site requiring a real file chooser, use one standalone `upload_file` call in personal mode. Safari must already be in front on the intended tab. Use a disposable file and test profile first. This path needs the same Accessibility permission and idle session as native input. The launch policy must allow `click`, `press_key` and `upload_file`. Limit uploads with `MCP_SAFARI_UPLOAD_ROOT`.
 

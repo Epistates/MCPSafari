@@ -721,9 +721,7 @@
     const armedFor = ({ action, expiresInMs }) =>
         `${action === "accept" ? "accept" : "dismiss"} the next dialog for ${Math.ceil(expiresInMs / 1000)} s`;
 
-    // The dialog interceptor runs in the page's world and in this one, where
-    // javascript_tool runs the agent's code when the page's CSP forbids eval,
-    // and which has an alert, confirm and prompt of its own. A dialog answered
+    // Each world has its own dialog functions. A dialog answered
     // here is read first, so it comes back like one of the page's and the call
     // arms nothing. An arm the page's world took is made here too, from this
     // call's own arguments: the page can forge its world's reply, and must not

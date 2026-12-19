@@ -89,6 +89,20 @@ function backgroundHarness({ cspBlockedWorlds = [], pageScript = null } = {}) {
     run.calls = calls;
     run.runs = () => calls.filter((call) => call.name === "runUserCode").map((call) => call.world);
     run.page = worlds.MAIN;
+    run.development = () => {
+        const url = "https://page.example";
+        context.URL = URL;
+        browser.tabs.get = async () => ({ id: 1, url, incognito: false });
+        vm.runInContext('recordAgentTab(1, "port-8089")', context);
+        for (const world of Object.values(worlds)) world.origin = url;
+        return {
+            isolated: worlds.ISOLATED,
+            block: () => context.installBlocks(["page.example"]),
+            request: (action, args, port = 8089) => context.handleRequest({ id: "d", action, params: {
+                tabId: 1, managed: true, ownedOnly: true, permittedOrigins: ["https://staging.example", url], ...args,
+            } }, port),
+        };
+    };
     run.reactSelect = (params = {}) => vm.runInContext("handleRequest(" + JSON.stringify({
         id: "r", action: "react_select", params: {
             tabId: 1, reactSelect: true, selector: "#country", actionDeadlineMs: Date.now() + 5000, ...params,
@@ -156,30 +170,14 @@ test("async IIFE expression keeps working", async () => {
     assert.equal(await run(code), '"{\\"b\\":42}"');
 });
 
-test("a page CSP that blocks eval falls back to the isolated world", async () => {
-    const run = backgroundHarness({ cspBlockedWorlds: ["MAIN"] });
-
-    const output = await run("1 + 1");
-
-    assert.match(output, /^2\n/, "the value still comes back");
-    assert.match(output, /isolated world/i, "and the caller is told where it ran");
-    assert.match(output, /globals/i, "including what is not visible there");
+test("CSP refuses client code before execution and keeps both probes and runs out of extension contexts", async () => {
+    for (const typed of [true, false]) {
+        const run = backgroundHarness({ cspBlockedWorlds: ["MAIN"] });
+        await assert.rejects(run("1 + 1", typed), /Content Security Policy.*snapshot/);
+        assert.deepEqual(run.calls, [{ name: "probeUserCode", world: "MAIN" }]);
+    }
 });
 
-test("CSP in both worlds reports what to use instead", async () => {
-    const run = backgroundHarness({ cspBlockedWorlds: ["MAIN", "ISOLATED"] });
-
-    await assert.rejects(run("1 + 1"), (err) => {
-        assert.match(err.message, /Content Security Policy/);
-        assert.match(err.message, /snapshot|find|read_page/);
-        assert.doesNotMatch(err.message, /unsafe-eval/, "the raw browser text is replaced with guidance");
-        return true;
-    });
-});
-
-// The fallback is only safe because a CSP refusal happens before any of the
-// code has run. A value the page or the code itself produces must never be
-// able to claim one.
 test("a returned value shaped like a CSP refusal is just a value and the code runs once", async () => {
     const run = backgroundHarness();
 
@@ -254,17 +252,10 @@ test("the page's string built-ins play no part in deciding", async () => {
     assert.deepEqual(run.runs(), ["MAIN"]);
 });
 
-test("a page that refuses, really or not, gets the code run once, in the isolated world", async () => {
-    // A page can always refuse for real, since it sets its own CSP, so a fake
-    // refusal gets it nothing a real one would not. Either way: one run.
-    for (const options of [
-        { cspBlockedWorlds: ["MAIN"] },
-        { pageScript: `Function = function () { throw new EvalError("unsafe-eval"); };` },
-    ]) {
-        const run = backgroundHarness(options);
-        assert.match(await run("1 + 1"), /^2\n\n\[Ran in the extension's isolated world/);
-        assert.deepEqual(run.runs(), ["ISOLATED"]);
-    }
+test("a page reporting a refusal cannot select an extension context", async () => {
+    const run = backgroundHarness({ pageScript: `Function = function () { throw new EvalError("unsafe-eval"); };` });
+    await assert.rejects(run("1 + 1"), /Content Security Policy/);
+    assert.deepEqual(run.calls, [{ name: "probeUserCode", world: "MAIN" }]);
 });
 
 test("a syntax error is reported from the page world, never moved", async () => {
@@ -275,10 +266,10 @@ test("a syntax error is reported from the page world, never moved", async () => 
     assert.deepEqual(run.runs(), ["MAIN"]);
 });
 
-test("typed results preserve JSON values under CSP and distinguish undefined", async () => {
-    const run = backgroundHarness({ cspBlockedWorlds: ["MAIN"] });
+test("typed results preserve JSON values in MAIN and distinguish undefined", async () => {
+    const run = backgroundHarness();
     const reply = await run("42", true);
-    assert.equal(reply.world, "ISOLATED");
+    assert.equal(reply.world, "MAIN");
     assert.equal(reply.value, 42);
     assert.equal((await run("undefined", true)).kind, "undefined");
     assert.equal((await run("null", true)).kind, "json");
@@ -795,4 +786,65 @@ test("React Select policy and preflight errors never reach the page", async () =
         assert.equal((await run.reactSelect(params)).success, false);
     }
     assert.deepEqual(run.calls, []);
+});
+
+test("development JavaScript checks the lease, origin and blocks, and runs only in MAIN", async () => {
+    const run = backgroundHarness();
+    const { request, block } = run.development();
+    const args = { code: "6 * 7", typedReply: true };
+    const evaluate = (options, port) => request("dev_javascript", { ...args, ...options }, port);
+    for (const options of [{ frameId: 1 }, { ownedOnly: false }, { permittedOrigins: ["https://other.example"] }]) {
+        assert.equal((await evaluate(options)).success, false);
+    }
+    assert.equal((await evaluate({}, 8090)).errorCode, "tab_not_owned");
+    assert.deepEqual(run.calls, []);
+    const reply = await evaluate();
+    assert.equal(reply.success, true, JSON.stringify(reply));
+    assert.deepEqual(JSON.parse(reply.data), { kind: "json", world: "MAIN", value: 42 });
+    run.page.location.origin = "https://redirect.example";
+    assert.equal((await evaluate()).errorCode, "tab_not_owned");
+    assert.deepEqual(run.runs(), ["MAIN"]);
+    assert.ok(run.calls.every(c => c.world === "MAIN"));
+    block();
+    assert.equal((await evaluate()).errorCode, "policy_denied");
+    assert.equal((await request("dev_probe", { elementId: "cart" })).errorCode, "policy_denied");
+});
+
+test("development DOM probe works under strict CSP without evaluating any client source", async () => {
+    const run = backgroundHarness({ cspBlockedWorlds: ["MAIN", "ISOLATED"] });
+    const { request, isolated } = run.development();
+    const refused = await request("dev_javascript", { code: "6 * 7", typedReply: true });
+    assert.match(refused.error, /Content Security Policy/);
+    assert.deepEqual(run.calls, [{ name: "probeUserCode", world: "MAIN" }]);
+    const probe = elementId => request("dev_probe", { elementId });
+    assert.equal((await probe("#cart")).errorCode, "invalid_input");
+    const matches = [];
+    isolated.document = { querySelectorAll(selector) {
+        assert.equal(selector, '[id="cart"]');
+        return matches;
+    } };
+    isolated.getComputedStyle = () => ({ display: "grid", visibility: "visible", opacity: "1", pointerEvents: "auto" });
+    const read = async () => {
+        const reply = await probe("cart");
+        assert.equal(reply.success, true, JSON.stringify(reply));
+        return JSON.parse(reply.data);
+    };
+    assert.deepEqual(await read(), { matches: 0 });
+    matches.push({
+        getAttribute(name) { assert.equal(name, "data-test-state"); return "x".repeat(257); },
+        getBoundingClientRect: () => ({ x: 0, y: 2, width: 300, height: 30 }),
+        clientWidth: 300, scrollWidth: 330, clientHeight: 30, scrollHeight: 30,
+    });
+    const report = await read();
+    assert.equal(report.overflowX, true);
+    assert.equal(report.overflowY, false);
+    assert.equal(report.rect.width, 300);
+    assert.equal(report.display, "grid");
+    assert.equal(report.state.length, 256);
+    assert.equal(report.truncated, true);
+    matches.push(matches[0]);
+    assert.deepEqual(await read(), { matches: 2 });
+    isolated.location.origin = "https://redirect.example";
+    assert.equal((await probe("cart")).errorCode, "tab_not_owned");
+    assert.ok(run.calls.slice(1).every(c => c.name === "inspectTestElement" && c.world === "ISOLATED"));
 });

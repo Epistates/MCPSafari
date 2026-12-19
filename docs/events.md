@@ -1,5 +1,15 @@
 # Following Safari events
 
+[Documentation](README.md) · [Tool reference](tools.md) · [Launch policies](deployment.md#launch-policies)
+
+| Evidence you need | Required access |
+| --- | --- |
+| An action saw a matching response | `expectResponsePattern` requires `read_network`. Use full or compact discovery. |
+| A later wait saw a response or a quiet interval | `responsePattern` and `networkIdleMs` also require `read_network`. Background-only runs exclude these waits. |
+| A new tab appeared | `newTab` and `expectNewTab` require `tabs_context` and no origin restriction. Owned and adopted runs exclude both. Using `select_tab` with `newTab` also requires `wait`. |
+
+For the [core quick start](../README.md#quick-start), check a visible change with a [DOM assertion](assertions.md). A quiet network alone says little about whether a save succeeded.
+
 ## Check an event in the same call as the action
 
 Use one expectation with a synthetic `click`, `type_text`, `form_input`, `select_option` or `press_key` in the top document. To check a save, for example, pass the following arguments to `click`.

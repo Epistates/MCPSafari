@@ -176,6 +176,9 @@ extension ClientPolicy {
         if mode != .personal || !allowed.contains("javascript_tool") {
             omit("editor", "verifyOnly", "expectEditorText", "reactSelect")
         }
+        if development && tool.name == "javascript_tool" {
+            omit("frameId")
+        }
         if !allowed.contains("snapshot") { omit("includeSnapshot", "snapshotRevision") }
         if !allowed.contains("wait") { omit("waitForSelector", "waitForText", "waitTimeout") }
         let network = allowed.contains("read_network") && !backgroundOnly

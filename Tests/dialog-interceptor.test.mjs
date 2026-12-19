@@ -330,14 +330,9 @@ test("a read without an action that finds a result says nothing more", async () 
     assert.equal(await handleDialog({}), 'Accepted confirm dialog: "First?" (dialog was already auto-handled)');
 });
 
-// ─── Dialogs the agent's code opens in the isolated world ────────────
-//
-// On a page whose Content Security Policy forbids eval, javascript_tool runs the
-// agent's code in the content scripts' isolated world, and a dialog it opens
-// there is one of that world's own, which the page's interceptor never sees.
-// `isolated.confirm(...)` is that code calling `confirm(...)`.
+// Each world has its own dialog functions and shares one activation.
 
-test("an armed dialog answers one the agent's code opens in the isolated world", async () => {
+test("an armed dialog answers a dialog in the isolated world", async () => {
     const { isolated, shown, handleDialog } = page();
     await handleDialog({ action: "accept" });
 

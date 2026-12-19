@@ -1,5 +1,17 @@
 # Locating a single target
 
+[Documentation](README.md) · [Tool reference](tools.md) · [Launch policies](deployment.md#launch-policies)
+
+| Starting point | How to avoid the wrong target |
+| --- | --- |
+| A current snapshot | Use the UID with `expectRole` and `expectName`. Refresh the snapshot if the node was removed. |
+| Repeated labels | Add a unique `scope` and look up the role and name inside it. |
+| A control that re-renders | Use a strict CSS or role locator with `actionTimeout` so the page can settle before dispatch. |
+
+After dispatch, [verify the result](assertions.md) before deciding whether to repeat the action.
+
+## Choose a strict locator
+
 For synthetic `click`, `hover`, `type_text` and `select_option`, set `actionTimeout`, `role` or `scope` to opt into strict target checks. Calls with only an ordinary CSS selector retain their existing behavior. Use exactly one of `uid`, `selector` and `role`. Coordinate targeting, text targeting, `native: true` and `force: true` are incompatible with these checks.
 
 For example, click the Save button in one form.
@@ -14,7 +26,7 @@ To replace the contents of a text field inside a known frame, pass these argumen
 {"frameId":4,"selector":"input[name=city]","text":"Austin","clearFirst":true,"actionTimeout":2}
 ```
 
-- CSS and role locators search one frame, defaulting to the top frame. `scope` must match one CSS ancestor in that frame. Its descendants can include open shadow trees and assigned slots. A CSS selector still follows CSS rules within each root.
+- CSS and role locators search one frame, defaulting to the top frame. `scope` must match one CSS ancestor in that frame. Its descendants can include [accessible shadow trees](tools.md#shadow-dom) and assigned slots. A CSS selector still follows CSS rules within each root.
 - CSS uniqueness counts hidden matches too. Role matching uses the visible DOM and the same roles and bounded accessible names as `find`. Optional `name` is exact and case-sensitive. This approximation can differ from the macOS accessibility tree.
 - A UID names its frame and document. Use `expectOrigin`, `expectRole` and `expectName` with a UID for additional checks. A removed UID fails immediately. A CSS or role target can be replaced before dispatch, which restarts the stability check.
 - The timeout is in seconds, greater than zero and at most 15. Role and scope default to three seconds. The locator may scroll the target into view. It waits for two animation frames with the same node, position and size, then dispatches only if the visible center receives the hit test. Structural visibility, inert and disabled state, editability for typing, and enabled option availability for selects are checked too. Hit testing stays inside the selected frame and cannot confirm that an outer document leaves the iframe uncovered.

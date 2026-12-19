@@ -1,13 +1,15 @@
 "use strict";
 
-// The host advertises these only for a single test origin. A direct bridge
+// Pin each call to one allowed origin before checking access. A direct bridge
 // request still has to target a leased tab. Never pass the launch policy,
 // destination or other extension state into a page.
-async function runDeveloperTool(tool, params) {
+async function runDeveloperTool(tool, params, port) {
+    const development = tool === "dev_probe" || tool === "dev_javascript";
+    const limit = development || tool === "page_fixture" ? 100 : 1;
     if (params.managed !== true || params.ownedOnly !== true || !agentTabs.has(params.tabId) ||
-        !Array.isArray(params.permittedOrigins) || params.permittedOrigins.length !== 1 ||
+        !Array.isArray(params.permittedOrigins) || !params.permittedOrigins.length || params.permittedOrigins.length > limit ||
         params.frameId !== undefined || params.requireHidden || params.backgroundOnly) throw ownershipFailure();
-    const origin = params.permittedOrigins[0];
+    let origin;
     const deadline = params.qaDeadlineMs ?? null;
     const checkDeadline = () => {
         if (deadline !== null && (!Number.isFinite(deadline) || Date.now() >= deadline)) {
@@ -24,8 +26,10 @@ async function runDeveloperTool(tool, params) {
         try { tab = await withDeadline(browser.tabs.get(params.tabId), PERMISSION_DEADLINE_MS); }
         catch { throw ownershipFailure(); }
         checkDeadline();
-        if (tab?.incognito || !agentTabs.has(params.tabId) || !/^https?:\/\//.test(tab?.url) ||
-            originOfUrl(tab.url) !== origin) throw ownershipFailure();
+        const current = originOfUrl(tab?.url);
+        if (tab?.incognito !== false || !agentTabs.has(params.tabId) || !/^https?:\/\//.test(tab?.url) ||
+            !current || !params.permittedOrigins.includes(current) || (origin && current !== origin)) throw ownershipFailure();
+        origin = current;
     };
     await checkScope();
     if (!developerInputAllowed(tool, params, origin)) {
@@ -35,8 +39,26 @@ async function runDeveloperTool(tool, params) {
     }
     checkDeadline();
     await ensureTabAccess(params.tabId);
-    await checkScope();
-    checkDeadline();
+    const recheck = async () => {
+        await checkScope();
+        if (development) {
+            await enforceSiteBlocks(tool, params);
+            const owner = await ownerForPort(port, params);
+            if (tabOwners.get(params.tabId) !== owner) throw ownershipFailure();
+        }
+        checkDeadline();
+    };
+    await recheck();
+    if (development) {
+        if (tool === "dev_javascript") return evaluatePageCode(params, origin, recheck);
+        // Only the validated ID and origin enter the fixed DOM reader.
+        const results = await withDeadline(browser.scripting.executeScript({
+            target: { tabId: params.tabId }, world: "ISOLATED", func: inspectTestElement,
+            args: [origin, params.elementId],
+        }), PERMISSION_DEADLINE_MS);
+        if (results?.length !== 1 || !results[0].result || results[0].result.denied) throw ownershipFailure();
+        return results[0].result;
+    }
     const { path, area, operation, key, value, body, status, delayMs, latitude, longitude, seconds,
         accuracy, profile, downloadKbps, contentType, pathMatch, method, routes, device, userAgent } = params;
     const dedicated = tool === "page_fixture" && (operation === "device" || operation === "reset")
@@ -145,9 +167,34 @@ async function runDeviceFixture(params, dedicated, checkScope, inject) {
     }
 }
 
+// Serialized into the top frame. Read a fixed set of fields without evaluating
+// page strings, walking into frames or calling an application-provided function.
+function inspectTestElement(origin, id) {
+    if (location.origin !== origin || window.origin !== origin) return { denied: true };
+    if (typeof id !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(id)) return { denied: true };
+    const matches = document.querySelectorAll(`[id="${id}"]`);
+    if (matches.length !== 1) return { matches: matches.length };
+    const element = matches[0];
+    const rect = element.getBoundingClientRect();
+    const style = getComputedStyle(element);
+    const state = element.getAttribute("data-test-state");
+    const finite = n => Number.isFinite(n) ? n : null;
+    return {
+        matches: 1,
+        rect: { x: finite(rect.x), y: finite(rect.y), width: finite(rect.width), height: finite(rect.height) },
+        overflowX: element.scrollWidth > element.clientWidth,
+        overflowY: element.scrollHeight > element.clientHeight,
+        display: style.display.slice(0, 64), visibility: style.visibility.slice(0, 64),
+        opacity: style.opacity.slice(0, 64), pointerEvents: style.pointerEvents.slice(0, 64),
+        state: state === null ? null : state.slice(0, 256), truncated: (state?.length ?? 0) > 256,
+    };
+}
+
 // Validate at both endpoints. Only the launcher knows the storage allowlist.
 // The extension can still enforce the wire shape, area and resource bounds.
 function developerInputAllowed(tool, params, origin) {
+    if (tool === "dev_probe") return typeof params.elementId === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(params.elementId);
+    if (tool === "dev_javascript") return typeof params.code === "string" && params.code.length > 0;
     const fits = (s, limit) => typeof s === "string" && s.length <= limit && new TextEncoder().encode(s).length <= limit;
     const { operation, path, area, key, value, latitude, longitude, delayMs, seconds = 60 } = params;
     if (tool === "site_storage") {

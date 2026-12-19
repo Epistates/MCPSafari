@@ -95,14 +95,19 @@ async function setSiteBlock(message) {
         const tab = await regularActiveTab();
         if (blockedHosts === null) return { ok: false };
         const remove = message.type === "removeSiteBlock";
-        const host = remove ? message.host : automationHost(message.origin);
-        const blocked = remove ? false : message.blocked;
+        const add = message.type === "addSiteBlock";
+        const host = remove || add ? message.host : automationHost(message.origin);
+        const blocked = add ? true : remove ? false : message.blocked;
+        if (add && (typeof host !== "string" || !/^[a-z0-9.-]+$|^\[[a-f0-9:]+\]$/.test(host) ||
+            host.includes("..") || host.startsWith(".") || automationHost("https://" + host) !== host)) {
+            return { ok: false, reason: "host" };
+        }
         if (typeof blocked !== "boolean" || !host || host.length > 253) return { ok: false };
-        if (remove ? !blockedHosts.has(host) : originOfUrl(tab.url) !== message.origin) return { ok: false };
+        if (!add && (remove ? !blockedHosts.has(host) : originOfUrl(tab.url) !== message.origin)) return { ok: false };
         const updated = new Set(blockedHosts);
         if (blocked) updated.add(host);
         else updated.delete(host);
-        if (updated.size > 512) return { ok: false };
+        if (updated.size > 512) return { ok: false, reason: "limit" };
         const revision = blockRevision;
         const hosts = [...updated].sort();
         await browser.storage.local.set({ [BLOCKED_HOSTS_KEY]: hosts });

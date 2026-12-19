@@ -1,6 +1,10 @@
 # One MCP connection, two Safari sessions
 
-Enable the experimental Apple integration with `MCP_SAFARI_APPLE=1`. On Safari 27 and later the host can discover developer tools using `/usr/bin/safaridriver --mcp`. [WebKit's guide](https://webkit.org/blog/18136/introducing-the-safari-mcp-server-for-web-developers/) describes the required developer and remote automation settings. MCPSafari leaves these settings unchanged.
+[Documentation](README.md) · [Tool reference](tools.md) · [Launch policies](deployment.md#launch-policies)
+
+Use the extension for an existing sign-in. Enable the experimental Apple session when you also need a separate developer window. MCPSafari starts `/usr/bin/safaridriver --mcp` on demand and discovers the installed driver’s tools. Availability depends on the local driver and Safari settings.
+
+Use personal mode with the full or compact catalog. Leave background-only mode, origin restrictions, `MCP_SAFARI_TOOLS` and file roots unset. The Apple allowlist below limits only the developer session.
 
 ## Configuration
 
@@ -20,7 +24,7 @@ Use a matching CLI and app. For a client supporting MCP stdio and environment se
 }
 ```
 
-The optional Apple list uses original tool names. Omitting it exposes all compatible tools in the installed catalog. Apple tools can run JavaScript, inspect request bodies and change developer session state. Original content, schemas and structured output pass directly to the client. Extension URL redaction, leases and file restrictions do not apply to Apple tools. The host requires personal mode and either full or compact discovery without background-only, directory or extension allowlist restrictions.
+The optional Apple list uses original tool names. Omitting it exposes all compatible tools in the installed catalog. Review each discovered schema for operations that could execute JavaScript, expose content or change developer session state. Original content, schemas and structured output pass directly to the client. Extension URL redaction, leases and file restrictions do not apply to Apple tools.
 
 ## Choose the target before acting
 

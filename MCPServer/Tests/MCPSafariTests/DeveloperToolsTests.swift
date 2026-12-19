@@ -7,6 +7,41 @@ struct DeveloperToolsTests {
     let base = ["MCP_SAFARI_MODE": "owned", "MCP_SAFARI_ORIGINS": "https://qa.example"]
     typealias Invalid = SafariMCPServer.ToolInputError
 
+    @Test func developmentRequiresExplicitOwnedOriginsAndAlwaysAudits() throws {
+        let dev = base.merging(["MCP_SAFARI_DEV": "1"]) { $1 }
+        for config in [
+            ["MCP_SAFARI_DEV": "1"], ["MCP_SAFARI_DEV": "1", "MCP_SAFARI_MODE": "owned"],
+            dev.merging(["MCP_SAFARI_MODE": "adopted"]) { $1 },
+            dev.merging(["MCP_SAFARI_ORIGINS": "https://a.test,https://*.test"]) { $1 },
+            dev.merging(["MCP_SAFARI_ORIGINS": "https://a.test,https://b.test", "MCP_SAFARI_QA": "1"]) { $1 },
+            dev.merging(["MCP_SAFARI_INACTIVE": "1"]) { $1 },
+            dev.merging(["MCP_SAFARI_CATALOG": "inspect"]) { $1 },
+            dev.merging(["MCP_SAFARI_DEV": "true"]) { $1 },
+        ] {
+            #expect(throws: Invalid.self) { try ClientPolicy(environment: config) }
+        }
+        for config in [[:], base, base.merging(["MCP_SAFARI_QA": "1"]) { $1 }] {
+            #expect(try !ClientPolicy(environment: config).allowed.contains("dev_probe"))
+        }
+        let policy = try ClientPolicy(environment: dev.merging(["MCP_SAFARI_AUDIT": "0"]) { $1 })
+        #expect(policy.development && policy.audit)
+        #expect(policy.allowed.isSuperset(of: ["dev_probe", "javascript_tool", "page_fixture"]))
+        #expect(policy.allowed.isDisjoint(with: ["site_storage", "download", "clipboard"]))
+        #expect(throws: ToolFailure.self) { try policy.authorize("javascript_tool", ["frameId": 1]) }
+        let multi = try ClientPolicy(environment: dev.merging(["MCP_SAFARI_ORIGINS": "https://a.test, https://b.test:8443"]) { $1 })
+        #expect(multi.origins == ["https://a.test", "https://b.test:8443"])
+        try multi.authorize("tabs_create", ["url": "https://b.test:8443/cart"])
+        #expect(throws: ToolFailure.self) { try multi.authorize("tabs_create", ["url": "https://b.test/cart"]) }
+        let narrow = try ClientPolicy(environment: dev.merging(["MCP_SAFARI_TOOLS": "dev_probe,status"]) { $1 })
+        #expect(narrow.allowed == ["dev_probe", "status"])
+        #expect(throws: ToolFailure.self) { try narrow.authorize("javascript_tool", [:]) }
+        for id in ["", "#cart", "a b", String(repeating: "a", count: 129)] {
+            #expect(throws: Invalid.self) { try DeveloperTools.validate("dev_probe", ["elementId": .string(id)]) }
+        }
+        let params = try DeveloperTools.parameters("dev_probe", ["elementId": "cart:total"])
+        #expect(params["elementId"]?.value as? String == "cart:total")
+    }
+
     @Test func qaIsOptInAndNarrowedForEveryStep() throws {
         let qa = base.merging(["MCP_SAFARI_QA": "1"]) { $1 }
         for config in [[:], base, ["MCP_SAFARI_TOOLS": "site_storage,page_fixture,download"]] {

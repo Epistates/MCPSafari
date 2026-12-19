@@ -34,7 +34,7 @@ function loadBackground() {
         return result;
     };
 
-    const tab = { id: 1, active: true, windowId: 1, url: "https://blocked.example/page", title: "T" };
+    const tab = { id: 1, active: true, incognito: false, windowId: 1, url: "https://blocked.example/page", title: "T" };
     const browser = {
         alarms: { create() {}, onAlarm: { addListener() {} } },
         cookies: {
@@ -122,6 +122,8 @@ const PARAMS = {
     javascript_tool: { code: "1 + 1" },
     resize_window: { width: 800, height: 600 },
     find: { text: "Pay" },
+    dev_probe: { elementId: "cart" },
+    dev_javascript: { code: "document.title" },
     page_fixture: { operation: "status" },
     site_storage: { area: "local", operation: "get", key: "test" },
     download: { path: "/data" },
@@ -183,7 +185,7 @@ for (const action of GATED) {
     test(`${action} on an ungranted tab reports permission_required without touching the page`, async () => {
         const harness = loadBackground();
 
-        const qa = ["page_fixture", "site_storage", "download"].includes(action);
+        const qa = ["page_fixture", "site_storage", "download", "dev_probe", "dev_javascript"].includes(action);
         if (qa) harness.evaluate('recordAgentTab(1, "port-undefined")');
         const scoped = qa ? { managed: true, ownedOnly: true, permittedOrigins: ["https://blocked.example"] } : {};
         const response = await harness.request(action, { ...scoped, ...PARAMS[action] });

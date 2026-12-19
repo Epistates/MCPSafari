@@ -13,10 +13,16 @@
         <button id="site-check" class="btn-sm" hidden>Check access</button>
         <button id="site-block" class="btn-sm" aria-describedby="site-scope">Block automation</button>
         <p id="site-scope" class="site-hint">This host on all HTTP and HTTPS ports. Subdomains are separate.</p>
-        <p class="site-hint">To deny extension access itself, choose Safari Settings &rarr; Websites &rarr; MCPSafari &rarr; Deny.</p>
+        <p class="site-hint">Safari permissions and client origin limits still apply after unblocking. Manage extension access in Safari Settings &rarr; Websites &rarr; MCPSafari &rarr; Deny.</p>
     </div>
     <details id="site-blocks" hidden>
         <summary id="site-summary">Blocked sites</summary>
+        <p class="site-hint" id="block-help">Search or block an exact hostname across all ports. Enter a hostname without a scheme or path.</p>
+        <div class="add-row block-row">
+            <input id="block-query" type="search" placeholder="shop.example.com" maxlength="253" aria-label="Find or block a hostname" aria-describedby="block-help" autocomplete="off" autocapitalize="none" spellcheck="false">
+            <button id="block-add" class="btn-sm" disabled>Block</button>
+        </div>
+        <div id="block-count" role="status"></div>
         <div id="site-list"></div>
     </details>
     <div id="site-error" role="alert"></div>

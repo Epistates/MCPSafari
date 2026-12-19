@@ -1,5 +1,11 @@
 # Edit an active field while Safari is in the background
 
+[Documentation](README.md) · [Tool reference](tools.md) · [Launch policies](deployment.md#launch-policies)
+
+**Choose this path for a precise edit in the already active field.** To replace the entire value, use [direct text entry](native.md#replace-or-append-plain-text). To send a shortcut to the frontmost application, review [physical input](tools.md#synthetic-and-native-input) first.
+
+## Check the field and selection
+
 Use `press_key` with `native: true` and `axSetValue: true` to perform a verified text edit in a selected HTTPS tab. Safari can stay behind another application. This mode uses Accessibility to set text or adjust a selection. No keyboard events are posted. Text changes leave caret placement to Safari. Selection-only changes require exact range verification. Use ordinary foreground native input for a page that requires actual keyboard events.
 
 Start with the [direct Accessibility requirements](native.md#shared-requirements). Both `press_key` and `type_text` must be allowed. The field must already be the active element in the top document. Supply a current UID, the exact non-sensitive field text, and both endpoints of the current selection in UTF-16 units. The end is exclusive. Equal offsets specify a caret.

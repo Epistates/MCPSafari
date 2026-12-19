@@ -1,5 +1,16 @@
 # Passive page inspection
 
+[Documentation](README.md) · [Tool reference](tools.md) · [Launch policies](deployment.md#launch-policies)
+
+| Question | `format` |
+| --- | --- |
+| What does the document say? | `text`, `html`, `snapshot`, `analysis` |
+| Which items can I extract? | `links`, `tables`, `forms`, `options`, `images` |
+| Why does this layout look different? | `style`, `css`, `viewport`, `compatibility` |
+| What does the page expose? | `metadata`, `performance`, `storage`, `pwa`, `frames` |
+
+The `frames` report is unavailable in background-only runs and runs with an origin allowlist. For a known frame, check the [frame targeting rules](tools.md#iframes) for the operation you plan to use.
+
 Use `read_page` with a specific tab. Most reports describe one document, with `frameId` defaulting to the top frame. Results appear in `structuredContent.page`. Safari's normal site access requirements still apply.
 
 ## Find and inspect elements

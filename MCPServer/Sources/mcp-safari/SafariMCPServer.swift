@@ -236,7 +236,9 @@ actor SafariMCPServer {
                 let entry = AuditEntry(run: runID, action: actionID, mode: policy.mode,
                                        name: auditedName, apple: appleCall, outcome: outcome, ms: ms)
                 if policy.audit {
-                    logger.notice("audit v=1 run=\(runID) action=\(actionID) mode=\(entry.mode) tool=\(entry.tool) outcome=\(outcome.rawValue) ms=\(ms)")
+                    var auditLogger = logger
+                    if policy.development && auditLogger.logLevel > .notice { auditLogger.logLevel = .notice }
+                    auditLogger.notice("audit v=1 run=\(runID) action=\(actionID) mode=\(entry.mode) tool=\(entry.tool) outcome=\(outcome.rawValue) ms=\(ms)")
                 }
                 do { try policy.auditLog?.append(entry) }
                 catch { logger.error("Could not persist audit event \(actionID). Check audit directory availability and permissions.") }
@@ -396,7 +398,7 @@ actor SafariMCPServer {
             case "resize_window":   return try await handleResizeWindow(args)
             case "clear_cookies":   return try await handleClearCookies(args)
             case "wait":            return try await handleWait(args)
-            case "site_storage", "page_fixture", "download":
+            case "site_storage", "page_fixture", "download", "dev_probe":
                 var params = try DeveloperTools.parameters(tool, args)
                 if tool == "site_storage", let site = policy.fixtureOrigin, FixtureStorage.confirmedOrigin(site) {
                     let approval = try StorageApproval(site: site, args: args)
@@ -666,6 +668,13 @@ actor SafariMCPServer {
             "status": try Value(encoding: status),
             "instance": try Value(encoding: AnyCodable(instance)),
         ]
+        if policy.development {
+            fields["development"] = true
+            fields["audit"] = true
+            let count = Set(policy.origins ?? []).count
+            fields["developmentOriginCount"] = .int(count)
+            content.append(Self.textContent("Development mode enabled. Owned tabs, allowed origins: \(count), audit logging on."))
+        }
         if let apple {
             let state = await apple.status
             fields["apple"] = state
@@ -1465,7 +1474,9 @@ actor SafariMCPServer {
     private func handleJavaScript(_ args: [String: Value]) async throws -> CallTool.Result {
         var params = try Self.javaScriptParams(args)
         params["typedReply"] = AnyCodable(true)
-        let response = try await send("javascript_tool", args, params: params)
+        if policy.development { DeveloperTools.applyDeadline(args, to: &params) }
+        // An older extension must reject this call instead of using its legacy evaluator.
+        let response = try await send(policy.development ? "dev_javascript" : "javascript_tool", args, params: params)
         if args["_batchDeadline"] != nil, (response.data?.stringValue?.utf8.count ?? 0) > 65536 {
             throw ToolFailure(code: "batch_result_too_large", message: "JavaScript was dispatched. Its result exceeded 65536 bytes.",
                               retryable: false, recoveryAction: "inspect_batch_result")

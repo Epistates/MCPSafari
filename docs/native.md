@@ -1,5 +1,18 @@
 # Direct controls through macOS Accessibility
 
+[Documentation](README.md) · [Tool reference](tools.md) · [Launch policies](deployment.md#launch-policies)
+
+| Task | Input path | Effect on focus |
+| --- | --- | --- |
+| Ordinary page interaction | Synthetic DOM action | Can work in a background tab. |
+| Activate a supported control in the selected tab | `native: true` with `axPress: true` | Safari can stay behind another app. |
+| Edit a supported field | `native: true` with `axSetValue: true` | Check the current value or [selection](ax-keys.md) first. |
+| Deliver physical input | [Native events](tools.md#synthetic-and-native-input) | Requires frontmost Safari and can move the pointer or type into the focused field. |
+
+## Before using Accessibility
+
+Native actions require personal mode and macOS Accessibility access. Check the [shared requirements](#shared-requirements) before dispatch.
+
 Safari can stay behind another application while MCPSafari presses a control or edits plain text in the selected tab. These actions use macOS Accessibility. They make no request to raise Safari, select a tab, change keyboard focus, scroll the page or move the pointer. They send no global events and leave the clipboard alone. Safari and the page may react by transferring focus, navigating, opening a dialog or submitting a form.
 
 Use `snapshot` to check the intended control, address and accessible name. Supply the same profile-qualified tab handle. Prefer a current top-frame UID. The identifiers here are examples.

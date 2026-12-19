@@ -1,16 +1,27 @@
 # Saved launch profiles
 
+[Documentation](README.md) · [Tool reference](tools.md) · [Launch policies](deployment.md#launch-policies)
+
+| What you want to reuse | Where it lives | How to select it |
+| --- | --- | --- |
+| Website sign-ins | Safari browser profile | Choose a [profile-qualified tab](tools.md#safari-profiles). |
+| A configuration to copy | Companion app | Open **Profiles** and select a saved setup. |
+| A policy shared by local clients | CLI launch profile | Pass `--profile NAME` to each server process. |
+
+Use `--name` to label an individual run. Two runs using the same saved configuration still have separate run identities.
+
 Save a named set of restrictions once and reuse it from different MCP clients. A launch profile configures a server. Safari still chooses the browser profile, stores its website permissions and keeps its cookies. MCPSafari saves no account data, tab handles, workspace identities or server tokens in a launch profile.
 
 ## Create a setup in the companion app
 
-Open **MCPSafari → Profiles**. Enter a short name and one exact HTTP or HTTPS origin per line. Leave off the trailing slash and any default port. Choose how the client may interact with those sites.
+Open **MCPSafari → Profiles**. Enter a short name and up to 100 exact HTTP or HTTPS origins (4,096 characters total). Separate entries with commas or new lines. **Format list** removes duplicates and puts each origin on its own line. The preview exports a comma-separated `MCP_SAFARI_ORIGINS` value. Leave off the trailing slash and any default port. Choose how the client may interact with those sites.
 
 | Access | Effect |
 | --- | --- |
 | Background reader | Uses existing listeners without a permission probe. This is the default for new setups. |
 | Read only | Allows page reads that may trigger a Safari permission prompt. |
 | Agent tabs | Allows interaction in tabs belonging to this server run or workspace. |
+| [Development](qa.md#development-mode) | Owned tabs with page JavaScript, temporary fixtures, layout probes and automatic audit notices. Choose only trusted test sites. |
 | Approved tabs | Also permits adopting an existing tab after local confirmation. |
 
 **Save setup** stores the name, mode and origins in the app’s local preferences. Select a saved setup to update it or change its name to save a copy. The app can keep up to 50 setups. Deleting one removes the local copy only.
@@ -64,9 +75,12 @@ To revise a policy, save under a new name, inspect it and switch your client arg
 
 There are three separate decisions. A launch profile restricts one MCP server. **Block automation** in the toolbar restricts direct MCPSafari requests in the extension. Safari's website permission determines whether the extension itself can access the site.
 
+For example, a profile listing `https://shop.example:8443` permits that origin only. A toolbar block for `shop.example` prevents direct automation there on every port, even when Safari allows the extension. Removing the block leaves both the launch policy and Safari permissions in place.
+
 1. Visit a website in a regular window and open MCPSafari's toolbar button.
 2. Check the host and choose **Block automation**. The popup checks status passively. **Check access** can trigger a Safari permission prompt. Check for **Automation blocked**. The block covers that exact hostname on every HTTP and HTTPS port. Subdomains have separate entries.
-3. To undo a block, expand **Blocked sites** in a regular window and choose **Unblock** beside the host. You can do this from another website. Safari's own permissions still apply.
+3. To block a site without visiting it, expand **Blocked sites**, enter an exact hostname like `shop.example` and choose **Block**. Leave out the scheme, port and path.
+4. To find an existing rule, type part of the hostname in the same field. Choose **Unblock** beside the matching host. Safari's own permissions still apply.
 
 To deny the extension itself, open **Safari → Settings → Extensions → MCPSafari Extension → Edit Websites** and choose **Deny** for the website. Check each Safari profile you use. See [Apple's extension settings guide](https://support.apple.com/en-us/102343).
 

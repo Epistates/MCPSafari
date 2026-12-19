@@ -1498,17 +1498,18 @@ test("confirmed Web Storage discovery advertises one HTTPS site and refuses a di
     assert.equal(response.isError, true);
 });
 
-test("all four companion exports launch a managed server with the intended catalog", async t => {
+test("all companion exports launch a managed server with the intended catalog", async t => {
     const source = await readFile(new URL("../../MCPSafari/MCPSafari/Resources/Setups.js", import.meta.url), "utf8");
     const build = runInContext(source.slice(0, source.indexOf("async function startSetups")) + "configuration", createContext({ URL }));
-    for (const mode of ["passive", "read-only", "owned", "adopted"]) {
+    for (const mode of ["passive", "read-only", "owned", "adopted", "development"]) {
         const setup = { name: "review", mode, origins: "https://docs.example" };
         const { env, args } = JSON.parse(build(setup, "mcp-safari", "json").text);
         const { ask } = await startServer(t, mode, { settings: env, args });
         const names = new Set((await ask("tools/list")).tools.map(tool => tool.name));
         assert.ok(names.has("read_page"), mode);
         assert.equal(names.has("clear_cookies"), false, mode);
-        assert.equal(names.has("click"), mode === "owned" || mode === "adopted", mode);
+        assert.equal(names.has("click"), ["owned", "adopted", "development"].includes(mode), mode);
+        assert.equal(names.has("dev_probe"), mode === "development");
     }
 });
 
@@ -1656,4 +1657,43 @@ test("HTTP daemon isolates two owned sessions and retires both bridges", { timeo
     child.kill("SIGTERM");
     assert.equal((await bounded(exited, "daemon shutdown"))[0], 0);
     for (const port of ports) await assert.rejects(readFile(join(root, "tokens", String(port))), { code: "ENOENT" });
+});
+
+test("development mode advertises scoped tools, audits calls and uses a distinct evaluation action", async t => {
+    const { ask, port, tokenFile, logs } = await startServer(t, "dev", { settings: {
+        MCP_SAFARI_MODE: "owned", MCP_SAFARI_ORIGINS: "https://qa.example,https://staging.example", MCP_SAFARI_DEV: "1",
+    } });
+    const { tools } = await ask("tools/list");
+    const names = tools.map(tool => tool.name);
+    for (const name of ["dev_probe", "javascript_tool", "page_fixture"]) assert.ok(names.includes(name));
+    for (const name of ["site_storage", "download", "clipboard"]) assert.ok(!names.includes(name));
+    assert.equal(tools.find(t => t.name === "javascript_tool").inputSchema.properties.frameId, undefined);
+    const call = (name, args) => ask("tools/call", { name, arguments: args });
+    const status = (await call("status", {})).structuredContent;
+    assert.equal(status.development, true);
+    assert.equal(status.developmentOriginCount, 2);
+    assert.equal(status.audit, true);
+    const context = await startExtension(t, port, await readFile(tokenFile, "utf8"));
+    runInContext(`const requests = [];
+        handleRequest = async request => {
+            requests.push(request);
+            const reply = request.action === "dev_probe" ? { matches: 1 } : { world: "MAIN", kind: "json", value: 42 };
+            return { id: request.id, resolvedTabId: 7, success: true, data: JSON.stringify(reply) };
+        };`, context);
+    const tabId = "p0t7";
+    assert.equal((await call("javascript_tool", { tabId, frameId: 1, code: "42" })).isError, true);
+    assert.equal((await call("dev_probe", { tabId, elementId: "cart", code: "42" })).isError, true);
+    const probe = await call("dev_probe", { tabId, elementId: "cart" });
+    assert.notEqual(probe.isError, true, JSON.stringify(probe));
+    const reply = await call("javascript_tool", { tabId, code: "42" });
+    assert.equal(reply.structuredContent.result, 42, JSON.stringify(reply));
+    const requests = JSON.parse(runInContext("JSON.stringify(requests)", context));
+    assert.deepEqual(requests.map(r => r.action), ["dev_probe", "dev_javascript"]);
+    assert.equal(requests[0].params.elementId, "cart");
+    assert.match(logs(), /mode=owned tool=dev_probe outcome=success/);
+    for (const { params } of requests) {
+        assert.equal(params.ownedOnly, true);
+        assert.deepEqual(params.permittedOrigins, ["https://qa.example", "https://staging.example"]);
+        assert.equal(params.tabId, 7);
+    }
 });

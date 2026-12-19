@@ -1,5 +1,7 @@
 # Security Policy
 
+[Report privately](#reporting-a-vulnerability) · [Threat model](#threat-model) · [Browser access and data](#browser-access-and-data) · [Permissions](#permissions) · [Launch policies](docs/deployment.md#launch-policies)
+
 ## Supported Versions
 
 Security support is provided for the latest released version on `main`.
@@ -81,15 +83,21 @@ running under the same macOS account remain in the trust boundary.
 
 MCPSafari runs locally, but your MCP client receives tool results and may send them to its model provider. The extension can read and act on sites where you grant it access, using your existing Safari session.
 
-The details below describe `main`; installed releases may differ.
+These controls describe `main`. Check the [matching tag](https://github.com/Epistates/MCPSafari/tags) for an installed release.
 
-### Optional access in the release candidate
+### Optional access and shared state
 
 Protect the optional [workspace UUID](docs/deployment.md#resume-owned-tabs-after-a-restart) as a credential. Reuse transfers ownership of the workspace’s still-leased tabs to the next server process, including permission to close them.
 
 The [QA tools](docs/qa.md) act in owned tabs on a single configured test origin. Storage can span tabs and a test cookie can span ports. An approved IndexedDB store grants access to multiple records. Clearing and importing can change every approved key in an area. Never approve keys holding credentials. A download can make an authenticated request and persist untrusted content. Page fixtures can change application behavior and are observable by the page. Keep QA data and artifact directories separate from personal accounts and production files.
 
-[Clipboard access](docs/deployment.md#local-clipboard-approval) needs local approval per operation. [Approved scripts](docs/deployment.md#approved-scripts-and-test-fixtures) can be selected individually or from a configured directory. Review the code and control the source paths. Clients with both batch and JavaScript privileges can run scripts in `run_steps`. Never treat a client-side batch approval as read-only. The compact catalog groups actions, so a client-level grant of one tool can cover several operations. Use the canonical launch allowlist to restrict them separately.
+The [clipboard tool](docs/deployment.md#local-clipboard-approval) needs local approval per operation. Native `press_key` refuses Command+C, Command+V and Command+X even with extra modifiers.
+
+[Development mode](docs/qa.md#development-mode) explicitly enables page JavaScript, temporary fixtures and a fixed DOM probe in owned tabs on up to 100 listed origins. Each call stays bound to the origin selected before Safari checks access. A redirect to another listed origin requires a fresh call. Use only with trusted clients and disposable test data. Page JavaScript can read and modify application state independently of QA storage grants. Limit `MCP_SAFARI_TOOLS` to the operations you need. Development mode enables audit notices even when ordinary logging is quieter.
+
+`javascript_tool` evaluates client code only in the page world. If page policy refuses evaluation, the operation fails. Extension APIs and storage belong to the extension's own scripts.
+
+[Approved scripts](docs/deployment.md#approved-scripts-and-test-fixtures) can be selected individually or from a configured directory. Review the code and control the source paths. Clients with both batch and JavaScript privileges can run scripts in `run_steps`. Never treat a client-side batch approval as read-only. The compact catalog groups actions, so a client-level grant of one tool can cover several operations. Use the canonical launch allowlist to restrict them separately.
 
 [Worker maintenance](docs/deployment.md#operator-maintenance) can disrupt sessions and invalidate state. Its confirmation argument records caller intent. Restrict this launch mode to trusted operators. Avoid concurrent clients.
 
@@ -154,11 +162,13 @@ The name test is a heuristic, so a secret under a name nobody has thought of is 
 
 ### Tabs on sites you have not granted
 
-Safari's tabs API returns a URL and title for every open tab, including tabs on sites you never granted the extension, and the `tabs` permission is what allows that. `tabs_context`, `tabs_create`, `select_tab`, and `navigate` therefore describe a tab (its URL and its title) only when its site is known to be granted. The tab otherwise stays in the listing with its handle, window, and state and reports `"access": "not_granted"`, so an agent can still address it and is told what to ask you for.
+Safari can disclose tab metadata to the extension through the `tabs` permission. MCPSafari limits what reaches the client. In a personal listing an unknown site can appear with a handle, window and state while `access: "not_granted"` replaces its URL and title. Launch policies can further limit which tabs and fields appear.
 
 The same rule covers where a tab lands. `navigate` (including `reload`, which needs no access to the page), `back` and `forward`, and the "Page navigated to" note after a click that loads a page name only the origin, with a note that the URL and title are withheld, when the page it landed on is not a granted site. That includes a redirect or a history entry nobody named. A `tabs_create` with no URL, which opens the browser's own homepage, is described the same way. A URL the caller passed to `tabs_create` is reported back as given, and when the tab loaded a different page, its `navigatedTo` names that page by the same rule: the URL, redacted, on a granted site, and otherwise the origin only.
 
-"Known" means a call has already run on a page of that site. It is not read from `permissions.contains`, which on Safari answers for what the manifest requests rather than what you granted, and it is not probed, because probing a site Safari has not decided on raises its permission dialog. Once a tool call has succeeded on a site, that is remembered across Safari restarts, in the extension's local storage, as a list of origins capped at 500 (the one confirmed longest ago is dropped first). An origin is forgotten the moment a call to it is refused. The consequences are that a site you granted but nothing has touched yet reads as `not_granted` until something does, and that a site you revoke in Safari Settings keeps showing its URL and title in `tabs_context` until the next call to it is refused. The extension still receives the URL and title from Safari. This controls what it reports, and what Safari discloses to the extension is Safari's to decide.
+The extension learns an origin when a page loads its scripts or a probe reaches the page. A listing avoids probing each tab. Private-window observations stay in memory. The extension can remember up to 500 origins in local storage. A new grant may appear unknown until the page loads or a call succeeds. Revoked access can still appear granted until Safari refuses a call.
+
+Opening the toolbar menu and choosing **Check access** are separate actions. The latter can trigger a Safari permission prompt. See [website access](docs/tools.md#website-access) for recovery and [site preferences](docs/profiles.md#site-preferences) for local automation blocks.
 
 ### Tab URL redaction
 
@@ -187,8 +197,8 @@ The extension requests these permissions in `manifest.json`:
 | `webNavigation` | List a page's frames, so tools can reach into iframes |
 | `nativeMessaging` | Read the per-port token files through the extension's own native handler (`TokenStore.swift`); the host app never handles a token |
 | `alarms` | Keepalive that rereads token files and redials servers |
-| `storage` | `storage.session`: the tab each server pinned with `select_tab`. `storage.local`: the sites known to be granted and manually added ports |
-| `cookies` | `clear_cookies`: remove the cookies of one named domain in the profile the extension runs in. Only a count is returned, never a cookie's name or value, and host access still bounds which sites' cookies it can see. A public suffix such as `co.uk` or `github.io` is refused, checked against the Public Suffix List the extension carries (see below) |
+| `storage` | Session storage can hold tab selections and leases. Local storage includes known origins, blocked hosts and manually added ports. |
+| `cookies` | [Cookie deletion](docs/clear-cookies.md) supports a specific cookie, host or domain. Host access and public suffix checks constrain deletion. Review [QA cookie access](docs/qa-cookies.md) separately for approved test data. |
 
 | Host access / injection | Purpose and scope |
 |-|-|
@@ -198,8 +208,7 @@ The extension requests these permissions in `manifest.json`:
 
 The page-world scripts load on permitted pages even when no MCP client is connected.
 Dialog APIs remain native until `handle_dialog` explicitly arms a one-dialog policy.
-The policy covers the page's world and the extension's isolated world, where
-`javascript_tool` runs code on a page whose Content Security Policy forbids eval.
+The dialog policy covers the page and extension worlds.
 It expires after 30 seconds or the next dialog in either world, whichever comes
 first; navigation also restores native APIs. A dialog answered in the isolated
 world stays there: the page can learn only that a dialog was answered, and by

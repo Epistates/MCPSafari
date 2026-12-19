@@ -158,6 +158,9 @@ aside h2, label { font-weight: 600; font-size: 13px; }
 #profiles { display: grid; gap: 10px; }
 #profiles p { margin: 0; font-size: 12px; }
 .line { display: flex; gap: 8px; align-items: center; }
+.origin-editor { display: grid; gap: 6px; }
+#origin-count { margin-right: auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+#tidy:disabled { color: var(--muted); cursor: default; }
 .line select { margin-right: auto; max-width: 58%; }
 .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 label { display: grid; gap: 6px; min-width: 0; }

@@ -4,8 +4,7 @@
  * Loaded into two worlds, each with a window and an alert, confirm and prompt
  * of its own. In the page's world it answers the page's dialogs, and the
  * content script asks it by message. In the content scripts' isolated world it
- * answers the dialogs opened by the agent's code, which javascript_tool runs
- * there when the page's Content Security Policy forbids eval; content-io.js
+ * handles dialogs from extension scripts directly. content-io.js
  * arms and reads it directly, and the page cannot reach it. An arm is made in
  * both, and the first dialog in either world uses it up in both.
  */

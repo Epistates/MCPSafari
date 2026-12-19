@@ -1,5 +1,16 @@
 # Delete cookies in one Safari profile
 
+[Documentation](README.md) · [Tool reference](tools.md) · [Launch policies](deployment.md#launch-policies)
+
+| Intended scope | Request |
+| --- | --- |
+| One known name, domain and path | [Exact target](#expire-one-cookie) |
+| Script-visible root cookies | [Host with pageRoot](#clear-script-visible-root-cookies) |
+| Host-only cookies across paths | [Host](#clear-host-only-cookies-across-paths) |
+| Broad site cleanup | [Domain](#clear-a-whole-site) |
+
+**Check the profile first.** Other tabs in that profile can lose their sign-in. A tab handle chooses the profile, even when the domain in the request differs from the tab’s site.
+
 Use `clear_cookies` in personal mode. Read-only, owned and adopted modes exclude this profile-wide tool. For synthetic data in an owned QA tab, see [scoped synthetic cookies](qa-cookies.md).
 
 Pass a tab handle in `tabId` to select its profile. Omitting it uses the selected profile. All modes can affect Secure cookies. Use `host.pageRoot` to preserve HttpOnly cookies. Responses omit cookie values.

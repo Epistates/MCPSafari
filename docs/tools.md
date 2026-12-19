@@ -1,20 +1,36 @@
 # Tools and usage
 
-[Back to README](../README.md) · [Setup](setup.md)
+[Documentation](README.md) · [Setup](setup.md) · [Worked examples](workflows.md) · [Launch policy](deployment.md)
 
 This reference describes `main`, which may include tools and options not yet in a published release. See [Releases](https://github.com/Epistates/MCPSafari/releases) for the documentation at your installed version.
+
+| During a task | Look up |
+| --- | --- |
+| Connect and choose a tab | [Diagnostics](#diagnostics) · [Tab handles](#tab-handles) · [Safari profiles](#safari-profiles) · [Website access](#website-access) |
+| Read only what matters | [Page reading](#page-reading) · [Scoped reads](#scoped-reads-and-revisions) · [Frames](#iframes) · [Shadow DOM](#shadow-dom) |
+| Change a page | [Targeting](#element-targeting) · [Input](#synthetic-and-native-input) · [Forms](#form-filling) · [Files](#file-upload-and-drop) |
+| Verify or recover | [Evidence](#strict-actions-and-event-evidence) · [Results](#results) · [Failures](#failures) · [Waiting](#waiting-and-recovery) |
+| Automate several steps | [Batches](#bounded-action-batches) · [Multiple agents](#several-agents-at-once) · [Capture limits](#capture-and-filter-limits) |
 
 ## Standard tools
 
 The default personal catalog has 28 names. [Compact discovery](deployment.md#compact-tool-discovery) exposes 21 names for the same underlying operations. This reference uses canonical names. Launch policies can narrow both discovery and execution.
 
-Additional tools are opt-in. [Single-origin QA](qa.md) offers `page_fixture`, `site_storage` and `download`. Separate policies enable [clipboard access](deployment.md#local-clipboard-approval), [maintenance](deployment.md#operator-maintenance) or [Apple developer tools](apple-session.md).
+Additional tools are opt-in. [Single-origin QA](qa.md) offers `page_fixture`, `site_storage` and `download`. [Development mode](qa.md#development-mode) adds `dev_probe` for layout, computed styles and test markers. Separate policies enable [clipboard access](deployment.md#local-clipboard-approval), [maintenance](deployment.md#operator-maintenance) or [Apple developer tools](apple-session.md).
 
 ### Diagnostics
 
 | Tool | Description |
 |-|-|
 | `status` | Report listener, the port it bound and the range it was allowed to try (`requestedPort` through `lastPort`), authenticated bridge, version, token health, and connected Safari profiles without requiring a Safari connection. Pass `capabilities: true` for the enabled extension tools and their operation and format choices. |
+
+Call `status` with `{}` for a connection check. On `main`, request a compact index with the following arguments.
+
+```json
+{"capabilities": true}
+```
+
+Read `structuredContent.capabilities` for enabled extension tools and their available choices, such as `read_page` formats. Use `tools/list` for complete input schemas, compact names and dynamically discovered Apple tools. A listed tool can still reject an argument under the current policy.
 
 ### Tab management
 
@@ -38,7 +54,7 @@ Use `tabs_create` with `background: true` to request an inactive tab. Check `tab
 | Tool | Description |
 |-|-|
 | `read_page` | Read text, HTML, a snapshot or a [structured report](#scoped-reads-and-revisions). |
-| `snapshot` | Accessibility tree with element UIDs for interaction |
+| `snapshot` | DOM-derived tree with roles, accessible names and element UIDs |
 | `find` | Find elements by CSS selector, visible text or accessible name, or ARIA role (up to 50 matches) |
 
 ### Interaction
@@ -66,7 +82,20 @@ A selected tab supports [direct Accessibility actions](native.md) with `native: 
 
 Use `native: true` with `click`, `type_text`, `press_key`, `hover`, or `drag` when the page needs real macOS input. Safari must already be in front, and the app running the server needs Accessibility permission. While the screen is locked, native input is refused with the retryable `native_input_focus_lost` and nothing sent, because its events could go to the lock screen instead of the page. Native input takes over your keyboard and mouse, so tool descriptions and errors tell agents to ask you before bringing Safari to the front. If you want agents to do that on their own, say so in your agent instructions. Native input checks that the page itself holds focus first, since the keys or pointer would otherwise go to whatever does. Safari's own controls often keep the keyboard while its window is in front, the address bar especially after a new window or a navigation, and nothing a page does can take it back. So when the extension finds the page without focus, the server checks through Accessibility that the window in front is the one holding the agent's tab: the same size, and the title and page address of that tab, which must be the one showing. In a Safari profile other than the default one, the window's title starts with the profile's name, which is allowed for. The window's position isn't compared, because Safari measures it from the top of the window's own display, which on a second display doesn't match the rest of the screen. Then it moves the keyboard into its page the way Tab or VoiceOver does, with no mouse or page events. If the window in front is another one, or another window matches just as well, such as a second maximized window on the same page, it moves nothing and fails. The address goes from the extension to the server only as a SHA-256 digest. A native `click` goes ahead in the agent's window even if the keyboard didn't move, because clicking the page is how a person gives it the keyboard; to type into a particular field, click it with `native: true` first. When the keyboard can't be moved, the retryable `native_input_focus_failed` says where it is (the address bar, the find bar, another Safari window or another application) so the user can be asked to click in the page. Native `type_text` types one character at a time and is not paste, so it is for short input: text over 1,000 characters is refused with `invalid_input`, and `type_text` without `native` is the tool for anything longer. Two checks guard this, and they report differently. The extension's check, made while it prepares the input, is the `native_input_focus_failed` above. The server then checks for itself, before the extension is asked to focus anything and again before typing or pressing a key: that Safari is the frontmost application, and, through Accessibility, that the element holding keyboard focus is inside the page rather than in the address bar or find bar. Either failing is `native_input_focus_lost`, retryable with nothing sent. A native `press_key` asks where the keyboard is only before its key, because a key such as Tab or Command+L can move it out of the page on purpose. Both are checked again before each character, between Select All and Delete, before a submit key, and after the last character. If focus is lost partway, for instance by Command+L, the call stops and the error says how many characters were delivered, and it is not retryable. Until the submit key, the keyboard must also stay in the page where the typing began. A click in another tab or window mid-text moves it into that page, and the call stops at the next check in the same way. The page after a submit key isn't compared, because a submitted form can load a new one. Native keys require verified page focus. Typing also requires a stable page identity and refuses fields identified as sensitive. Use synthetic input in those fields. A cancelled call stops typing too, and a cancelled drag still releases the mouse button. None of the native tools stalls the server while it waits between events, so calls that are not queued behind it, the read-only ones, are answered in the meantime.
 
-Native `press_key` refuses shortcuts that quit, close, hide, or leave Safari, that switch windows or Spaces, go full screen or show the desktop, that take a screenshot or open a file or print sheet or Settings, that move the keyboard into the menus, the toolbar or another window, that turn Dock hiding, full keyboard access, VoiceOver or Zoom on or off or change how Tab moves focus, or that lock, log out, or empty the Trash, with `invalid_input` and nothing sent. A real key event cannot be told apart from yours, so there is no page to contain it. A combination is refused when it holds Command plus Q, W, H, M, O, S, P, Tab, Space, `` ` `` or a comma; Command plus F5; Control plus Space, an arrow key, F1, F2, F4, F5, F6, F7, or F8; Command and Option plus Escape, D or 8; Control and Command plus F; Command and Shift plus Delete, Backspace, 3, 4, 5, or /; or the F3 or F11 key. Extra modifiers do not get around it, so Command+Shift+Q and Control+Command+Q are refused too. The check is made twice, on the key you named and on the key that will be posted. A Command shortcut is read from the ASCII-capable keyboard layout, as macOS does, so `Meta+c` is Copy on a Russian layout; it is the key that layout calls `c` that is posted, and the refusal list applies to what that key means. Use `close_tab` to close a tab, or omit `native` to send the key to the page only. Native click, hover and drag move your real pointer. The server places each point from where Accessibility shows the agent's page, scaled by the zoom Safari shows that page at, so it lands where it aims on every display and at any page zoom. Safari's own idea of a window's position is measured from the top of the display the window is on, which is wrong for a second display that isn't level with the main one. A window Safari has just opened can take a moment to show up in Accessibility with its page, so when the server can't find the agent's window or its page there, or the window in front isn't the agent's yet, it looks again for about a second before refusing. It doesn't wait when another window matches the agent's just as well. Before the first pointer event, the server finds the topmost window at each target point, including the Dock and the menu bar, and refuses with `native_input_focus_lost` and nothing sent unless it's the window holding the agent's tab, so neither another app's window nor another Safari window over the page can receive the click. A native `click` moves the pointer to the target the way native hover does, checks the point again, then presses and releases the left button there (twice, numbered as one double click, with `doubleClick`). Running JavaScript does not make an event trusted.
+Native `press_key` rejects Command+C, Command+V and Command+X, including combinations with extra modifiers. Use the opt-in [clipboard tool](deployment.md#local-clipboard-approval) for locally approved reads and writes.
+
+The server checks both the requested key and the key macOS will receive on the ASCII-capable shortcut layout. A blocked combination returns `invalid_input` before any event is sent. Extra modifiers still count. Use `close_tab` to close a tab.
+
+| Required modifiers | Blocked keys |
+| --- | --- |
+| Command | C, V, X, Q, W, H, M, O, S, P, Tab, Space, backtick, comma, F5 |
+| Control | Space, arrows, F1, F2, F4, F5, F6, F7, F8 |
+| Command + Option | Escape, D, 8 |
+| Control + Command | F |
+| Command + Shift | Delete, Backspace, 3, 4, 5, / |
+| None | F3, F11 |
+
+Native click, hover and drag move your real pointer. The server places each point from where Accessibility shows the agent's page, scaled by the zoom Safari shows that page at, so it lands where it aims on every display and at any page zoom. Safari's own idea of a window's position is measured from the top of the display the window is on, which is wrong for a second display that isn't level with the main one. A window Safari has just opened can take a moment to show up in Accessibility with its page, so when the server can't find the agent's window or its page there, or the window in front isn't the agent's yet, it looks again for about a second before refusing. It doesn't wait when another window matches the agent's just as well. Before the first pointer event, the server finds the topmost window at each target point, including the Dock and the menu bar, and refuses with `native_input_focus_lost` and nothing sent unless it's the window holding the agent's tab, so neither another app's window nor another Safari window over the page can receive the click. A native `click` moves the pointer to the target the way native hover does, checks the point again, then presses and releases the left button there (twice, numbered as one double click, with `doubleClick`). Running JavaScript does not make an event trusted.
 
 Every tool that is not read-only runs one at a time, in the order the calls arrive: that is all of them except `status`, `tabs_context`, `snapshot`, `read_page`, `find` and `wait`. The extension focuses a tab or element and the server then acts on it, and a parallel call that moved focus in between would send the keystrokes or the click somewhere else. `tabs_create` activates the new tab, `close_tab` hands focus to another, and a click can raise a window, so the rule is the tool's annotation rather than a list of the ones known to matter. `read_console` and `read_network` are in it too, because `clear` empties what they read. The read-only tools run alongside everything. A `run_steps` batch holds its place once for all its steps, so another call waits for the whole batch rather than slipping in between two steps.
 
@@ -96,7 +125,7 @@ A PNG saved with `filePath` is written to a temporary file beside the destinatio
 |-|-|
 | `javascript_tool` | Execute arbitrary JS in the page context and return expression results; multi-statement code must end in an explicit `return` to produce a value |
 
-If a site's Content Security Policy blocks string evaluation, the tool runs the code in the extension's isolated world instead and reports that in the result. It can still access the DOM there, but cannot read the page's JavaScript globals, such as framework instances on `window`. An alert, confirm or prompt the code opens there is covered by `handle_dialog` as one the page opens would be. Which world the code runs in is settled before any of it runs, by compiling it without running it, and the code then runs exactly once; nothing it returns or throws can move it to the other world.
+Code runs only in the page's JavaScript context. If the site's Content Security Policy blocks string evaluation, the tool returns an error. Use `snapshot`, `find` or `read_page` to inspect the DOM and `click` or `type_text` to interact. The tool never retries code in the extension's isolated world.
 
 ### Debugging
 
@@ -139,7 +168,7 @@ For bulk deletion the `cookies` API reaches only sites the extension has host ac
 ### Basic workflow
 
 1. Call `tabs_context` to see open tabs, or `tabs_create` to open a URL in a new tab.
-2. Call `snapshot` to get the accessibility tree and element UIDs.
+2. Call `snapshot` to get a DOM-derived tree with roles, accessible names and element UIDs.
 3. Use those UIDs with `click`, `type_text`, or `hover`.
 4. Check the result with `includeSnapshot: true` on the action, or take a `screenshot`.
 
@@ -178,7 +207,7 @@ The tab `select_tab` pins belongs to the MCP client that pinned it. When two cli
 
 Naming a profile that is not connected fails with `profile_not_connected` rather than falling back to another one, because answering from a different browser window is worse than refusing.
 
-`tabs_context`, `tabs_create` and `select_tab` mark each tab `access: "granted"` or `"not_granted"`. `not_granted` means MCPSafari hasn't confirmed access to the site, which is also true of a site the user allowed until a page there has loaded or a call has run there (see [Website access](#website-access)). Such a tab carries an `accessHint` saying so and pointing at the toolbar button. `select_tab` on it still succeeds and pins the tab's profile. The result also says in prose, once for a whole listing, that a call on those tabs works if the user has allowed the site and otherwise fails with `permission_required`.
+Personal, non-private tab results can report `access: "granted"` or `"not_granted"`. Managed and private listings use `"unknown"` and withhold titles and URLs. See [website access](#website-access) before interpreting missing metadata.
 
 ### Several agents at once
 
@@ -213,19 +242,25 @@ A native `click`, `hover`, or `drag` (`native: true`) makes the same check for e
 
 ### Shadow DOM
 
-Every targeting strategy reaches into open shadow roots, so pages built on web components (Lit, Stencil, Salesforce Lightning, most design-system elements) are readable and clickable. So do `wait` for text, `waitForText`, and `read_page` with format `text`, which places each component's text where the component sits on the page. A `type_text` or `press_key` that names no target acts on the field that has the keyboard, inside the component, rather than on the component itself, and native typing can focus a field inside one. `snapshot` follows the flattened tree the user actually sees, so content passed into a `<slot>` is reported once, where the slot places it.
+Start with `snapshot` to inspect a web component. The tree follows assigned slots, so slotted content appears once where the component displays it. Selectors search within accessible roots. A single CSS selector cannot cross a shadow boundary.
+
+Text reads and text waits can reach inside open components. Untargeted `type_text` and `press_key` follow keyboard focus into the component. Use the current UID when several components contain controls with the same label.
 
 The events the interaction tools dispatch carry the flags a browser's own do: they bubble, can be cancelled, and cross shadow boundaries (`composed`), except where the UI Events and HTML specs say otherwise. `pointerenter` and `mouseenter` do not bubble, `input`, `change` and `dragend` cannot be cancelled, and `change` is not composed. So a listener on a shadow host, or outside the component, sees a click on a button inside it as it would a real one.
 
-On Safari 26 and later, the isolated content script uses [WebKit's extension API](https://webkit.org/blog/17333/webkit-features-in-safari-26-0/) to read author-created closed roots. Snapshots, selectors, text, keyboard focus and point targeting use the same traversal. The page still sees its roots as closed. Browser-internal controls are excluded. File drops that need the page-world helper still require an open root.
+The isolated content script checks for `browser.dom.openOrClosedShadowRoot` and validates the returned host before traversing an author-created closed root. Snapshots, selectors, text, keyboard focus and point targeting use the same traversal. The page still sees its roots as closed. Browser-internal controls are excluded. File drops that need the page-world helper still require an open root.
 
 If the API is unavailable or Safari declines access, `snapshot` marks apparently empty, visible custom elements with `"shadowClosed": true`. This is a hint. The element might simply be empty.
 
 ### Iframes
 
-Iframe content is readable and clickable. `snapshot` returns the whole tab as one tree, hanging each frame's document on the `<iframe>` that hosts it, and `find` searches every frame, top frame first, with its 50 matches counted across the whole page.
+`snapshot` combines reachable frames into one tree. `find` searches the top frame first and counts its 50-match limit across the page. Safari must allow access to the embedded content, and launch restrictions still apply.
 
-For tools that accept `frameId`, specify one nonnegative frame number to restrict the operation. A UID names the frame that minted it (`f3e12` is element 12 in frame 3), so targeting by UID routes automatically. Ordinary selector and text actions without frame restrictions search frames in order, top frame first. Strict locators operate in one frame. That includes `drag` by `fromSelector` and `toSelector`, and `form_input`, which fills the first frame holding any of its fields. A drag between elements in two different frames is refused with `invalid_input`, because one gesture can't cross from one document into another. Frames are matched to their host `<iframe>` by the frame id Safari gives the element, or by resolved `src` where it gives none, and a frame whose host cannot be identified, such as one inside a closed shadow root, is attached to the parent tree and counted in `unmatchedFrames` rather than dropped. In Safari 18.4 and later, frames with no address of their own are read too: `srcdoc`, `data:` and `blob:` frames, and an `about:blank` frame a page writes into, which is how editors such as TinyMCE and CKEditor 4 are built. Earlier versions of Safari don't run extension scripts in them, so MCPSafari can't read them there.
+- **Known element** — pass its UID. For example, `f3e12` routes to element 12 in frame 3.
+- **Known frame** — pass a nonnegative `frameId` where supported. Strict locators operate in one frame. Both ends of a drag must belong to the same document.
+- **Unknown frame** — ordinary selector and text actions search from the top frame. `form_input` uses the first frame containing any requested field. Check that the whole form is there.
+
+The extension matches each frame to its host using Safari’s frame ID or a resolved `src`. If it cannot identify the host, it attaches the document to the parent tree and increments `unmatchedFrames`. The [manifest](../MCPSafari/MCPSafari%20Extension/Resources/manifest.json) requests injection into blank and origin-derived frames. For `srcdoc`, `data:`, `blob:` and `about:blank` documents, check whether Safari actually loaded the listener.
 
 A frame that will not answer at all is named in `unreachableFrames` on the root of the snapshot, one entry per frame with its `frameId` and `origin` (`null` for `about:` and sandboxed frames, which have no origin to grant). The key is absent when every frame answered. The usual cause is website access: **Always Allow on This Website** covers the top-level page only, so a page with third-party frames reads as top-frame-only until the broad grant is given. Treat a non-empty list as a partial page, since the tree is otherwise indistinguishable from a complete one.
 
@@ -237,38 +272,20 @@ Three limits are worth knowing. A native `click`, `hover` or `drag` (`native: tr
 
 ### Website access
 
-Safari grants extensions access one site at a time. Safari 27.2 doesn't ask when MCPSafari first touches a site nobody has decided on: it refuses, and the only place to allow the site is the MCPSafari button in Safari's toolbar. Safari also hides that tab's address from the extension, so the refusal may not be able to name the site. Earlier versions of Safari have asked instead, with a modal dialog that **can open behind another window** and blocks every extension call for that tab until it's answered.
+Safari’s website grant, the extension’s record of reaching a site and the server’s launch policy are separate checks. Start with the intended Safari profile and tab. Opening the toolbar menu is passive. **Check access** can prompt for a decision. **Block automation** is a separate [site preference](profiles.md#site-preferences).
 
-So a tool that needs a page it hasn't been granted fails with `permission_required` rather than waiting. There are two versions of it, and the difference matters:
+| What you see | What to do |
+| --- | --- |
+| `access: "not_granted"` | The extension lacks evidence of access. Check the site in the toolbar. Reload a previously open page if necessary. |
+| `permission_required` | Check for a pending Safari prompt, including behind other windows. Allow the intended site in Safari’s extension settings if appropriate. |
+| `tab_not_loaded` | Ask the user to load the tab. Safari may have restored just its entry in the window. |
+| `page_needs_reload` | Reload after an extension update or restart. Check for unsaved edits first. |
+| `page_hidden` | Follow the recovery hint. Selecting another tab changes what’s visible. A minimized window may need the user to restore it. |
+| `tab_closed` | Refresh `tabs_context` and choose a new target. |
 
-- The site isn't allowed. Tell the user to click the MCPSafari button while that tab is showing and allow the site, or to allow it in Safari Settings > Extensions > MCPSafari Extension. While a call is waiting for access, the button shows a **!** badge, and its tooltip names the site when Safari lets MCPSafari see it. The **!** goes once a call on that site gets through, the tab navigates or closes, or after 15 minutes. Safari shows one badge for the whole button, not one per tab.
-- A dialog is open and waiting (earlier Safari versions). The message says so and names the origin. Tell the user to look for the dialog, including behind other windows, and choose **Always Allow on This Website** or **Allow for One Day**.
+In a personal listing, an unknown site can appear with a handle and tab state while its URL and title are withheld. A page listener or a successful call can establish access. A cached grant can outlive a Safari settings change until a call is refused. Private browsing observations stay in memory. [Managed runs](deployment.md#launch-policies) can further filter the listing and hide metadata.
 
-Both are `retryable`, because the same call works once access is granted. Granting every site at once is one click: **Always Allow on Every Website** in that same settings pane. That is also the only way to reach cross-origin iframes, since Safari's per-site grant covers the top-level page only.
-
-Safari reports a URL and title for every tab, granted or not, which would otherwise let an agent read your browsing history. `tabs_context` therefore describes only tabs on sites MCPSafari has reached. Every other tab still appears with its handle, window, position, and state, so it stays usable, but carries no `url` or `title`, and reports `"access": "not_granted"` with an `accessHint` saying that a call on the tab works if the user has allowed the site, and otherwise fails with `permission_required` until the user allows it from the MCPSafari button in Safari's toolbar. Tabs it can describe report `"access": "granted"`. `tabs_create` and `navigate` withhold the page title the same way, and `tabs_create` reports its `access` too. A `tabs_create` with a `url` checks the new tab as soon as it loads, so a site the user has already allowed comes back `granted` with its title. On a site the user hasn't decided yet, that check raises Safari's question and adds up to about 2 seconds; the tab is created either way. Where a tab ends up is held to the same rule: `navigate` and the "Page navigated to" note after a click name only the origin of a landing page on a site that is not granted, with a note that the URL and title are withheld, including a redirect or a back or forward entry nobody asked for. A `tabs_create` with no `url`, which opens the browser's homepage, is described the same way. A URL you passed to `tabs_create` is reported back as given. When the page it loaded is a different one, as after a redirect to a login page, single sign-on or `https`, the result adds `navigatedTo` with where the tab landed, by the same rule: the URL, redacted, on a granted site, and otherwise the origin only. Its `title` and `access` are that page's.
-
-A call on a tab that has closed fails with `tab_closed`, not with `permission_required`, and a granted site is not forgotten because one call on it was slow.
-
-A call on a tab Safari has not loaded fails with `tab_not_loaded`. Safari reopens a window's tabs at launch without loading them, can unload a background tab to save memory, and loads a tab only when it is shown. `select_tab` brings the tab to the front, which loads it, and the same call then works. `navigate` with `reload` reports success on such a tab but leaves it unloaded.
-
-A tab that was open when MCPSafari was updated, restarted, or switched off and on fails with `page_needs_reload` until the page loads again. Safari keeps the earlier MCPSafari's script attached to such a page and lets nothing reach it, and a script injected now can't replace it. Nothing is done to the page, and once it has loaded again the same call works. Reload only a tab your session opened, with `navigate` and `reload`; a tab the user had open may hold something they typed and haven't saved, which a reload discards, so ask them to reload it. The call is `retryable`, with `reload_page`.
-
-A tab that doesn't answer isn't always waiting on a permission dialog. Safari slows or pauses a page it isn't showing (a background tab, or a tab whose window is minimized, completely covered or on another Space), and a busy page can miss the check's two seconds too. While its dialog is open, Safari also stops answering for the tab itself, so MCPSafari asks it once more before naming the reason:
-
-- `page_hidden` with `call_select_tab`: the tab isn't the one showing in its window. `select_tab` brings it to the front, which hides the tab showing there now, so if the user or another agent is working in that window, open a window of your own with `tabs_create` and `newWindow: true` instead.
-- `page_hidden` with `ask_user`: its window is minimized. Ask the user to restore it; part of it showing is enough.
-- `page_not_responding` with `ask_user`: the tab is the one showing, so its window is completely covered or on another Space, or the page is busy. Ask the user to bring the window at least partly into view, or retry in a moment if it already is.
-
-Both are `retryable`. When Safari doesn't answer for the tab either, the call fails with `permission_required` as above. On a site MCPSafari hasn't reached before, the message keeps the dialog in view as well, because Safari doesn't hold its tab API for an unanswered dialog indefinitely.
-
-A site counts as reached once a page there has loaded or a call has run on a page there. Safari runs MCPSafari's page scripts only on sites the user has allowed, and they tell MCPSafari when a page loads. MCPSafari does not otherwise check ahead, because asking Safari about a site it has not been granted is what raises the permission dialog, and a listing would raise one per site. So a tab whose page hasn't loaded since the user allowed its site, such as one Safari restored without loading it, reads as `not_granted` until it reloads or a call reads it, such as `snapshot` on that tab. A site reached from a private window counts too, but MCPSafari keeps it only in memory and never in its stored data, so it keeps no record of the sites a private window visits. The same goes for every site after MCPSafari's stored data is reset, as a reinstall can do: the sites stay allowed in Safari, and each reads as `not_granted` until a page there loads or a call runs there.
-
-Granted status is remembered across Safari restarts once a tool call has succeeded on that site, for up to 500 sites. A site revoked in Safari Settings keeps showing its URL and title in `tabs_context` until the next call to it is refused, which also forgets it.
-
-Every tool that reads or acts on a page is gated this way, including `navigate` with `back` or `forward` (which runs a script in the page) and `resize_window`. A few operations are browser chrome and need no access to any page, so they work on an ungranted tab: `tabs_context`, `tabs_create`, `close_tab` on a tab an agent opened, `select_tab`, and `navigate` with `goto` or `reload`. (`tabs_create` with a `url` still asks about the new tab's site, as above, and succeeds whatever the answer.) That is deliberate. Going to a new URL is how a caller gets off a page it cannot use, and selecting a tab only records which tab later calls mean.
-
-`select_tab` on a tab whose site is not granted succeeds. It pins the tab and brings it forward, and its result reports `"access": "not_granted"` with the same `accessHint` instead of a URL and title. The first call that reads the page then works if the user has allowed the site, and otherwise fails with `permission_required`, naming the site to grant when Safari lets MCPSafari see it.
+Selecting a tab or navigating to a URL can succeed before a page read is possible. Check the result before acting. A [background reader](deployment.md#background-only-reads) needs an existing listener. Check [iframe access](#iframes) separately if only embedded content is missing.
 
 ### Results
 
@@ -353,7 +370,7 @@ Use `read_page` with a `format` from the following table for focused QA without 
 | `frames` | Up to 200 frame and parent IDs for the entire tab. Use `details` for granted, verified URLs and text lengths. Origins for sites without known grants are withheld. Omit `frameId`. Unavailable with passive or origin-restricted policies. |
 
 
-`snapshot`, `read_page`, `find`, `javascript_tool` and selector or text waits accept a nonnegative `frameId`. Frame zero is the top document. An element UID embeds the frame number between `f` and `e`. Pass the UID unchanged when acting. Its remaining digits identify a document and element. If a page or frame reloads, get new UIDs.
+`snapshot`, `read_page`, `find`, personal-mode `javascript_tool` and selector or text waits accept a nonnegative `frameId`. Frame zero is the top document. An element UID embeds the frame number between `f` and `e`. Pass the UID unchanged when acting. Its remaining digits identify a document and element. If a page or frame reloads, get new UIDs.
 
 Use `find` with `{"role":"button","name":"Save","unique":true}` to require a single visible match with an exact accessible name. A partial cross-frame search cannot establish uniqueness. Use `expectRole`, `expectName` and `expectOrigin` with synthetic UID-based click, hover, typing and option selection to refuse a recycled target. These compare page-derived properties at resolution time.
 
@@ -426,7 +443,7 @@ Text matches across inline markup and ignores how the page's source wraps and in
 
 ### Post-action snapshots
 
-Most interaction tools support `includeSnapshot: true`, which returns the updated accessibility tree after the action — useful for verifying the result without a separate `snapshot` call.
+Most interaction tools support `includeSnapshot: true`, which returns an updated DOM-derived tree after the action — useful for verifying the result without a separate `snapshot` call.
 
 ### Interactions that load a page
 
@@ -516,9 +533,7 @@ Once any step has run, a failure of the batch, including its final trace or snap
 Call `handle_dialog` with `action` (`accept` or `dismiss`) before triggering an
 alert, confirm, or prompt. It arms one dialog for up to 30 seconds and says so;
 the next dialog consumes the policy and restores native APIs. It is the next one
-from the page or from `javascript_tool` code, whichever comes first, including
-code that ran in the extension's isolated world, and a read reports it the same
-way wherever it came from. A later call with `action` replaces the armed one and
+from the page or from `javascript_tool` code, whichever comes first. A later call with `action` replaces the armed one and
 restarts the 30 seconds, so an agent that armed `accept` can still decide to
 dismiss. `promptText` is what an accepted prompt answers, and needs `action`.
 

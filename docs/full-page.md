@@ -1,5 +1,11 @@
 # Full-page screenshots and visual PDFs
 
+[Documentation](README.md) · [Tool reference](tools.md) · [Launch policies](deployment.md#launch-policies)
+
+Choose personal mode with the full or compact catalog. For a single viewport, omit `fullPage`. For a long document, use a file destination and keep the page steady while Safari scrolls. For searchable content, use [page reports](inspection.md) instead of a visual PDF.
+
+## Capture a scrolling page
+
 Use `screenshot` with `fullPage: true` to capture the scrollable top document of a visible Safari page. Select a specific tab using a handle from `tabs_context`.
 
 ```json

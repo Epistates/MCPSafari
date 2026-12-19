@@ -198,7 +198,21 @@ struct NativeKeyComboTests {
     }
 
     @Test(arguments: [
-        "Meta+a", "Meta+c", "Meta+v", "Meta+Shift+z", "Control+c", "Control+Tab", "Shift+Tab",
+        "Meta+c", "Meta+v", "Meta+x", "Command+C", "cmd+X", "Command+Shift+V",
+        "Command+Option+V", "Command+Option+Shift+V", "Ctrl+Meta+c", "Meta+Alt+x",
+    ])
+    func refusesNativeClipboardShortcuts(_ key: String) {
+        #expect(errorMessage(key)?.hasPrefix("Native press_key does not send \(key)") == true)
+    }
+
+    @Test func refusesResolvedClipboardShortcut() {
+        var shortcut = Self.qwerty
+        shortcut["\u{0441}"] = .init(keyCode: 8, needsShift: false) // Cyrillic
+        #expect(errorMessage(for: "Meta+\u{0441}", .init(table: shortcut))?.contains("Command+C") == true)
+    }
+
+    @Test(arguments: [
+        "Meta+a", "c", "v", "Meta+Shift+z", "Control+c", "Control+Tab", "Shift+Tab",
         "Tab", "Space", "Escape", "Shift+Space", "Enter", "Meta+ArrowLeft", "Meta+Alt+i",
         "Meta+Escape", "Meta+Delete", "Alt+Backspace", "q", "w", "h", "m",
     ])
@@ -246,24 +260,24 @@ struct NativeKeyComboTests {
 
     // On a Russian layout the key that types `й` is the one that is Q on QWERTY,
     // and macOS reads a Command shortcut from the ASCII-capable layout, so
-    // Command plus that key is Command-Q. `c` has no key of its own on the
+    // Command plus that key is Command-Q. `a` has no key of its own on the
     // Russian layout, or sits somewhere else on a transliterating one.
     private static let russianTyping: [String: SafariMCPServer.ResolvedCharacter] = [
         "й": .init(keyCode: 12, needsShift: false),
-        "c": .init(keyCode: 38, needsShift: false), // where QWERTY has `j`
+        "a": .init(keyCode: 38, needsShift: false), // where QWERTY has `j`
     ]
 
     @Test func commandShortcutsAreResolvedOnTheAsciiCapableLayoutNotTheOneInUse() throws {
         let layouts = SafariMCPServer.KeyboardLayouts(typed: Self.russianTyping, shortcut: Self.qwerty)
 
-        let copy = try SafariMCPServer.nativeKeyCombo("Meta+c", layouts: layouts)
-        // Keycode 8 is c on the layout macOS reads shortcuts from. 38 is J, so
+        let selectAll = try SafariMCPServer.nativeKeyCombo("Meta+a", layouts: layouts)
+        // Keycode 0 is a on the layout macOS reads shortcuts from. 38 is J, so
         // posting it would have pressed Command-J.
-        #expect(copy.keyCode == 8)
-        #expect(copy.flags == .maskCommand)
+        #expect(selectAll.keyCode == 0)
+        #expect(selectAll.flags == .maskCommand)
 
         // Without Command the layout in use still decides what is typed.
-        #expect(try SafariMCPServer.nativeKeyCombo("Control+c", layouts: layouts).keyCode == 38)
+        #expect(try SafariMCPServer.nativeKeyCombo("Control+a", layouts: layouts).keyCode == 38)
     }
 
     @Test func aKeycodeThatReadsAsQuitIsRefusedWhateverTheCallerCalledIt() {
@@ -284,7 +298,7 @@ struct NativeKeyComboTests {
 
     @Test func aLayoutWithNoAsciiKeyForTheLetterRefusesInsteadOfGuessing() {
         let layouts = SafariMCPServer.KeyboardLayouts(typed: Self.russianTyping, shortcut: [:])
-        #expect(errorMessage(for: "Meta+c", layouts)?.hasPrefix("Native press_key cannot type c") == true)
+        #expect(errorMessage(for: "Meta+a", layouts)?.hasPrefix("Native press_key cannot type a") == true)
     }
 
     private func errorMessage(for key: String, _ layouts: SafariMCPServer.KeyboardLayouts) -> String? {

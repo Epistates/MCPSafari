@@ -197,3 +197,28 @@ test("the user can block an unchecked site before explicitly asking Safari for p
     assert.doesNotMatch(nodes.site.html, /Safari Settings/);
     assert.equal(messages.filter(m => m.checkOrigin).length, 1);
 });
+
+test("search filters locally and adding a block never navigates or checks website access", async () => {
+    const { nodes, replies, messages } = await popup();
+    const details = nodes["site-blocks"];
+    const query = nodes["block-query"];
+    const add = nodes["block-add"];
+    const hosts = ["first.example", "second.example"];
+    replies.listSiteBlocks = () => ({ hosts });
+    details.open = true;
+    await details.toggle();
+    query.value = "SECOND";
+    query.input();
+    assert.equal(nodes["site-list"].children.length, 1);
+    query.value = "second.example";
+    query.input();
+    assert.equal(add.disabled, true);
+    query.value = " New.Example ";
+    query.input();
+    assert.equal(add.disabled, false);
+    replies.addSiteBlock = () => ({ ok: true });
+    await add.click();
+    assert.deepEqual(messages.find(m => m.type === "addSiteBlock"), { type: "addSiteBlock", host: "new.example" });
+    assert.ok(messages.every(m => !m.checkOrigin));
+    assert.equal(query.value, "");
+});

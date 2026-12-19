@@ -333,9 +333,8 @@ test("a port that has a token and was added by hand stays when the token goes", 
 
 // ─── Who may manage connections ──────────────────────────────────────
 
-// Agent code that a page's CSP sends to the isolated world runs with the
-// content scripts' messaging, from whatever tab it was run in. Only the
-// extension's own pages, which means the popup, manage connections.
+// Only the popup may manage connections. Messages from content scripts
+// carry the extension ID too, so the sender URL matters.
 const CONTENT_SCRIPT = { id: EXTENSION_ID, tab: { id: 1 }, frameId: 0, url: "https://strict-csp.example/" };
 
 test("a content script cannot drop or read another session's connection", async () => {

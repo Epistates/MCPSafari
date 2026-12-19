@@ -1,5 +1,11 @@
 # Scoped synthetic cookies
 
+[Documentation](README.md) · [Tool reference](tools.md) · [Launch policies](deployment.md#launch-policies)
+
+Use `site_storage` when a test needs a small set of named cookie keys. For example, set a disposable theme, check the page, then remove that key at the same path. For a larger test fixture see [mixed state](#mixed-state). For broad deletion, review the separate [personal-mode cookie tool](clear-cookies.md).
+
+## Set, check and remove a test value
+
 Use `site_storage` in an owned QA tab with an HTTPS origin and an approved synthetic cookie key. For example, launch with these environment variables and open `https://qa.example/cart/edit` in an agent-owned tab.
 
 ```sh
@@ -13,7 +19,13 @@ Use the returned tab handle in place of `p0t1`. Send each request separately.
 
 ```json
 {"tabId":"p0t1","area":"cookie","operation":"set","key":"cookie/theme","cookiePath":"/cart","value":"blue","maxAge":600,"sameSite":"Lax"}
+```
+
+```json
 {"tabId":"p0t1","area":"cookie","operation":"get","key":"cookie/theme","cookiePath":"/cart"}
+```
+
+```json
 {"tabId":"p0t1","area":"cookie","operation":"remove","key":"cookie/theme","cookiePath":"/cart"}
 ```
 
@@ -35,6 +47,9 @@ Use `export` with explicit keys and `import` with a map of values for one matchi
 
 ```json
 {"tabId":"p0t1","area":"cookie","operation":"import","values":{"cookie/theme":"blue","cookie/demo-view":"compact"},"cookiePath":"/cart","maxAge":600,"sameSite":"Lax"}
+```
+
+```json
 {"tabId":"p0t1","area":"cookie","operation":"export","keys":["cookie/theme","cookie/demo-view"],"cookiePath":"/cart"}
 ```
 

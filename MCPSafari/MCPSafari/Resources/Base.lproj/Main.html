@@ -68,11 +68,20 @@
                 <option value="passive">Background reader</option>
                 <option value="read-only">Read only</option>
                 <option value="owned">Agent tabs</option>
+                <option value="development">Development</option>
                 <option value="adopted">Approved tabs</option>
             </select></label>
         </div>
         <p id="scope"></p>
-        <label>Allowed origins, one per line<textarea id="origins" rows="3" maxlength="4096" placeholder="https://docs.example" autocomplete="off" spellcheck="false"></textarea></label>
+        <div class="origin-editor">
+            <div class="line">
+                <label for="origins">Allowed origins</label>
+                <span id="origin-count" aria-live="polite"></span>
+                <button id="tidy" class="link">Format list</button>
+            </div>
+            <textarea id="origins" rows="3" maxlength="4096" placeholder="https://docs.example&#10;https://staging.example:8443" aria-describedby="origin-help" autocomplete="off" spellcheck="false"></textarea>
+            <p id="origin-help">Separate origins with commas or new lines. Safari must also allow access. Toolbar blocks take priority.</p>
+        </div>
         <div class="line">
             <select id="format" aria-label="Export format">
                 <option value="json">MCP server entry</option>
@@ -92,7 +101,7 @@
         </div>
         <article><h2>Block direct automation</h2>
             <p>In a regular window, open MCPSafari in Safari’s toolbar and choose <strong>Block automation</strong>. Choose Check access only if you want Safari to check permissions. The block covers the exact host across HTTP and HTTPS ports. Subdomains are separate.</p>
-            <p>Open <strong>Blocked sites</strong> from another website to unblock it. Safari still decides whether the extension can access that site.</p>
+            <p>Open <strong>Blocked sites</strong> to search, add or remove hosts without visiting them. Safari still decides whether the extension can access that site.</p>
         </article>
         <aside><h2>What stays saved?</h2>
             <p>App setups are stored on this Mac. Blocks and manual ports stay with Safari’s extension storage. Temporary grants expire. Check your settings after reinstalling or clearing data.</p>

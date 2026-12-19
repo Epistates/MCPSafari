@@ -3,7 +3,7 @@ import Foundation
 import MCP
 
 enum DeveloperTools {
-    static let names: Set<String> = ["page_fixture", "site_storage", "download"]
+    static let names: Set<String> = ["page_fixture", "site_storage", "download", "dev_probe"]
 
     // CSS test sizes compatible with the reference fixture names. The
     // measured result still reflects desktop Safari's window limits.
@@ -49,6 +49,10 @@ enum DeveloperTools {
             "expiresAt": ["type":["integer","string"],"description":"Synthetic HTTPS cookie set or import. Unix seconds or an HTTP date in GMT within the next 24 hours. Omit maxAge."],
             "maxAge": ["type":"integer","minimum":1,"maximum":86400,"description":"For cookie set or import. Lifetime in seconds, otherwise session."],
             "key": ["type": "string", "description": "Exact approved key. Use cookie/name for an HTTPS test cookie, idb/database/store/key for a read-only IndexedDB string."], "value": ["type": "string", "maxLength": 8192],
+        ]),
+        declaration("dev_probe", "Inspect a unique top-level element by exact HTML id. Return layout, overflow, computed styles and the app's data-test-state marker. Works without string evaluation.",
+                    ["elementId"], [
+            "elementId": ["type": "string", "maxLength": 128, "description": "HTML id without # (letters, digits, dot, underscore, colon or hyphen)."],
         ]),
         declaration("page_fixture", "Set one temporary QA override. Mock same-origin fetch and new async XHR. Delay and offline affect GET fetch. Never rely on page wrappers for isolation. Device requires a dedicated new window. Reset after testing.",
                     ["operation"], [
@@ -202,6 +206,12 @@ enum DeveloperTools {
     typealias Invalid = SafariMCPServer.ToolInputError
     static func validate(_ name: String, _ args: [String: Value]) throws {
         guard names.contains(name) else { throw Invalid("Unknown QA operation") }
+        if name == "dev_probe" {
+            guard args["elementId"]?.stringValue?.wholeMatch(of: /[A-Za-z0-9._:-]{1,128}/) != nil else {
+                throw Invalid("Provide one HTML elementId of 1–128 ASCII letters, digits, dots, underscores, colons or hyphens")
+            }
+            return
+        }
         let operation = args["operation"]?.stringValue
         if name == "site_storage" {
             if args["allApproved"] != nil {
@@ -466,6 +476,7 @@ enum DeveloperTools {
             params["expiresAt"] = AnyCodable(expiry)
         }
         let fields = name == "site_storage" ? ["area", "operation", "key", "value", "limit", "offset", "maxAge", "sameSite", "cookiePath"]
+            : name == "dev_probe" ? ["elementId"]
             : name == "download" ? ["path"] : ["operation", "path", "body", "latitude", "longitude", "status", "delayMs", "seconds",
                 "accuracy", "contentType", "profile", "downloadKbps", "method", "pathMatch", "device", "userAgent",
                 "viewportWidth", "viewportHeight"]
@@ -496,11 +507,15 @@ enum DeveloperTools {
             params["viewportWidth"] = AnyCodable(size.width)
             params["viewportHeight"] = AnyCodable(size.height)
         }
+        applyDeadline(args, to: &params)
+        return params
+    }
+
+    static func applyDeadline(_ args: [String: Value], to params: inout [String: AnyCodable]) {
         if let deadline = SafariMCPServer.numberValue(args["_batchDeadline"]) {
             let remaining = max(0, deadline - ProcessInfo.processInfo.systemUptime)
             params["qaDeadlineMs"] = AnyCodable((Date().timeIntervalSince1970 + remaining) * 1000)
         }
-        return params
     }
 
     private static func destination(_ args: [String: Value]) throws -> URL {

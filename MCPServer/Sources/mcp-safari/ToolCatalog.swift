@@ -100,7 +100,7 @@ extension SafariMCPServer {
         "drag", "scroll", "type_text", "press_key", "select_option", "form_input", "upload_file",
         "drop_file", "javascript_tool", "resize_window", "handle_dialog",
         // QA execution can prompt for host access or invoke test-page code.
-        "page_fixture", "site_storage", "download",
+        "page_fixture", "site_storage", "download", "dev_probe",
     ]
 
     private static let settle: Value = [
@@ -415,7 +415,7 @@ extension SafariMCPServer {
                         "axSelectionEnd": ["type":"integer","minimum":0,"maximum":1000,"description":"Exclusive end in UTF-16 units. Equal offsets identify the caret."],
                         "native": .object([
                             "type": .string("boolean"),
-                            "description": .string("Without axSetValue, send a real macOS key event. Shortcuts that quit, close, hide, or leave Safari (Command+Q, Command+W, Command+Tab) are refused. " + Self.nativeKeyboardFocus + " " + Self.nativeRequirements),
+                            "description": .string("Without axSetValue, send a real macOS key event. Clipboard shortcuts (Command+C, Command+V, Command+X) and shortcuts that quit, close, hide, or leave Safari (Command+Q, Command+W, Command+Tab) are refused. " + Self.nativeKeyboardFocus + " " + Self.nativeRequirements),
                         ]),
                         "includeSnapshot": Self.snap, "tabId": Self.tab,
                     ])),
@@ -536,7 +536,7 @@ extension SafariMCPServer {
             ),
             Tool(
                 name: "javascript_tool",
-                description: "Execute JS in page context. A single expression returns its value; a multi-statement body must end in an explicit `return` to produce a value. If the page's Content Security Policy forbids evaluating strings, the code runs in the extension's isolated world instead, where the DOM is shared but the page's own JavaScript globals are not visible; the result says so when that happens. Either way the code runs once.",
+                description: "Execute JS in page context. A single expression returns its value; a multi-statement body must end in an explicit `return` to produce a value. If the page blocks string evaluation, the tool fails. Use snapshot, find or read_page for inspection.",
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object([

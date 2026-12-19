@@ -178,6 +178,13 @@ struct RunStepsTests {
         ]])
         #expect(quit?.hasPrefix("steps[1] (press_key): Native press_key does not send Meta+q") == true)
 
+        let paste = errorMessage(["steps": [
+            ["tool": "click", "arguments": ["selector": "#a"]],
+            ["tool": "press_key", "arguments": ["key": "Command+Shift+V", "native": true]],
+        ]])
+        #expect(paste?.hasPrefix("steps[1] (press_key): Native press_key does not send Command+Shift+V") == true)
+        #expect(paste?.contains("local approval") == true)
+
         let tooLong = errorMessage(["steps": [
             ["tool": "type_text", "arguments": ["text": .string(String(repeating: "x", count: 1001)), "native": true]],
         ]])

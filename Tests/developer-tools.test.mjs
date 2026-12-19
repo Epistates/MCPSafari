@@ -1068,3 +1068,15 @@ test("state restore reads cookies a constant number of times and detects evictio
     assert.equal(report.mismatches[0].key, "cookie/test-0");
     assert.equal(JSON.stringify(report).includes("updated"), false);
 });
+
+test("each fixture pins the matching origin across permission checks and keeps storage single-site", async () => {
+    const { send, context, tab, calls } = qaBridge();
+    const permittedOrigins = ["https://staging.example", origin];
+    await send("page_fixture", { operation: "delay", path: "/cart", delayMs: 50, permittedOrigins });
+    assert.equal(calls[0].args[0], origin);
+    await assert.rejects(send("site_storage", { operation: "get", area: "local", key: "key", permittedOrigins }), { code: "tab_not_owned" });
+    await assert.rejects(send("download", { path: "/fixture", permittedOrigins }), { code: "tab_not_owned" });
+    context.ensureTabAccess = async () => { tab.url = permittedOrigins[0]; };
+    await assert.rejects(send("page_fixture", { operation: "reset", permittedOrigins }), { code: "tab_not_owned" });
+    assert.equal(calls.length, 1);
+});

@@ -1,5 +1,16 @@
 # Measure a Safari layout viewport
 
+[Documentation](README.md) · [Tool reference](tools.md) · [Launch policies](deployment.md#launch-policies)
+
+| Goal | Choose |
+| --- | --- |
+| Inspect without resizing | [`read_page` with `format: "viewport"`](inspection.md) |
+| Check a responsive breakpoint | Request a layout viewport and compare the measured size with the request. |
+| Repeat a preset | Use a device name and record the actual dimensions. |
+| Return to the starting size | Check `window.restoreAvailable` and [restore in the same run](#restore-a-size). |
+
+## Choose a size
+
 Use `resize_window` in personal mode with a dedicated Safari window. Resizing affects every tab in that window. Name the intended tab explicitly, keep it visible and grant the extension access to its site. The measured mode does not activate a hidden tab.
 
 Choose one of three sizing modes. Dimensions must be integers from 1 to 10,000.
