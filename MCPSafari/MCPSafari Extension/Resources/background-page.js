@@ -301,12 +301,22 @@ function probeUserCode(expressionSource, statementsSource) {
 }
 
 // Injected into a page's world, so it must not close over anything here. Runs
-// one form of the agent's code, once, and returns an envelope with the value or
-// the error: `{ ok: true, value }` or `{ ok: false, error }`. The user's value
-// only ever sits inside `value`, so nothing it holds can read as an outcome.
+// one form of the agent's code, once, and returns an envelope with the value as
+// JSON text or the error: `{ ok: true, json }` or `{ ok: false, error }`. The
+// user's value only ever sits inside `json`, so nothing it holds can read as an
+// outcome. Safari encodes the envelope with NSJSONSerialization, which aborts
+// the whole browser on NaN or Infinity, so the value never crosses as a value.
 function runUserCode(source) {
     "use strict";
     const failure = (e) => ({ ok: false, error: e && e.message ? String(e.message) : String(e) });
+    const success = (value) => {
+        try {
+            const json = JSON.stringify(value);
+            return { ok: true, json: typeof json === "string" ? json : undefined };
+        } catch (e) {
+            return failure(e);
+        }
+    };
     let fn;
     try {
         fn = new Function(source);
@@ -314,7 +324,7 @@ function runUserCode(source) {
         return failure(e);
     }
     try {
-        return fn().then((value) => ({ ok: true, value }), failure);
+        return fn().then(success, failure);
     } catch (e) {
         return failure(e);
     }
@@ -359,19 +369,24 @@ async function handleJavaScript(params) {
     // Exactly one run, in the world the probe settled on. A form that will not
     // compile is run as a body, which reports the syntax error as it stands.
     const outcome = await inWorld(world, runUserCode, [form === "expression" ? sources.expression : sources.statements]);
+    const envelope = outcome && typeof outcome.ok === "boolean" ? outcome : null;
     if (params.typedReply) {
-        if (!outcome || typeof outcome.ok !== "boolean") throw new Error("No execution result. Code may have run. Check the page before repeating.");
-        if (!outcome.ok) throw new Error(outcome.error);
-        const kind = outcome.value === undefined ? "undefined" : "json";
-        const value = outcome.value ?? null;
+        const lost = () => new Error("No execution result. Code may have run. Check the page before repeating.");
+        if (!envelope) throw lost();
+        if (!envelope.ok) throw new Error(envelope.error);
+        let value = null;
+        if (envelope.json !== undefined) {
+            // The page's own JSON.stringify wrote `json`, so it need not parse.
+            try { value = JSON.parse(envelope.json); } catch { throw lost(); }
+        }
+        const kind = envelope.json === undefined ? "undefined" : "json";
         return { world, kind, value, ...(world === "ISOLATED"
             ? { warning: "Ran in the extension's isolated world because CSP blocked page evaluation. Only the DOM is shared." } : {}) };
     }
-    // No envelope at all is what a result that cannot be cloned out of the page
-    // looks like, and has always read as a value of `undefined`.
-    const result = outcome && typeof outcome.ok === "boolean" ? outcome : { ok: true, value: undefined };
+    // No envelope at all has always read as a value of `undefined`.
+    const result = envelope ?? { ok: true, json: undefined };
     if (!result.ok) throw new Error(result.error);
-    const value = result.value !== undefined ? JSON.stringify(result.value) : "undefined";
+    const value = result.json ?? "undefined";
     return world === "ISOLATED"
         ? `${value}\n\n[Ran in the extension's isolated world: the page's CSP blocked evaluation in the page world. The DOM is shared, but page JavaScript globals such as window properties set by the site are not visible.]`
         : value;

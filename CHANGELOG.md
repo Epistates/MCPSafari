@@ -9,6 +9,7 @@
 ### Fixed
 - The app's Setup tab shows a ready MCP server entry for the bundled server, with its command and a Copy entry button. Before, an entry appeared only after creating a restricted profile.
 - The profile preview says it needs a setup name and an origin before it shows an entry.
+- `javascript_tool` no longer crashes Safari when a result holds `NaN` or `Infinity`, such as an unloaded `<video>`'s `duration`. Results cross from the page as JSON text, so those numbers read as `null`.
 
 ## [0.5.0] - 2026-12-15
 
