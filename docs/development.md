@@ -35,7 +35,14 @@ Point your MCP client at `MCPServer/.build/debug/MCPSafari` using an absolute pa
 (cd MCPServer && swift build -c release)
 ```
 
-The binary is `MCPServer/.build/release/MCPSafari`.
+The binary is `MCPServer/.build/release/MCPSafari`. Run both MCP handshakes and the simulated profile checks against it with these commands.
+
+```sh
+python3 .github/scripts/smoke_mcp.py MCPServer/.build/release/MCPSafari
+node .github/scripts/benchmark_mcp.mjs
+```
+
+When using a separate SwiftPM scratch directory, set `MCPSAFARI_TEST_BINARY` to the absolute path of the CLI for the benchmark and the Node result tests. Pass the same path directly to the smoke test.
 
 ### Build a local app with the CLI
 
@@ -64,13 +71,13 @@ Swift tests that bind ports take them from the system (`port: 0`) or look for a 
 
 [ci.yml](../.github/workflows/ci.yml) builds and tests the Swift server, runs the Node extension tests, type-checks the extension scripts, checks the MCP handshake, and builds the Safari extension in Debug and Release. It runs once per toolchain, Xcode 27.1 and Xcode 26.6. Its path filters skip Markdown-only changes. The release workflow runs the same file as its test gate before anything is signed. Security scans have [separate workflows](../.github/workflows).
 
-The type check exists because the extension scripts share globals across files with no imports, so a misspelled name is a `ReferenceError` that only surfaces when that code path runs. It fails on undeclared names and calls with too many arguments, and ignores the remaining type-shape diagnostics, which plain JavaScript produces in bulk. To run it locally:
+The type check exists because the extension scripts share globals across files with no imports, so a misspelled name is a `ReferenceError` that only surfaces when that code path runs. Every diagnostic fails CI. Run the same check locally with Bun.
 
 ```sh
 bunx --package typescript@7.0.2 tsc -p tsconfig.json
 ```
 
-It should report nothing: any diagnostic fails CI. Where JavaScript can't say a type, give it one in JSDoc. A new global that Safari provides, as `browser` is, or one an interceptor puts on the page's `window`, is declared in `extension-globals.d.ts`, along with the tool-error fields set on `Error`. Keep the version here in step with the one in `ci.yml`.
+Where JavaScript can't say a type, give it one in JSDoc. A new global that Safari provides, as `browser` is, or one an interceptor puts on the page's `window`, is declared in `extension-globals.d.ts`, along with the tool-error fields set on `Error`. Keep the version here in step with the one in `ci.yml`.
 
 Pull request runs for CI and the security scans are cancelled when a newer push supersedes them. Runs on `main`, scheduled runs and releases never are.
 
@@ -86,7 +93,6 @@ A Swift executable using the official [modelcontextprotocol/swift-sdk](https://g
 - `BridgeMessage.swift` — Wire protocol types and `AnyCodable` serialization
 - `Diagnostics.swift` — CLI flag parsing and the `doctor` checks
 - `TabHandle.swift` / `FileAttachment.swift` — Profile-qualified tab handles, and loading local files for upload
-- `ClientCapabilityTransport.swift` — Repairs the one `initialize` shape swift-sdk 0.12.1 cannot decode
 - `RunStepsPlan.swift` — Validates a whole `run_steps` batch before any of it runs
 - `ProtectedPaths.swift` — The token directories, and whether a caller-named path or `file:` URL reaches into them
 - `AsyncFIFOLock.swift` — The in-process lock that serialises every tool that is not read-only, held across `await`

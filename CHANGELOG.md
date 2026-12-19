@@ -4,7 +4,8 @@
 
 ### Changed
 - MCPSafari now requires macOS 15 (Sequoia) or later, with Safari 18. Stay on 0.5.x for macOS 14.
-- MCP clients that use the 2026-07-28 revision of the protocol can connect, alongside clients that start with `initialize` as before.
+- Updated the Swift MCP SDK to 1.0.0. Clients can use MCP 2026-07-28 or connect with `initialize` as before.
+- Updated the Public Suffix List used by `clear_cookies` to the version bundled with tldts 7.6.9.
 
 ### Fixed
 - The app's Setup tab shows a ready MCP server entry for the bundled server, with its command and a Copy entry button. Before, an entry appeared only after creating a restricted profile.

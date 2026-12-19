@@ -10,7 +10,7 @@ import tempfile
 import time
 
 
-def smoke(binary: str, *, measure: bool = False) -> None:
+def smoke(binary: str, *, measure: bool = False, stateless: bool = False) -> None:
     # File-backed stderr avoids a full pipe blocking the server. The token files go
     # to a directory of their own: a running Safari extension finds a server by the
     # ones in the standard location and would dial this one.
@@ -31,6 +31,12 @@ def smoke(binary: str, *, measure: bool = False) -> None:
             process.stdin.flush()
 
         def request(identifier, method, params):
+            if stateless:
+                params = {**params, "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientInfo": {"name": "mcpsafari-smoke", "version": "1.0"},
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                }}
             send({"id": identifier, "method": method, "params": params})
             deadline = time.monotonic() + 15
             while True:
@@ -48,26 +54,34 @@ def smoke(binary: str, *, measure: bool = False) -> None:
                     return reply["result"]
 
         try:
-            initialized = request(1, "initialize", {
-                "protocolVersion": "2025-11-25", "capabilities": {},
-                "clientInfo": {"name": "mcpsafari-smoke", "version": "1.0"},
-            })
+            if stateless:
+                discovery = request(1, "server/discover", {})
+                assert "2026-07-28" in discovery["supportedVersions"], discovery
+            else:
+                initialized = request(1, "initialize", {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {"experimental": {"codex/auth-change": {}}},
+                    "clientInfo": {"name": "mcpsafari-smoke", "version": "1.0"},
+                })
+                assert initialized["protocolVersion"] == "2025-11-25", initialized
+                assert initialized["serverInfo"]["name"] == "mcp-safari"
+                send({"method": "notifications/initialized"})
             ready = time.monotonic()
-            assert initialized["serverInfo"]["name"] == "mcp-safari"
-            send({"method": "notifications/initialized"})
             listing = request(2, "tools/list", {})
             discovered = time.monotonic()
             assert {"status", "snapshot", "tabs_context"} <= {tool["name"] for tool in listing["tools"]}
             result = request(3, "tools/call", {"name": "status", "arguments": {}})
             assert not result.get("isError")
             status = json.loads(result["content"][0]["text"])
+            assert result["structuredContent"]["status"]["port"] == status["port"]
             assert status["listener"] == "listening", status
             assert status["requestedPort"] == 0 and status["port"] > 0, status
             assert status["tokenFileSecure"] is True, status
             assert status["tokenRootOverride"] == token_root, status
             checked = time.monotonic()
             if not measure:
-                print(f"MCP initialize, tools/list, status passed on loopback port {status['port']}")
+                method = "server/discover" if stateless else "initialize"
+                print(f"MCP {method}, tools/list, status passed on loopback port {status['port']}")
         finally:
             selector.close()
             process.stdin.close()
@@ -81,9 +95,9 @@ def smoke(binary: str, *, measure: bool = False) -> None:
                     process.kill()
                     process.wait()
             process.stdout.close()
+        if process.returncode:
+            raise RuntimeError(f"Unexpected exit {process.returncode}")
         if measure:
-            if process.returncode:
-                raise RuntimeError(f"Unexpected exit {process.returncode}")
             # One fresh Python interpreter and one server per measurement.
             # CPU and RSS span the whole host lifetime, including shutdown.
             usage = resource.getrusage(resource.RUSAGE_CHILDREN)
@@ -98,3 +112,5 @@ def smoke(binary: str, *, measure: bool = False) -> None:
 
 if __name__ == "__main__":
     smoke(sys.argv[1], measure="--measure" in sys.argv[2:])
+    if "--measure" not in sys.argv[2:]:
+        smoke(sys.argv[1], stateless=True)

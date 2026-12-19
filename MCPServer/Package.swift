@@ -10,7 +10,7 @@ let package = Package(
     dependencies: [
         .package(
             url: "https://github.com/modelcontextprotocol/swift-sdk.git",
-            exact: "1.0.0-rc.2"
+            exact: "1.0.0"
         ),
         .package(url: "https://github.com/apple/swift-log.git", from: "1.14.0"),
     ],

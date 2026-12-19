@@ -40,12 +40,8 @@ extension SafariMCPServer {
     /// Returns the same answer twice: prose in `content` for the model to read,
     /// and `structuredContent` for anything that has to branch on it.
     ///
-    /// Failures have carried structured detail since tool error codes shipped, so
-    /// until now a caller got machine-readable data only when something went
-    /// wrong. `key` names the payload because the protocol revision this server
-    /// negotiates (2025-11-25, the ceiling in swift-sdk 0.12.1) requires
-    /// `structuredContent` to be a JSON object. Bare arrays became legal in
-    /// 2026-07-28, which the SDK cannot speak yet.
+    /// Keep the object envelope required by MCP 2025-11-25 for all clients
+    /// so the payload stays at the same key across protocol revisions.
     ///
     /// The launcher can opt in to versioned envelope schemas.
     func textResult(

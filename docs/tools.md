@@ -270,7 +270,7 @@ Every tool that reads or acts on a page is gated this way, including `navigate` 
 
 ### Results
 
-Every successful tool result includes an object in `structuredContent`, alongside the existing `content` text or image blocks. The object envelope is required by the negotiated MCP 2025-11-25 protocol; its payload may contain arrays, objects, strings, numbers, booleans, or null.
+Every successful tool result includes an object in `structuredContent`, alongside the existing `content` text or image blocks. Both MCP 2025-11-25 and 2026-07-28 clients receive the same object envelope. Its payload may contain arrays, objects, strings, numbers, booleans, or null.
 
 | Tools | Structured fields |
 |-|-|

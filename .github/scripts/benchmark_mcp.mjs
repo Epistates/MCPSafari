@@ -44,7 +44,8 @@ async function serverChecks() {
     const router = vm.createContext({});
     vm.runInContext(await source("background-router"), router);
     const root = await mkdtemp(join(tmpdir(), "mcpsafari-audit-"));
-    const binary = fileURLToPath(new URL("../../MCPServer/.build/release/MCPSafari", import.meta.url));
+    const binary = process.env.MCPSAFARI_TEST_BINARY
+        ?? fileURLToPath(new URL("../../MCPServer/.build/release/MCPSafari", import.meta.url));
     // Preserve the two benchmark knobs without inheriting a developer session.
     const { HOME, PATH, TMPDIR, USER, LANG, MCP_SAFARI_CATALOG, MCP_SAFARI_READ_RESULTS } = process.env;
     const child = spawn(binary, ["--port", "0"], {

@@ -1,8 +1,8 @@
 {
-  "version": "7.6.7",
-  "integrity": "sha512-NXpO45vQGNakb48p6aosE8msUBe6DxBZQd3bRObCe5EXCYwRRrQLWQ26/cwaQbvMHvh6dsZn/c2QEzeBjPDRhw==",
+  "version": "7.6.9",
+  "integrity": "sha512-+fZ1JHVP1v8QVngQV2sh6E3gajCG6xB3rw8gteAud/JzE7zQn8THIA44Dtgz5maH7sjXpc6MHa5d7Q3QWBlCiQ==",
   "files": {
-    "tldts.umd.min.js": "aeafd2cf47562140b1fe91872d339b997c969e332a02b07bdccb18044de78921",
+    "tldts.umd.min.js": "c1f43c94d50bc6bdab8a61666f44e251487043d28868e0740b81a90fe303a6d0",
     "tldts.LICENSE": "c64182d48160db948b6aa97a984f1a32974ce4d2053900361264cd33853796cb"
   }
 }
