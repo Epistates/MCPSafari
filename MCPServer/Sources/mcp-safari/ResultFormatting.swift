@@ -64,11 +64,10 @@ extension SafariMCPServer {
         guard response.success else {
             return Self.failureResult(response.toolFailure)
         }
-        return CallTool.Result(
-            content: [Self.textContent(responseText(response))],
-            structuredContent: Optional(Self.findStructuredContent(response.data)),
-            isError: false
-        )
+        // Swift 6.3 otherwise picks the SDK's throwing Encodable initializer.
+        var result = CallTool.Result(content: [Self.textContent(responseText(response))])
+        result.structuredContent = Self.findStructuredContent(response.data)
+        return result
     }
 
     /// `matches` is always the list. The extension sends the list alone when it
