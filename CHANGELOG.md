@@ -26,6 +26,7 @@
 - `javascript_tool` no longer crashes Safari when a result holds `NaN` or `Infinity`, such as an unloaded `<video>`'s `duration`. Results cross from the page as JSON text, so those numbers read as `null`.
 
 ### Security
+- Thanks to Makoto Takekawa ([@kuroringo](https://github.com/kuroringo)) for responsibly reporting both issues below.
 - Native `press_key` refuses Command+C, Command+V and Command+X, including variants with extra modifiers. The server checks the requested shortcut and its keyboard layout mapping before sending an event. For clipboard access, use the opt-in clipboard tool with local approval.
 - `javascript_tool` runs client code only in the page context. When Content Security Policy prevents evaluation, the tool returns an error and keeps client code out of the extension’s isolated world. Use `snapshot`, `find` or `read_page` for DOM inspection.
 
