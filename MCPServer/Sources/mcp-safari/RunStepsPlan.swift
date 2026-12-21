@@ -103,13 +103,14 @@ struct RunStepsPlan: Equatable, Sendable {
                       stepArguments["adopt"] != true else {
                     throw RunStepsInputError("Create or select without trace, release or adoption")
                 }
-                if index > 0 && reference == nil && stepArguments["tabId"] == nil {
+                if index > 0 && reference == nil && stepArguments["tabId"] == nil && stepArguments["profile"] == nil {
                     guard tool == "tabs_create", currentTarget != nil || batchTabId != nil else {
                         throw RunStepsInputError("steps[\(index)] needs a tabId or tabFrom for an explicit mid-batch target")
                     }
                 }
             }
-            if reference == nil && stepArguments["tabId"] == nil {
+            // A step that names its profile must not inherit a tab from another.
+            if reference == nil && stepArguments["tabId"] == nil && stepArguments["profile"] == nil {
                 reference = currentTarget
                 if reference == nil { stepArguments["tabId"] = batchTabId }
             }

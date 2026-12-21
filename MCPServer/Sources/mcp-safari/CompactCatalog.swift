@@ -48,7 +48,7 @@ private struct ToolFamily: Sendable {
     static let all = [
         Self(name: "tabs", key: "action", members: [
             ("list", "tabs_context", "List tabs across profiles. Pass handles like p0t5 as tabId."),
-            ("create", "tabs_create", "Open a tab in the window of tabId or the selected tab. With a URL, wait for load."),
+            ("create", "tabs_create", "Open a tab in the window of tabId or the selected tab, or in a named Safari profile. With a URL, wait for load."),
             ("select", "select_tab", "Pin tabId and its profile for future calls. Set bringToFront=false to avoid activation."),
             ("close", "close_tab", "Close a tab created by this run or workspace. Requires tabId."),
         ]),

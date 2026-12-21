@@ -523,6 +523,13 @@ extension SafariMCPServer {
 
     nonisolated static func tabsCreateParams(_ args: [String: Value]) throws -> [String: AnyCodable] {
         var params: [String: AnyCodable] = [:]
+        // The handle already names a profile. Picking one of two answers would
+        // open the tab somewhere the caller said not to.
+        if let profile = try optionalString("profile", in: args) {
+            guard !profile.isEmpty, args["tabId"] == nil else {
+                throw ToolInputError("Name a profile or a tabId, not both")
+            }
+        }
         if let url = try optionalString("url", in: args) {
             params["url"] = AnyCodable(try validatedNavigationURL(url))
         }

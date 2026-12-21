@@ -12,6 +12,7 @@ enum CLICommand: Equatable {
     case setup([String: String])
     case daemon(UInt16, [String: String])
     case profile(LaunchProfiles.Command)
+    case safariProfile(SafariProfileAliases.Command)
     case doctor(port: UInt16, portCount: UInt16 = WebSocketBridge.defaultPortCount, json: Bool)
     case help
     case version
@@ -59,6 +60,16 @@ func parseCommand(
             if arguments[1] == "show" { return .profile(.show(name)) }
         }
         throw CLIError(description: "Use profile list, profile save NAME or profile show NAME.")
+    }
+
+    if arguments.first == "safari-profile" {
+        if arguments == ["safari-profile", "list"] { return .safariProfile(.list) }
+        if arguments.count == 4, arguments[1] == "alias" {
+            return .safariProfile(.alias(id: try SafariProfileAliases.id(arguments[2]),
+                                         name: try SafariProfileAliases.name(arguments[3])))
+        }
+        if arguments.count == 3, arguments[1] == "remove" { return .safariProfile(.remove(arguments[2])) }
+        throw CLIError(description: "Use safari-profile list, safari-profile alias ID NAME or safari-profile remove NAME.")
     }
 
     let doctorMode = arguments.first == "doctor"
@@ -196,6 +207,9 @@ let usageText = """
       mcp-safari profile save NAME  Save managed settings from the environment with exact origins
       mcp-safari profile list       List saved launch profiles
       mcp-safari profile show NAME  Print the saved settings
+      mcp-safari safari-profile alias ID NAME  Name one of Safari's own profiles (ids are in the status tool)
+      mcp-safari safari-profile list           List named Safari profiles
+      mcp-safari safari-profile remove NAME    Forget a name
 
     OPTIONS:
       -p, --port <n>        WebSocket port the Safari extension connects to, 1024 through 65535,

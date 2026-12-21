@@ -11,6 +11,9 @@ extension WebSocketBridge {
         case notConnected
         case outcomeUnknown(String, String)
         case profileNotConnected(Int)
+        /// A profile the caller named that has no connection. It may never have had
+        /// one, so there is no handle to report it by.
+        case namedProfileNotConnected(String)
         case timeout(action: String, seconds: TimeInterval, operationId: String? = nil)
         /// Timed out, and the extension then didn't answer a trivial check either,
         /// so it has stopped answering altogether rather than this one call being slow.
@@ -34,6 +37,8 @@ extension WebSocketBridge {
                 "No Safari extension connected. If Safari is open with MCPSafari turned on, it may still be reconnecting: call status, or retry in a few seconds. Otherwise open Safari and click the MCPSafari extension icon."
             case .profileNotConnected(let index):
                 "Safari profile p\(index) is not connected. Call status to see which profiles are connected, or tabs_context for current tab handles."
+            case .namedProfileNotConnected(let name):
+                "Safari profile \(name) is not connected. Check that MCPSafari is turned on in that profile and that this server is not restricted to another, then call status to see which profiles are connected."
             case .timeout(let action, let seconds, _):
                 "Timed out waiting for \(action) after \(seconds) seconds. The operation may already have completed; inspect the browser state before retrying."
             case .stoppedAnswering(let action, let seconds, _):
@@ -61,7 +66,7 @@ extension WebSocketBridge {
         /// out on before an answer came.
         var isDisconnection: Bool {
             switch self {
-            case .notConnected, .profileNotConnected, .outcomeUnknown: true
+            case .notConnected, .profileNotConnected, .namedProfileNotConnected, .outcomeUnknown: true
             default: false
             }
         }
@@ -77,7 +82,7 @@ extension WebSocketBridge {
                     retryable: true,
                     recoveryAction: "call_status"
                 )
-            case .profileNotConnected:
+            case .profileNotConnected, .namedProfileNotConnected:
                 ToolFailure(
                     code: "profile_not_connected",
                     message: description,

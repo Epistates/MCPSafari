@@ -178,6 +178,16 @@ Safari runs a separate instance of the extension in every profile it is enabled 
 
 Every connected profile is drivable. `tabs_context` lists the tabs of all of them together, and each tab is named by a handle such as `p0t5` that says which profile it is in; pass that handle back as `tabId`. Before a selection, a call without a tab targets the default profile when available, then the first connected profile. After `select_tab`, the choice persists across disconnects. Use another explicit selection to change it. Safari exposes no profile *name* to extensions, so `status` identifies profiles by the opaque UUID Safari assigns them alongside the short `p0` handle. See [Tools](tools.md#safari-profiles) for the details.
 
+Handles follow connection order, so `p0` can be a different profile after a restart. To tell profiles apart by name, copy an `id` from `status` and name it once. Quote back whichever id `status` gives, including `default`.
+
+```sh
+mcp-safari safari-profile alias 55ED91AD-6A89-43C6-8995-F1A8DA7B7B91 work
+mcp-safari safari-profile list
+mcp-safari safari-profile remove work
+```
+
+To find out which id is which, open a window in one profile and see which handle gains a tab in `tabs_context`. Names are saved in `~/Library/Application Support/MCPSafari/safari-profiles.json` and apply without restarting the server. They are unrelated to the [launch profiles](profiles.md) that `--profile` selects. To keep a server to one profile, see [optional restrictions](deployment.md#optional-restrictions).
+
 ### CLI options
 
 | Flag | Description |

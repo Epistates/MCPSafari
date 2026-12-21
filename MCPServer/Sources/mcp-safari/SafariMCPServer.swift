@@ -43,13 +43,19 @@ actor SafariMCPServer {
     ) throws {
         self.policy = try ClientPolicy(environment: environment)
         self.logger = logger
+        // Settled once, so renaming a profile cannot move a running server to
+        // another one. A name nobody has given stops the launch.
+        let restriction = try environment[SafariProfileAliases.restrictionVariable].map { text in
+            try SafariProfileAliases().resolve(text.trimmingCharacters(in: .whitespaces))
+        }
         self.bridge = try WebSocketBridge(
             port: port,
             portCount: portCount,
             logger: logger,
             connectGraceTimeout: connectGraceTimeout,
             discoveryWindow: discoveryWindow,
-            instance: instance
+            instance: instance,
+            restrictedProfileID: restriction
         )
         let (introductions, introduced) = AsyncStream.makeStream(
             of: Implementation.self,
@@ -68,7 +74,8 @@ actor SafariMCPServer {
                 : """
                 Safari browser automation. \(discovery)When available, use \(listing) to list tabs, snapshot for element UIDs, \
                 then \(interactions) by UID. Use includeSnapshot on interactions to see updated state. \
-                Tab handles look like p0t5, where p0 names the Safari profile. Read handles from the tab listing. \
+                Tab handles look like p0t5, where p0 names the Safari profile. \
+                A profile the user has named also shows that name: as alias in status, as profile on each tab. Read handles from the tab listing. \
                 If a call reports bridge_disconnected right after \
                 startup or a reconnect, call status. For outcome_unknown inspect state before repeating anything. \
                 If apple_ tools are listed, they control a separate developer session. Never use them to recover an extension action.
@@ -321,6 +328,10 @@ actor SafariMCPServer {
     /// while holding it, so a server whose Safari is reconnecting doesn't keep
     /// every other server's typing waiting too.
     private func waitForSafari(_ args: [String: Value]) async throws {
+        if let name = args["profile"]?.stringValue {
+            _ = try await bridge.waitForProfile(named: name, timeout: .seconds(Self.bridgeTimeout(args)))
+            return
+        }
         let pin = await bridge.selectedProfileIndex
         let profileIndex = try TabHandle.resolve(args["tabId"])?.profileIndex ?? pin
         try await bridge.waitForConnection(profileIndex: profileIndex, timeout: .seconds(Self.bridgeTimeout(args)))
@@ -625,6 +636,9 @@ actor SafariMCPServer {
     /// profile and named as if it were in another.
     private func resolveProfileIndex(_ args: [String: Value]) async throws -> Int {
         if let handle = try TabHandle.resolve(args["tabId"]) { return handle.profileIndex }
+        if let name = args["profile"]?.stringValue {
+            return try await bridge.waitForProfile(named: name, timeout: .seconds(Self.bridgeTimeout(args)))
+        }
         if let pin = await bridge.selectedProfileIndex { return pin }
         if await bridge.connectedProfiles().isEmpty {
             try await bridge.waitForConnection(timeout: .seconds(Self.bridgeTimeout(args)))
@@ -793,6 +807,7 @@ actor SafariMCPServer {
                 continue
             }
             for var tab in listing {
+                if let alias = outcome.alias { tab["profile"] = AnyCodable(alias) }
                 if let tabID = tab["id"]?.intValue {
                     tab["id"] = AnyCodable(
                         TabHandle(profileIndex: outcome.index, tabID: tabID).description

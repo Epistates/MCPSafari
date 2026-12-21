@@ -18,6 +18,13 @@ actor WebSocketBridge {
     /// each instance evicted the last one, whose reconnect then evicted it back, and a
     /// two-profile setup flapped instead of working (#54).
     private var connections: [String: BridgeConnection] = [:]
+    /// The only Safari profile this server may drive, fixed at launch, or nil for all.
+    private let restrictedProfileID: String?
+    /// Authenticated profiles outside `restrictedProfileID`, by profile id. Their
+    /// sockets stay open, because an extension that is hung up on dials again for
+    /// as long as the server runs. They are kept out of `connections`, which is
+    /// what every read, listing and send goes through, so no call can reach one.
+    private var excludedConnections: [String: BridgeConnection] = [:]
     private var reloadIssued = false
     /// Reverse lookup so a connection's own callbacks can find their profile.
     private var profileIDsByConnection: [UInt64: String] = [:]
@@ -262,8 +269,39 @@ actor WebSocketBridge {
 
     func connectedProfiles() -> [ProfileStatus] { profileStatuses() }
 
+    /// Names for display. An unreadable file costs the names and nothing else
+    /// here; resolving a name the caller gave reports it instead.
+    func profileAliases() -> [String: String] {
+        do {
+            return try SafariProfileAliases(root: tokenRoot).load()
+        } catch {
+            logger.warning("\(error)")
+            return [:]
+        }
+    }
+
+    /// Where the profile called `text`, a name or an id, connected. Waits for it
+    /// as any call waits for Safari. Never answers with another profile.
+    func waitForProfile(named text: String, timeout: Duration) async throws -> Int {
+        let id = try SafariProfileAliases(root: tokenRoot).resolve(text)
+        guard restrictedProfileID == nil || restrictedProfileID == id else {
+            throw BridgeError.namedProfileNotConnected(text)
+        }
+        let deadline = ContinuousClock.now + min(timeout, connectionGrace)
+        while true {
+            if connections[id] != nil, let index = profileOrder.firstIndex(of: id) { return index }
+            if stopped || listenerStatus == .failed { throw noConnectionError() }
+            guard ContinuousClock.now < deadline else {
+                if listenerStatus != .listening { throw noConnectionError() }
+                throw BridgeError.namedProfileNotConnected(text)
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
     private func profileStatuses() -> [ProfileStatus] {
         let active = activeProfileID
+        let aliases = profileAliases()
         return profileOrder.enumerated().compactMap { index, profileID in
             guard connections[profileID] != nil else { return nil }
             let metadata = metadataByProfile[profileID]
@@ -271,6 +309,7 @@ actor WebSocketBridge {
                 id: profileID,
                 index: index,
                 handle: "p\(index)",
+                alias: aliases[profileID],
                 selected: profileID == active,
                 extensionVersion: metadata?.version,
                 extensionProtocolVersion: metadata?.protocolVersion
@@ -313,6 +352,7 @@ actor WebSocketBridge {
             extensionProtocolVersion: reported?.protocolVersion,
             profiles: profileStatuses(),
             pinnedProfile: selectedProfileIndex.map { "p\($0)" },
+            restrictedToProfile: restrictedProfileID,
             lastError: lastError
         )
     }
@@ -403,9 +443,11 @@ actor WebSocketBridge {
         connectGraceTimeout: Duration = .zero,
         discoveryWindow: Duration = .zero,
         instance: InstanceIdentity = InstanceIdentity(),
+        restrictedProfileID: String? = nil,
         beforeTokenPublication: (@Sendable () async -> Void)? = nil
     ) throws {
         self.instance = instance
+        self.restrictedProfileID = restrictedProfileID
         self.rebindDelay = rebindDelay
         self.beforeTokenPublication = beforeTokenPublication
         self.tokenRoot = tokenRoot
@@ -677,6 +719,11 @@ actor WebSocketBridge {
             connection.socket.cancel()
         }
         connections.removeAll()
+        for connection in excludedConnections.values {
+            connection.socket.stateUpdateHandler = nil
+            connection.socket.cancel()
+        }
+        excludedConnections.removeAll()
         profileIDsByConnection.removeAll()
         metadataByProfile.removeAll()
         profileOrder.removeAll()
@@ -796,7 +843,8 @@ actor WebSocketBridge {
     func reloadExtension(profileIndex: Int, timeout: TimeInterval = 20) async throws {
         guard !reloadIssued, profileDiscoveryTimeLeft() == nil,
               let profile = profileID(atIndex: profileIndex), let original = connections[profile],
-              connections.count == 1, authenticatingConnections.isEmpty, pendingRequests.isEmpty else {
+              connections.count == 1, excludedConnections.isEmpty, authenticatingConnections.isEmpty,
+              pendingRequests.isEmpty else {
             throw ExtensionReload.unavailable
         }
         let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
@@ -978,7 +1026,7 @@ actor WebSocketBridge {
         if shouldWait && profileStatuses().isEmpty {
             try await waitForConnection(timeout: .seconds(timeout))
         }
-        let targets = profileStatuses().map { (index: $0.index, id: $0.id) }
+        let targets = profileStatuses().map { (index: $0.index, id: $0.id, alias: $0.alias) }
         guard !targets.isEmpty else { throw noConnectionError() }
 
         let outcomes = await withTaskGroup(of: ProfileOutcome.self) { group in
@@ -992,12 +1040,12 @@ actor WebSocketBridge {
                             profileIndex: target.index
                         )
                         return ProfileOutcome(
-                            index: target.index, profileID: target.id,
+                            index: target.index, profileID: target.id, alias: target.alias,
                             reply: .answered(response)
                         )
                     } catch {
                         return ProfileOutcome(
-                            index: target.index, profileID: target.id,
+                            index: target.index, profileID: target.id, alias: target.alias,
                             reply: .unreachable("\(error)")
                         )
                     }
@@ -1239,6 +1287,7 @@ actor WebSocketBridge {
         guard let profileID = profileIDsByConnection.removeValue(forKey: conn.id)
         else { return }
 
+        if excludedConnections[profileID]?.id == conn.id { excludedConnections.removeValue(forKey: profileID) }
         if connections[profileID]?.id == conn.id {
             connections.removeValue(forKey: profileID)
             metadataByProfile.removeValue(forKey: profileID)
@@ -1437,6 +1486,11 @@ actor WebSocketBridge {
     private func authenticate(_ conn: BridgeConnection, metadata: ExtensionMetadata) {
         let profileID = metadata.profileID
 
+        if let restrictedProfileID, profileID != restrictedProfileID {
+            exclude(conn, profileID: profileID)
+            return
+        }
+
         // Replace only this profile's own connection, which is a genuine reconnect.
         // Evicting across profiles is what made two of them flap against each other.
         if let existing = connections[profileID], existing.id != conn.id {
@@ -1476,6 +1530,32 @@ actor WebSocketBridge {
         removeAuthenticating(conn)
 
         logger.info("Safari extension authenticated (profile \(profileID))")
+        sendAuthenticated(to: conn, profileID: profileID)
+        notifyConnectionWaiters()
+        sendHeldTraceStops(for: profileID, on: conn)
+    }
+
+    /// Parks a profile this server was launched to leave alone.
+    private func exclude(_ conn: BridgeConnection, profileID: String) {
+        removeAuthenticating(conn)
+        let existing = excludedConnections[profileID]
+        guard existing != nil || excludedConnections.count < Self.maxProfiles else {
+            conn.socket.stateUpdateHandler = nil
+            conn.socket.cancel()
+            return
+        }
+        if let existing, existing.id != conn.id {
+            profileIDsByConnection.removeValue(forKey: existing.id)
+            existing.socket.stateUpdateHandler = nil
+            existing.socket.cancel()
+        }
+        excludedConnections[profileID] = conn
+        profileIDsByConnection[conn.id] = profileID
+        logger.info("Ignoring profile \(profileID): this server is restricted to \(restrictedProfileID ?? "another")")
+        sendAuthenticated(to: conn, profileID: profileID)
+    }
+
+    private func sendAuthenticated(to conn: BridgeConnection, profileID: String) {
         // Who this server is goes only to a profile that has proved itself, and
         // in the frame that tells it so. An extension that predates naming reads
         // the fields it knows and ignores these, so the protocol is unchanged.
@@ -1488,8 +1568,6 @@ actor WebSocketBridge {
         ]
         if let client { ok["client"] = client.frameObject }
         sendAuthResponse(ok, to: conn)
-        notifyConnectionWaiters()
-        sendHeldTraceStops(for: profileID, on: conn)
     }
 
     /// Keeps the stop for a page trace that Safari may not have had, for when the
