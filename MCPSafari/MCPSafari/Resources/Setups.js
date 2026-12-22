@@ -117,19 +117,13 @@ async function startSetups() {
     const clientFormat = byId("client-format");
     const copyEntry = byId("copy-entry"), copyCommand = byId("copy-command");
     const fields = [saved, name, mode, origins, format];
-    const lock = busy => { for (const field of [...fields, save, remove, copy]) if (field) field.disabled = busy; };
+    const lock = busy => {
+        for (const field of [...fields, save, remove, copy]) field.disabled = busy;
+        byId("server-source").disabled = busy || state?.command === "mcp-safari";
+    };
 
     function renderDiagnostics(info) {
-        const qBanner = byId("quarantine-banner");
         const lBanner = byId("location-banner");
-        if (qBanner) {
-            const flags = info?.quarantineFlags || "";
-            qBanner.hidden = !flags;
-            if (flags) {
-                const flagsNode = byId("quarantine-flags");
-                if (flagsNode) flagsNode.textContent = flags;
-            }
-        }
         if (lBanner) {
             const misplaced = info && info.inApplications === false;
             lBanner.hidden = !misplaced;
@@ -153,8 +147,8 @@ async function startSetups() {
         }
     }
 
-    lock(true);
     let state;
+    lock(true);
     try {
         state = await send({ action: "load" });
     } catch (error) {
@@ -170,14 +164,23 @@ async function startSetups() {
         versionNode.textContent = state.version ? `v${state.version}` : "";
         versionNode.hidden = !state.version;
     }
-    byId("helper").textContent = state.command === "mcp-safari"
-        ? "This build needs mcp-safari on your client’s PATH. Check the toolbar for connected servers."
-        : "Bundled server ready. Check Safari’s toolbar for connected clients.";
+    const serverSource = byId("server-source");
+    const hasHelper = state.command !== "mcp-safari";
+    serverSource.value = hasHelper ? "bundled" : "path";
+    const command = () => serverSource.value === "path" ? "mcp-safari" : state.command;
+    const repair = () => command() === "mcp-safari" ? "mcp-safari repair-extension"
+        : "/Applications/MCPSafari.app/Contents/Helpers/mcp-safari repair-extension";
 
     function updateClientEntry() {
+        byId("helper").textContent = command() === "mcp-safari"
+            ? "Your client must be able to find mcp-safari on PATH. Check with mcp-safari doctor."
+            : "The bundled server matches this app. Use it if your client cannot find Homebrew.";
+        byId("command").textContent = command();
+        byId("repair-command").textContent = repair();
+        byId("repair-feedback").textContent = "";
         const selectedFormat = clientFormat?.value || "json";
         const entryNode = byId("entry");
-        entryNode.value = clientEntry(state.command, selectedFormat);
+        entryNode.value = clientEntry(command(), selectedFormat);
         entryNode.rows = selectedFormat === "json" ? 7 : 2;
         entryNode.classList?.toggle("wrap-code", selectedFormat !== "json");
         if (byId("entry-feedback")) byId("entry-feedback").textContent = "";
@@ -188,7 +191,6 @@ async function startSetups() {
         clientFormat.onchange = updateClientEntry;
     }
 
-    byId("command").textContent = state.command;
     copyEntry.disabled = false;
     copyEntry.onclick = async () => {
         try {
@@ -201,28 +203,28 @@ async function startSetups() {
         copyCommand.disabled = false;
         copyCommand.onclick = async () => {
             try {
-                await send({ action: "copy", text: state.command });
+                await send({ action: "copy", text: command() });
                 flashFeedback(byId("entry-feedback"), "Command path copied.", copyCommand, "Copy path");
             } catch (error) { byId("entry-feedback").textContent = error.message; }
         };
     }
 
-    const repair = state.command === "mcp-safari" ? "mcp-safari repair-extension"
-        : "/Applications/MCPSafari.app/Contents/Helpers/mcp-safari repair-extension";
-    byId("repair-command").textContent = repair;
     const copyRepair = byId("copy-repair");
     copyRepair.disabled = false;
     copyRepair.onclick = async () => {
         try {
-            await send({ action: "copy", text: repair });
+            await send({ action: "copy", text: repair() });
             byId("repair-feedback").textContent = "Copied. Run the command in Terminal.";
         } catch (error) { byId("repair-feedback").textContent = error.message; }
     };
-    byId("command").textContent = state.command;
     const setups = new Map(Object.entries(state.setups));
     let selected = "", original, pending;
     const draft = () => ({ name: name.value, mode: mode.value, origins: origins.value });
-    const preview = () => configuration(draft(), state.command, format.value);
+    serverSource.onchange = () => {
+        updateClientEntry();
+        render();
+    };
+    const preview = () => configuration(draft(), command(), format.value);
 
     function updateOriginMeta() {
         const lines = [...new Set(origins.value.split(/[,\n]/).map(line => line.trim()).filter(Boolean))];

@@ -510,11 +510,7 @@ struct DoctorTests {
         #expect(Doctor.unapprovedQuarantineFlags(from: "") == nil)
     }
 
-    /// Running the bundled `mcp-safari` CLI before opening `MCPSafari.app` can
-    /// leave Homebrew Cask's `com.apple.quarantine` attribute unapproved (`0181`),
-    /// causing Launch Services to keep registering the app `launch-disabled` and
-    /// skip (or uninstall on reopen) the Safari extension.
-    @Test func doctorFlagsUnapprovedQuarantineOnAppOrExtension() throws {
+    @Test func doctorOnlySuggestsVerificationForMissingRegistration() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -548,23 +544,21 @@ struct DoctorTests {
         #expect(quarantine.recovery?.contains("Keep Gatekeeper enabled") == true)
         let registrationCheck = try #require(unregistered.checks.first { $0.code == "extension_registered" })
         #expect(registrationCheck.status == .error)
-        #expect(registrationCheck.recovery?.contains("Keep Gatekeeper enabled") == true)
+        #expect(registrationCheck.recovery?.contains("repair-extension") == true)
 
-        // Even after a manual `pluginkit -a`, reopening the quarantined app
-        // unregisters the extension again, so the warning stays visible.
         let manual = Doctor.inspect(paths: paths, registration: .registered(bundlePath: installedExtension.path))
-        #expect(manual.checks.first { $0.code == "app_quarantine" }?.status == .warning)
+        #expect(manual.checks.contains { $0.code == "app_quarantine" } == false)
 
         // Once Gatekeeper sets bit 0x0040 (`01c1`), the warning clears.
         try setQuarantine("01c1;6b29f580;;00000000-0000-0000-0000-000000000002", at: app)
         let approved = Doctor.inspect(paths: paths, registration: .registered(bundlePath: installedExtension.path))
         #expect(approved.checks.contains { $0.code == "app_quarantine" } == false)
         #expect(approved.overall == .ok)
+        let missing = Doctor.inspect(paths: paths, registration: .notRegistered)
+        #expect(!missing.checks.contains { $0.code == "app_quarantine" })
 
-        // A non-recursive `xattr -d` on the app leaves the embedded `.appex`
-        // quarantined; doctor still catches it and points `-dr` at the app.
         try setQuarantine("0181;6b29f550;;00000000-0000-0000-0000-000000000001", at: installedExtension)
-        let nestedOnly = Doctor.inspect(paths: paths, registration: .registered(bundlePath: installedExtension.path))
+        let nestedOnly = Doctor.inspect(paths: paths, registration: .notRegistered)
         let nestedWarning = try #require(nestedOnly.checks.first { $0.code == "app_quarantine" })
         #expect(nestedWarning.status == .warning)
         #expect(nestedWarning.recovery?.contains("Keep Gatekeeper enabled") == true)

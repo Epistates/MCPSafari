@@ -43,8 +43,8 @@ async function setup(store, reject = false, overrides = {}) {
     const copies = [];
     const docListeners = new Map();
     const postMessage = async ({ action, name, previous, value, text }) => {
-        if (action === "load") return { setups: { ...store }, command: "mcp-safari", version: "0.5.0", appPath: "/Applications/MCPSafari.app", inApplications: true, quarantineFlags: "", ...overrides };
-        if (action === "diagnostics") return { appPath: "/Applications/MCPSafari.app", inApplications: true, quarantineFlags: "", ...overrides };
+        if (action === "load") return { setups: { ...store }, command: "mcp-safari", version: "0.5.0", appPath: "/Applications/MCPSafari.app", inApplications: true, ...overrides };
+        if (action === "diagnostics") return { appPath: "/Applications/MCPSafari.app", inApplications: true, ...overrides };
         if (action === "copy") { copies.push(text); return true; }
         if (reject) throw Error("Unable to save");
         assert.equal(store[name], previous);
@@ -122,17 +122,14 @@ test("the setup tab shows a ready entry for the default mode and copies it", asy
     assert.equal(build(bundled, "codex"), `codex mcp add mcp-safari -- '${bundled}'`);
 });
 
-test("setup tab switches client formats, copies command path, and surfaces quarantine or location banners", async () => {
+test("setup tab switches client formats, copies command path, and shows the install location warning", async () => {
     const appPath = "/Users/me/Downloads/MCPSafari.app";
     const { fields, copies } = await setup({}, false, {
         command: "/Applications/MCPSafari.app/Contents/Helpers/mcp-safari",
         appPath,
         inApplications: false,
-        quarantineFlags: "0181",
     });
     assert.equal(fields.version.textContent, "v0.5.0");
-    assert.equal(fields["quarantine-banner"].hidden, false);
-    assert.equal(fields["quarantine-flags"].textContent, "0181");
     assert.equal(fields["location-banner"].hidden, false);
     assert.equal(fields["app-path"].textContent, appPath);
 
@@ -204,4 +201,26 @@ test("repair guidance copies only the installed helper or CLI command on request
         await fields["copy-repair"].onclick();
         assert.deepEqual(copies, [command + " repair-extension"]);
     }
+});
+
+test("server selection keeps setup, copied commands, repair and profile previews consistent", async () => {
+    const command = "/Applications/MCPSafari.app/Contents/Helpers/mcp-safari";
+    const { fields, copies } = await setup({}, false, { command });
+    const source = fields["server-source"];
+    assert.equal(source.value, "bundled");
+    assert.equal(source.disabled, false);
+    fields.name.value = "demo";
+    fields.origins.value = "https://example.com";
+    for (const [choice, expected] of [["path", "mcp-safari"], ["bundled", command]]) {
+        source.value = choice;
+        source.onchange();
+        assert.equal(JSON.parse(fields.entry.value).mcpServers["mcp-safari"].command, expected);
+        assert.equal(JSON.parse(fields.preview.value).command, expected);
+        await fields["copy-command"].onclick();
+        await fields["copy-repair"].onclick();
+        assert.deepEqual(copies.slice(-2), [expected, expected + " repair-extension"]);
+    }
+    const standalone = (await setup({})).fields["server-source"];
+    assert.equal(standalone.disabled, true);
+    assert.equal(standalone.value, "path");
 });

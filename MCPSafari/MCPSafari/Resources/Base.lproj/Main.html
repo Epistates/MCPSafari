@@ -35,17 +35,10 @@
         <button type="button" role="tab" id="tab-sites" aria-selected="false" aria-pressed="false" aria-controls="sites" tabindex="-1">Site access</button>
     </nav>
 
-    <div id="quarantine-banner" class="banner banner-warn" role="alert" hidden>
-        <div class="banner-body">
-            <strong>Check macOS verification</strong>
-            <p>Quarantine flags (<code id="quarantine-flags"></code>) may affect Safari registration. Open the app in Finder and follow macOS prompts. If verification fails, reinstall from a trusted source. Keep Gatekeeper enabled.</p>
-        </div>
-    </div>
-
     <div id="location-banner" class="banner banner-warn" role="alert" hidden>
         <div class="banner-body">
             <strong>Move MCPSafari.app to /Applications</strong>
-            <p>Running from <code id="app-path" class="selectable"></code>. macOS requires Safari extension host apps to live in <code>/Applications</code> for reliable registration.</p>
+            <p>Running from <code id="app-path" class="selectable"></code>. Move the app to <code>/Applications</code> so the setup and repair commands can find it.</p>
         </div>
     </div>
 
@@ -82,6 +75,12 @@
                 </div>
             </div>
             <div class="client">
+                <label class="line">Server for setup and profiles
+                    <select id="server-source" disabled>
+                        <option value="bundled">Included in this app</option>
+                        <option value="path">Homebrew or PATH</option>
+                    </select>
+                </label>
                 <textarea id="entry" aria-label="MCP server entry" readonly rows="7" spellcheck="false"></textarea>
                 <div class="command-bar">
                     <span class="command-label">Command</span>

@@ -63,18 +63,11 @@ def release_notes(tag: str, root: Path = ROOT) -> str:
     if repeated:
         raise ValueError(f"Repeated CHANGELOG.md sections for {version}: {repeated}")
     return f"# MCPSafari {tag}\n\n{notes}\n\n## Installation\n\n" + (
-        # Since Homebrew 6, Homebrew asks users to trust the packages they use
-        # rather than the whole tap, and installing the cask by its full name
-        # trusts the cask but not the formula it depends on, so that one is
-        # named first.
-        "```sh\nbrew trust --formula epistates/tap/mcp-safari-server\n"
-        "brew install --cask epistates/tap/mcp-safari\n```\n\n"
-        # The app, its extension and the server move together, and a plain
-        # `brew upgrade` can keep an install from before Homebrew 6 where it is.
-        "To upgrade, name both parts in full, server first:\n\n"
-        "```sh\nbrew upgrade epistates/tap/mcp-safari-server\n"
-        "brew upgrade --cask epistates/tap/mcp-safari\n```\n\n"
-        "The app archive includes the matching server. After installing the app, clients can launch "
+        "Install the app and server together. Open the app once and enable the extension in Safari.\n\n"
+        "```sh\nbrew install --cask epistates/tap/mcp-safari\nopen -a MCPSafari\n```\n\n"
+        "To upgrade, run `brew upgrade --cask epistates/tap/mcp-safari` and restart your MCP clients. "
+        "The cask links a standalone `mcp-safari` from the same archive. "
+        "For manual installations, use the bundled server at "
         "`/Applications/MCPSafari.app/Contents/Helpers/mcp-safari` directly.\n\n"
         f"See [setup instructions](https://github.com/Epistates/MCPSafari/blob/{tag}/docs/setup.md) "
         "for manual installation and client configuration.\n"
@@ -84,7 +77,7 @@ def release_notes(tag: str, root: Path = ROOT) -> str:
 def verify_bundle(archive: Path, binary: Path, root: Path = ROOT) -> None:
     """Inspect the packaged app without executing a cross-architecture binary."""
     contents = "MCPSafari.app/Contents"
-    helper = f"{contents}/Helpers/mcp-safari"
+    servers = {f"{contents}/Helpers/mcp-safari": "Embedded", "mcp-safari": "Standalone"}
     extension = f"{contents}/PlugIns/MCPSafari Extension.appex/Contents"
     plists = {f"{base}/Info.plist" for base in (contents, extension)}
     source = (root / "MCPServer/Sources/mcp-safari/Diagnostics.swift").read_text()
@@ -94,20 +87,20 @@ def verify_bundle(archive: Path, binary: Path, root: Path = ROOT) -> None:
     seen = set()
     with tarfile.open(archive, "r:gz") as app:
         for member in app:
-            if member.name != helper and member.name not in plists:
+            if member.name not in servers and member.name not in plists:
                 continue
             if member.name in seen or not member.isfile():
                 raise ValueError(f"Duplicate or non-regular bundle entry: {member.name}")
             seen.add(member.name)
             with app.extractfile(member) as payload:
-                if member.name == helper:
+                if member.name in servers:
                     if member.mode & 0o7777 != 0o755:
-                        raise ValueError("Unexpected embedded CLI permissions")
+                        raise ValueError(f"Unexpected CLI permissions for {member.name}")
                     if member.size == 0 or member.size != binary.stat().st_size or payload.read() != binary.read_bytes():
-                        raise ValueError("Embedded CLI differs from the standalone binary")
+                        raise ValueError(f"{servers[member.name]} CLI differs from the release binary")
                 elif plistlib.loads(payload.read())["CFBundleShortVersionString"] != versions[0]:
                     raise ValueError(f"Version mismatch in {member.name}")
-    if seen != plists | {helper}:
+    if seen != plists | set(servers):
         raise ValueError("Missing CLI or bundle metadata")
 
 

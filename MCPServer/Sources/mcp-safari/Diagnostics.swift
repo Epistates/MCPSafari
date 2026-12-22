@@ -425,13 +425,6 @@ enum Doctor {
         }
 
         let extensionURL = paths.extensionURL
-        let quarantineWarning = appInstalled
-            ? appQuarantineCheck(appURL: paths.appURL, extensionURL: extensionURL)
-            : nil
-        if let quarantineWarning {
-            checks.append(quarantineWarning)
-        }
-
         let extensionInstalled = fileManager.fileExists(atPath: extensionURL.path)
         checks.append(check(
             code: "extension_installed",
@@ -465,13 +458,18 @@ enum Doctor {
                 recovery: nil
             ))
         case false:
+            // Quarantine flags are a troubleshooting hint, not a Gatekeeper verdict.
+            if appInstalled && extensionInstalled,
+               let hint = appQuarantineCheck(appURL: paths.appURL, extensionURL: extensionURL) {
+                checks.append(hint)
+            }
             checks.append(.init(
                 code: "extension_registered",
                 status: .error,
                 message: "Safari extension is not registered with PlugInKit.",
-                recovery: quarantineWarning?.recovery ?? (extensionInstalled
+                recovery: extensionInstalled
                     ? "Open /Applications/MCPSafari.app once. If still missing, run mcp-safari repair-extension and reopen Safari."
-                    : "Install MCPSafari.app in /Applications before checking registration again.")
+                    : "Install MCPSafari.app in /Applications before checking registration again."
             ))
         case nil:
             checks.append(.init(
@@ -681,8 +679,6 @@ enum Doctor {
         "'" + path.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
     }
 
-    /// Bit 0x0040 in macOS `com.apple.quarantine` flags records that the user
-    /// approved the bundle through Gatekeeper (for example `0181` becomes `01c1`).
     private static let quarantineUserApprovedMask: UInt32 = 0x0040
 
     /// Reads `com.apple.quarantine` from a path, returning nil when the
@@ -690,7 +686,7 @@ enum Doctor {
     static func quarantineAttribute(at url: URL) -> String? {
         let path = url.path
         let size = getxattr(path, "com.apple.quarantine", nil, 0, 0, 0)
-        guard size > 0 else { return nil }
+        guard (1...4096).contains(size) else { return nil }
         var buffer = [UInt8](repeating: 0, count: size)
         let read = getxattr(path, "com.apple.quarantine", &buffer, size, 0, 0)
         guard read > 0 else { return nil }
@@ -698,12 +694,9 @@ enum Doctor {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Returns the hex flag prefix (such as `"0181"`) when a `com.apple.quarantine`
-    /// value lacks Gatekeeper's user-approval bit (`0x0040`), or nil when approved
-    /// or unparseable.
     static func unapprovedQuarantineFlags(from value: String) -> String? {
         guard let firstField = value.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first,
-              !firstField.isEmpty,
+              (1...8).contains(firstField.count), firstField.allSatisfy(\.isHexDigit),
               let flags = UInt32(firstField, radix: 16),
               flags != 0,
               (flags & quarantineUserApprovedMask) == 0
@@ -721,7 +714,7 @@ enum Doctor {
         return .init(
             code: "app_quarantine",
             status: .warning,
-            message: "The app or extension has quarantine flags \(flags) that may prevent Safari registration.",
+            message: "The app or extension has quarantine flags \(flags). Check whether macOS verification is complete.",
             recovery: "Open MCPSafari.app in Finder and follow macOS verification prompts. If verification fails, reinstall from a trusted source. Keep Gatekeeper enabled."
         )
     }

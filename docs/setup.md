@@ -9,11 +9,11 @@ MCPSafari has two parts. The app contains the Safari extension. The MCP client l
 ### Homebrew (recommended)
 
 ```sh
-brew trust --formula epistates/tap/mcp-safari-server
 brew install --cask epistates/tap/mcp-safari
+open -a MCPSafari
 ```
 
-The cask depends on the server formula. The first command trusts that formula specifically. If Homebrew reports an untrusted formula, check that the first command succeeded.
+The cask installs the app and server together. From v0.7.0, Homebrew links `mcp-safari` outside the app bundle. Both copies come from the same signed build. Open MCPSafari once before starting your client so macOS can verify the app and Safari can register its extension.
 
 ### From release
 
@@ -35,7 +35,7 @@ The [release workflow](../.github/workflows/release.yml) produces checksums and 
 gh attestation verify MCPSafari-Extension-arm64.tar.gz --repo Epistates/MCPSafari
 ```
 
-Extract the archive in an empty directory. Move `MCPSafari.app` to `/Applications`. Keep one registered copy. If using the bundled CLI, replace the bare command in the examples below with this absolute path.
+Extract the archive in an empty directory. Move `MCPSafari.app` to `/Applications`. Keep one registered copy. The separate `mcp-safari` beside the app in v0.7.0 archives is for standalone use and Homebrew. For a manual install you can move the app alone and use its bundled CLI. To do so, replace the bare command in the examples below with this absolute path.
 
 ```text
 /Applications/MCPSafari.app/Contents/Helpers/mcp-safari
@@ -71,8 +71,9 @@ If the app or extension is missing or mismatched, reinstall matching versions. F
 
 ### Upgrade both parts
 
+For v0.5.0 or later, upgrade the cask. If you still have the old server formula from v0.4.3 or earlier, run `brew upgrade epistates/tap/mcp-safari-server` first to free the command name.
+
 ```sh
-brew upgrade epistates/tap/mcp-safari-server
 brew upgrade --cask epistates/tap/mcp-safari
 ```
 
@@ -85,6 +86,8 @@ Pick the access level before connecting. A bare `mcp-safari` command uses **pers
 For several sites, use a comma-separated `MCP_SAFARI_ORIGINS` value. An origin restriction applies to direct tool targets. A page can still make requests to other sites. The agent shares the Safari profile’s sign-in and site storage.
 
 ### Generate an entry
+
+In **MCPSafari → Setup**, choose the server for both Setup and Profiles. **Included in this app** uses the bundled executable by absolute path. **Homebrew or PATH** uses `mcp-safari` and follows Homebrew upgrades. Choose the bundled option if a desktop client cannot find the command. Select JSON, Claude Code or Codex CLI and copy the entry. This changes the preview only. It does not edit existing client settings.
 
 On builds with `setup` in `mcp-safari --help`, run the following command.
 
@@ -206,7 +209,7 @@ Call `status` to make sure the client started the server. Run `doctor` using tha
 
 ### Extension does not appear in Safari Settings
 
-Run `mcp-safari doctor` to check for quarantine flags on the app and extension. If it reports `app_quarantine`, open MCPSafari.app in Finder and follow the macOS verification prompts. If verification fails, reinstall from a trusted source. Keep Gatekeeper enabled. After successful verification, reopen Safari and check registration again.
+When PlugInKit reports a missing registration, `mcp-safari doctor` also checks for quarantine metadata. The flags alone cannot establish why registration failed. If it reports `app_quarantine`, open MCPSafari.app in Finder and follow the macOS verification prompts. If verification fails, reinstall from a trusted source. Keep Gatekeeper enabled. After successful verification, reopen Safari and check registration again.
 
 ### "Could not establish connection" errors
 

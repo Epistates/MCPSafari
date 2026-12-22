@@ -31,19 +31,21 @@ MCPSafari is a native Swift Model Context Protocol (MCP) server and Safari exten
 ### 1. Install the app and server
 
 ```sh
-brew trust --formula epistates/tap/mcp-safari-server
 brew install --cask epistates/tap/mcp-safari
+open -a MCPSafari
 ```
 
 Prefer a single download? The [release app](https://github.com/Epistates/MCPSafari/releases/latest) includes the matching server. [Manual installation and upgrades](docs/setup.md#installation) cover Apple silicon and Intel Macs.
 
-Open **MCPSafari** once. In **Safari → Settings → Extensions**, enable **MCPSafari Extension** for the profile you want to use. Open [example.com](https://example.com) in that profile and open the extension’s toolbar menu. Choose **Check access** if offered and allow that site in Safari.
+If you installed manually, open **MCPSafari** once. In **Safari → Settings → Extensions**, enable **MCPSafari Extension** for the profile you want to use. Open [example.com](https://example.com) in that profile and open the extension’s toolbar menu. Choose **Check access** if offered and allow that site in Safari.
 
 If Safari does not list the extension, see [Repair missing registration](docs/setup.md#repair-missing-registration).
 
 ### 2. Connect an MCP client
 
-For a first run, limit the agent to tabs it creates on `https://example.com`. Add this entry to a client that reads `mcpServers`, then restart the client. If you installed the app archive, use `/Applications/MCPSafari.app/Contents/Helpers/mcp-safari` as the command.
+For a ready-to-copy personal session, open **MCPSafari → Setup** and choose JSON, Claude Code or Codex CLI. Choose **Homebrew or PATH** if the client can find `mcp-safari`. The bundled option works without a shell path.
+
+For a restricted first run, limit the agent to tabs it creates on `https://example.com`. Add this entry to a client that reads `mcpServers`, then restart the client. If you installed the app archive, use `/Applications/MCPSafari.app/Contents/Helpers/mcp-safari` as the command.
 
 ```json
 {

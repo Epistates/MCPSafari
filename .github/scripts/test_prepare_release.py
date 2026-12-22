@@ -34,15 +34,15 @@ class ReleasePreparationTests(unittest.TestCase):
     def test_notes_use_only_the_matching_entry(self):
         notes = release_notes("v0.3.2", self.root)
         self.assertIn("A useful explanation.", notes)
-        # Only the server formula is trusted by name, never the whole tap.
-        self.assertIn("brew trust --formula epistates/tap/mcp-safari-server\n", notes)
-        self.assertNotIn("brew trust epistates/tap\n", notes)
-        self.assertIn("brew upgrade epistates/tap/mcp-safari-server\nbrew upgrade --cask epistates/tap/mcp-safari\n", notes)
+        self.assertNotIn("brew trust", notes)
+        self.assertNotIn("mcp-safari-server", notes)
+        self.assertIn("brew install --cask epistates/tap/mcp-safari\nopen -a MCPSafari", notes)
+        self.assertIn("brew upgrade --cask epistates/tap/mcp-safari", notes)
         self.assertNotIn("Old notes", notes)
         self.assertNotIn("Not shipped", notes)
         self.assertIn("/Applications/MCPSafari.app/Contents/Helpers/mcp-safari", notes)
 
-    def create_archive(self, archive, *, mode=0o755, copies=1, version="0.3.2", helper=b"cli", link=False):
+    def create_archive(self, archive, *, mode=0o755, copies=1, version="0.3.2", helper=b"cli", link=False, external=None, external_count=1, external_mode=0o755, external_link=False):
         contents = "MCPSafari.app/Contents"
         with tarfile.open(archive, "w:gz") as app:
             for base in (contents, contents + "/PlugIns/MCPSafari Extension.appex/Contents"):
@@ -60,6 +60,24 @@ class ReleasePreparationTests(unittest.TestCase):
                 else:
                     info.size = len(helper)
                     app.addfile(info, io.BytesIO(helper))
+
+            for _ in range(external_count):
+                info = tarfile.TarInfo("mcp-safari")
+                info.mode = external_mode
+                if external_link:
+                    info.type = tarfile.LNKTYPE
+                    info.linkname = contents + "/Helpers/mcp-safari"
+                    app.addfile(info)
+                else:
+                    payload = helper if external is None else external
+                    info.size = len(payload)
+                    app.addfile(info, io.BytesIO(payload))
+
+    def test_cask_requires_an_independent_matching_executable(self):
+        for options in (dict(external=b"old"), dict(external_count=0), dict(external_count=2),
+                        dict(external_mode=0o644), dict(external_link=True)):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                self.check_archive(**options)
 
     def check_archive(self, **options):
         binary = self.root / "server"

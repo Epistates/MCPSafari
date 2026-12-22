@@ -5,6 +5,7 @@
 ## [0.7.0] - 2026-12-22
 
 ### Added
+- Homebrew installs a matching standalone server alongside the app in one cask. Existing absolute paths to the bundled server still work.
 - The companion app has a new icon, keyboard shortcuts, install diagnostics and copyable JSON, Claude Code and Codex CLI setup options.
 - The Profiles tab previews the number of unique origins and offers to convert URLs to whole origins before saving.
 - Name Safari's own profiles with `mcp-safari safari-profile alias ID NAME`. `status` shows the name as `alias` and `tabs_context` puts it on each tab as `profile`.
@@ -13,7 +14,7 @@
 
 ### Fixed
 - The toolbar popup validates manual ports, accepts Enter and prevents duplicate connection attempts.
-- `mcp-safari doctor` warns when quarantine flags on the app or extension may interfere with registration and suggests macOS verification steps.
+- `mcp-safari doctor` suggests macOS verification steps when Safari extension registration is missing and the app or extension has relevant quarantine flags.
 
 ## [0.6.0] - 2026-12-22
 

@@ -366,7 +366,11 @@ jobs:
           test -d "$APP_PATH"
           if [ -d "$APP_PATH" ]; then
             APP_ARCHIVE="MCPSafari-Extension-${{ matrix.arch }}.tar.gz"
-            tar -czf "artifacts/$APP_ARCHIVE" -C "$(dirname "$APP_PATH")" "MCPSafari.app"
+            # The cask links the independent executable so a CLI-first launch
+            # does not execute code inside the unopened app bundle.
+            products="$(dirname "$APP_PATH")"
+            install -m 755 "artifacts/$CLI_NAME" "$products/mcp-safari"
+            tar -czf "artifacts/$APP_ARCHIVE" -C "$products" MCPSafari.app mcp-safari
             shasum -a 256 "artifacts/$APP_ARCHIVE" | awk '{print $1 "  '"$APP_ARCHIVE"'"}' > "artifacts/$APP_ARCHIVE.sha256"
           fi
 
@@ -395,6 +399,8 @@ jobs:
           helper="$app/Contents/Helpers/mcp-safari"
           test -x "$helper" && test ! -L "$helper" || fail "Missing executable helper"
           cmp "$helper" "artifacts/MCPSafari-Server-${ARCH}-apple-darwin"
+          cmp "$work/mcp-safari" "$helper"
+          codesign --verify --strict "$work/mcp-safari"
           codesign --verify --strict "$helper"
           codesign --verify --deep --strict --verbose=2 "$app"
           xcrun stapler validate "$app"
