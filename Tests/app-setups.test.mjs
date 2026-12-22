@@ -35,13 +35,16 @@ test("profile drafts reject invalid modes, credentials, paths and shell input", 
     }
 });
 
-async function setup(store, reject = false) {
+async function setup(store, reject = false, overrides = {}) {
     const fields = Object.fromEntries([...html.matchAll(/ id="([\w-]+)"/g)].map(([, id]) =>
         [id, { value: "", focus() {}, add() {}, replaceChildren() {} }]));
     fields.format.value = "json";
+    if (fields["client-format"]) fields["client-format"].value = "json";
     const copies = [];
+    const docListeners = new Map();
     const postMessage = async ({ action, name, previous, value, text }) => {
-        if (action === "load") return { setups: { ...store }, command: "mcp-safari", version: "0.5.0" };
+        if (action === "load") return { setups: { ...store }, command: "mcp-safari", version: "0.5.0", appPath: "/Applications/MCPSafari.app", inApplications: true, quarantineFlags: "", ...overrides };
+        if (action === "diagnostics") return { appPath: "/Applications/MCPSafari.app", inApplications: true, quarantineFlags: "", ...overrides };
         if (action === "copy") { copies.push(text); return true; }
         if (reject) throw Error("Unable to save");
         assert.equal(store[name], previous);
@@ -51,10 +54,14 @@ async function setup(store, reject = false) {
         return true;
     };
     await vm.runInNewContext(source, { URL, Option: class {}, openPreferences() {},
-        document: { getElementById: id => fields[id], querySelectorAll: () => [] },
+        document: {
+            getElementById: id => fields[id],
+            querySelectorAll: () => [],
+            addEventListener: (event, fn) => docListeners.set(event, fn),
+        },
         webkit: { messageHandlers: { setups: { postMessage } } },
     });
-    return { fields, copies };
+    return { fields, copies, docListeners };
 }
 
 test("save, reopen, edit, copy, cancel a discard and confirm deletion", async () => {
@@ -111,4 +118,66 @@ test("the setup tab shows a ready entry for the default mode and copies it", asy
     const bundled = "/Applications/MCPSafari.app/Contents/Helpers/mcp-safari";
     const build = vm.runInNewContext(source.slice(0, source.indexOf("async function startSetups")) + "clientEntry", {});
     assert.equal(JSON.parse(build(bundled)).mcpServers["mcp-safari"].command, bundled);
+    assert.equal(build(bundled, "claude-code"), `claude mcp add --scope user mcp-safari -- '${bundled}'`);
+    assert.equal(build(bundled, "codex"), `codex mcp add mcp-safari -- '${bundled}'`);
+});
+
+test("setup tab switches client formats, copies command path, and surfaces quarantine or location banners", async () => {
+    const appPath = "/Users/me/Downloads/MCPSafari.app";
+    const { fields, copies } = await setup({}, false, {
+        command: "/Applications/MCPSafari.app/Contents/Helpers/mcp-safari",
+        appPath,
+        inApplications: false,
+        quarantineFlags: "0181",
+    });
+    assert.equal(fields.version.textContent, "v0.5.0");
+    assert.equal(fields["quarantine-banner"].hidden, false);
+    assert.equal(fields["quarantine-flags"].textContent, "0181");
+    assert.equal(fields["quarantine-cmd"].textContent, `xattr -dr com.apple.quarantine '${appPath}' && open '${appPath}'`);
+    assert.equal(fields["location-banner"].hidden, false);
+    assert.equal(fields["app-path"].textContent, appPath);
+
+    await fields["copy-quarantine"].onclick();
+    assert.equal(copies[0], fields["quarantine-cmd"].textContent);
+
+    fields["client-format"].value = "claude-code";
+    fields["client-format"].onchange();
+    assert.match(fields.entry.value, /^claude mcp add --scope user mcp-safari -- '/);
+
+    await fields["copy-command"].onclick();
+    assert.equal(copies[1], "/Applications/MCPSafari.app/Contents/Helpers/mcp-safari");
+});
+
+test("origins can be normalized in one click, errors name the line, and Escape cancels confirmation", async () => {
+    const store = { team_docs: JSON.stringify(draft) };
+    const { fields, docListeners } = await setup(store);
+    fields.name.value = "qa";
+    fields.origins.value = "https://docs.example\nHTTPS://Staging.Example/path/?a=1\nhttps://docs.example/";
+    fields.origins.oninput();
+    assert.match(fields.feedback.textContent, /^Line 2:/);
+    assert.equal(fields["normalize-row"].hidden, false);
+    fields["normalize-origins"].onclick();
+    assert.equal(fields.origins.value, "https://docs.example\nhttps://staging.example");
+    assert.equal(fields["normalize-row"].hidden, true);
+    assert.equal(fields.save.disabled, false);
+
+    fields.saved.value = "team_docs";
+    fields.saved.onchange();
+    assert.equal(fields.decision.hidden, false);
+    docListeners.get("keydown")({ key: "Escape", preventDefault() {} });
+    assert.equal(fields.decision.hidden, true);
+});
+
+test("macOS AppIcon catalog populates all 10 sizes with matching PNG dimensions", () => {
+    const iconDir = new URL("../MCPSafari/MCPSafari/Assets.xcassets/AppIcon.appiconset/", import.meta.url);
+    const catalog = JSON.parse(readFileSync(new URL("Contents.json", iconDir), "utf8"));
+    assert.equal(catalog.images.length, 10);
+    for (const slot of catalog.images) {
+        assert.ok(slot.filename, `missing filename for ${slot.size}@${slot.scale}`);
+        const png = readFileSync(new URL(slot.filename, iconDir));
+        assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+        const expected = Number(slot.size.split("x")[0]) * Number(slot.scale.replace("x", ""));
+        assert.equal(png.readUInt32BE(16), expected, `${slot.filename} width`);
+        assert.equal(png.readUInt32BE(20), expected, `${slot.filename} height`);
+    }
 });
