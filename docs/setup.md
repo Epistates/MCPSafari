@@ -204,6 +204,10 @@ The launcher can set `MCP_SAFARI_LOG_LEVEL` and `MCP_SAFARI_NAME`. The correspon
 
 Call `status` to make sure the client started the server. Run `doctor` using that same executable. Check the extension in Safari Settings and look for duplicate app registrations or a protocol mismatch. In the toolbar popup, reconnect the affected port. If necessary, launch the server with `--verbose` and inspect the client logs.
 
+### Extension does not appear in Safari Settings
+
+Run `mcp-safari doctor` to check for quarantine flags on the app and extension. If it reports `app_quarantine`, open MCPSafari.app in Finder and follow the macOS verification prompts. If verification fails, reinstall from a trusted source. Keep Gatekeeper enabled. After successful verification, reopen Safari and check registration again.
+
 ### "Could not establish connection" errors
 
 Reload the target page, check the grant in its Safari profile and retry a read. A visible window and a responsive page help distinguish a suspended tab from a permission problem.
