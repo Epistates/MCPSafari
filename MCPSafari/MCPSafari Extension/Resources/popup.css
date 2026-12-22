@@ -3,25 +3,41 @@
 }
 
 body {
-    width: 288px;
+    width: 296px;
     padding: 12px;
     margin: 0;
     color: CanvasText;
     color: -apple-system-label;
     font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
     font-size: 13px;
+    -webkit-font-smoothing: antialiased;
 }
 
 .header {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
     font-weight: 600;
     font-size: 14px;
+    padding-bottom: 10px;
     margin-bottom: 10px;
-    text-align: center;
+    border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+}
+
+.header-icon {
+    display: block;
+    flex: none;
+    border-radius: 4px;
 }
 
 .version {
-    font-weight: 400;
+    font-weight: 500;
     font-size: 10px;
+    padding: 1px 5px;
+    border-radius: 999px;
+    background: rgba(128, 128, 128, 0.12);
+    background: -apple-system-quaternary-fill;
     color: CanvasText;
     color: -apple-system-secondary-label;
     letter-spacing: 0;
@@ -41,8 +57,8 @@ body {
     display: flex;
     align-items: baseline;
     gap: 6px;
-    padding: 5px 8px;
-    border-radius: 6px;
+    padding: 6px 9px;
+    border-radius: 8px;
     background: rgba(128, 128, 128, 0.06);
     background: -apple-system-quaternary-fill;
 }
@@ -57,6 +73,7 @@ body {
 .site-state {
     flex: none;
     font-size: 11px;
+    font-weight: 500;
     color: CanvasText;
     color: -apple-system-secondary-label;
 }
@@ -77,7 +94,7 @@ body {
 .site-hint {
     margin: 6px 2px 0;
     font-size: 11px;
-    line-height: 1.35;
+    line-height: 1.38;
     color: CanvasText;
     color: -apple-system-secondary-label;
 }
@@ -89,12 +106,25 @@ body {
 #site-block, #site-list button {
     background: -apple-system-quaternary-fill;
     color: inherit;
-    border: 1px solid rgba(128, 128, 128, 0.5);
+    border: 1px solid rgba(128, 128, 128, 0.35);
 }
 
-#site-check { width: 100%; margin-bottom: 6px; background: #0060bf; }
+#site-block:hover, #site-list button:hover {
+    background: rgba(128, 128, 128, 0.18);
+}
+
+#site-check {
+    width: 100%;
+    margin-bottom: 6px;
+    background: #0066dc;
+}
+
+#site-check:hover {
+    background: #0054b8;
+}
+
 #site-block { width: 100%; }
-#site-summary { cursor: pointer; }
+#site-summary { cursor: pointer; font-size: 12px; font-weight: 500; }
 #site-list {
     max-height: 160px;
     overflow-y: auto;
@@ -109,7 +139,7 @@ button[aria-disabled="true"] {
     cursor: progress;
 }
 
-button:focus-visible, summary:focus-visible {
+button:focus-visible, summary:focus-visible, input:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
 }
@@ -119,7 +149,7 @@ button:focus-visible, summary:focus-visible {
 #connections {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 5px;
     margin-bottom: 10px;
 }
 
@@ -127,8 +157,8 @@ button:focus-visible, summary:focus-visible {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 5px 8px;
-    border-radius: 6px;
+    padding: 6px 9px;
+    border-radius: 8px;
     background: rgba(128, 128, 128, 0.06);
     background: -apple-system-quaternary-fill;
 }
@@ -151,7 +181,7 @@ button:focus-visible, summary:focus-visible {
 
 .conn-port {
     font-family: "SF Mono", ui-monospace, monospace;
-    font-size: 13px;
+    font-size: 12.5px;
     font-weight: 600;
     min-width: 44px;
 }
@@ -178,7 +208,7 @@ button:focus-visible, summary:focus-visible {
 
 .protocol-note {
     flex: 1 0 100%;
-    font-size: 12px;
+    font-size: 11.5px;
     line-height: 1.4;
 }
 
@@ -216,6 +246,7 @@ button:focus-visible, summary:focus-visible {
 .btn-icon {
     background: none;
     border: none;
+    border-radius: 5px;
     font-size: 14px;
     cursor: pointer;
     padding: 0 2px;
@@ -223,25 +254,28 @@ button:focus-visible, summary:focus-visible {
     min-height: 24px;
     line-height: 1;
     opacity: 0.8;
-    transition: opacity 0.15s;
+    transition: opacity 0.15s, background 0.15s;
 }
 
 .btn-icon:hover {
     opacity: 1;
+    background: rgba(128, 128, 128, 0.12);
 }
 
 .btn-reconnect { color: #005bb5; }
-.btn-remove, #site-error { color: #b3261e; }
+.btn-remove, #site-error, .port-error { color: #b3261e; }
 
 @media (prefers-reduced-motion: reduce) {
     .connecting .dot { animation: none; }
+    .btn-icon { transition: none; }
 }
 
 .empty {
     text-align: center;
-    color: #888;
+    color: CanvasText;
+    color: -apple-system-secondary-label;
     font-size: 12px;
-    padding: 8px 0;
+    padding: 10px 0;
 }
 
 /* --- Add row --------------------------------------- */
@@ -249,36 +283,49 @@ button:focus-visible, summary:focus-visible {
 .add-row {
     display: flex;
     gap: 6px;
-    margin-bottom: 10px;
 }
 
 .add-row input {
     flex: 1;
+    min-width: 0;
     padding: 5px 8px;
-    border: 1px solid #ccc;
-    border-radius: 6px;
-    font-size: 13px;
+    border: 1px solid rgba(128, 128, 128, 0.35);
+    border-radius: 7px;
+    font-size: 12.5px;
     font-family: "SF Mono", ui-monospace, monospace;
+}
+
+.port-error {
+    margin-top: 6px;
+    font-size: 11px;
+    line-height: 1.35;
+}
+
+.port-error:empty {
+    display: none;
 }
 
 .btn-sm {
     padding: 5px 10px;
     border: none;
-    border-radius: 6px;
-    background: #0066cc;
+    border-radius: 7px;
+    background: #0066dc;
     color: white;
     font-size: 12px;
     font-weight: 500;
     cursor: pointer;
+    transition: background 0.12s;
 }
 
-.btn-sm:hover { background: #005bb5; }
+.btn-sm:hover { background: #0054b8; }
 
 /* --- Dark mode ------------------------------------- */
 
 @media (prefers-color-scheme: dark) {
     .btn-reconnect { color: #80c5ff; }
-    .btn-remove, #site-error { color: #f2b8b5; }
+    .btn-remove, #site-error, .port-error { color: #f2b8b5; }
+    #site-check, .btn-sm { background: #0a84ff; }
+    #site-check:hover, .btn-sm:hover { background: #359aff; }
     .add-row input {
         background: #1c1c1e;
         border-color: #444;

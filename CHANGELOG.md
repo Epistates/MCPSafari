@@ -14,6 +14,9 @@
 - Updated the Public Suffix List used by `clear_cookies` to the version bundled with tldts 7.6.9.
 
 ### Fixed
+- Added a full 10-size macOS `AppIcon` asset catalog and `AccentColor` so `MCPSafari.app` displays its brand icon in Finder, Dock, and Spotlight instead of the generic application icon.
+- Companion app window now prevents `WKUserContentController` retain cycles, blocks stray navigations/context menus, eliminates dark-mode launch flashes, adds File/View/Window/Help menus (`Cmd+W`, `Cmd+M`, `Cmd+1/2/3`, `Cmd+R`, `Cmd+,`, `Cmd+?`), surfaces unapproved quarantine and install-location warnings with one-click copy, supports JSON/Claude Code/Codex CLI client formats and one-click origin normalization, and clears stale Safari settings errors once enabled.
+- Extension toolbar popup now validates manual ports strictly, submits on Enter, shows inline port errors, guards in-flight port actions, and improves dark-mode control contrast.
 - The app's Setup tab shows a ready MCP server entry for the bundled server, with its command and a Copy entry button. Before, an entry appeared only after creating a restricted profile.
 - The profile preview says it needs a setup name and an origin before it shows an entry.
 - `javascript_tool` no longer crashes Safari when a result holds `NaN` or `Infinity`, such as an unloaded `<video>`'s `duration`. Results cross from the page as JSON text, so those numbers read as `null`.

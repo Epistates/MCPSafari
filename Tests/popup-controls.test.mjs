@@ -197,3 +197,32 @@ test("the user can block an unchecked site before explicitly asking Safari for p
     assert.doesNotMatch(nodes.site.html, /Safari Settings/);
     assert.equal(messages.filter(m => m.checkOrigin).length, 1);
 });
+
+test("manual port input validates strictly, supports Enter, and reports invalid ports", async () => {
+    const { nodes, messages, replies, context } = await popup();
+    replies.addPort = () => ({ ok: true });
+    replies.getStatus = () => ({ ports: [] });
+
+    assert.equal(context.parseManualPort("8089"), 8089);
+    assert.equal(context.parseManualPort("1024"), 1024);
+    assert.equal(context.parseManualPort("65535"), 65535);
+    for (const bad of ["", "80", "1023", "65536", "8089abc", "80.5"]) {
+        assert.equal(context.parseManualPort(bad), null, `expected ${bad} to be rejected`);
+    }
+
+    nodes["port-input"].value = "80";
+    await nodes["add-btn"].click();
+    assert.match(nodes["port-error"].textContent, /1024 to 65535/);
+    assert.ok(messages.every(m => m.type !== "addPort"));
+
+    nodes["port-input"].input();
+    assert.equal(nodes["port-error"].textContent, "");
+
+    nodes["port-input"].value = "9090";
+    let prevented = false;
+    nodes["port-input"].keydown({ key: "Enter", preventDefault() { prevented = true; } });
+    await new Promise(resolve => setTimeout(resolve, 550));
+    assert.equal(prevented, true);
+    assert.deepEqual(messages.find(m => m.type === "addPort"), { type: "addPort", port: 9090 });
+    assert.equal(nodes["port-input"].value, "");
+});
