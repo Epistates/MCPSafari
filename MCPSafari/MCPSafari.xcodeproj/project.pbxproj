@@ -7,8 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		9DC62F302F717081006535B1 /* TokenStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DC62F312F717081006535B1 /* TokenStore.swift */; };
 		9DC62EF82F717081006535B1 /* MCPSafari Extension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 9DC62EF72F717081006535B1 /* MCPSafari Extension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		9DC62F302F717081006535B1 /* TokenReader/Sources/TokenReader/TokenStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DC62F312F717081006535B1 /* TokenReader/Sources/TokenReader/TokenStore.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -36,9 +36,9 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		9DC62F312F717081006535B1 /* TokenStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TokenReader/Sources/TokenReader/TokenStore.swift; sourceTree = SOURCE_ROOT; };
-		9DC62EC72F717081006535B1 /* MCPSafari.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "MCPSafari.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		9DC62EC72F717081006535B1 /* MCPSafari.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MCPSafari.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		9DC62EF72F717081006535B1 /* MCPSafari Extension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = "MCPSafari Extension.appex"; sourceTree = BUILT_PRODUCTS_DIR; };
+		9DC62F312F717081006535B1 /* TokenReader/Sources/TokenReader/TokenStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TokenReader/Sources/TokenReader/TokenStore.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -54,7 +54,7 @@
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		9DC62EC92F717081006535B1 /* MCPSafari */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			path = "MCPSafari";
+			path = MCPSafari;
 			sourceTree = "<group>";
 		};
 		9DC62EFB2F717081006535B1 /* MCPSafari Extension */ = {
@@ -95,7 +95,7 @@
 			children = (
 				9DC62EC92F717081006535B1 /* MCPSafari */,
 				9DC62EFB2F717081006535B1 /* MCPSafari Extension */,
-				9DC62F312F717081006535B1 /* TokenStore.swift */,
+				9DC62F312F717081006535B1 /* TokenReader/Sources/TokenReader/TokenStore.swift */,
 				9DC62EC82F717081006535B1 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -120,6 +120,7 @@
 				9DC62EC42F717081006535B1 /* Frameworks */,
 				9DC62EC52F717081006535B1 /* Resources */,
 				9DC62F162F717081006535B1 /* Embed Foundation Extensions */,
+				BCBB7533BDDE3ED4ADE94399 /* Archive matching CLI */,
 			);
 			buildRules = (
 			);
@@ -129,10 +130,10 @@
 			fileSystemSynchronizedGroups = (
 				9DC62EC92F717081006535B1 /* MCPSafari */,
 			);
-			name = "MCPSafari";
+			name = MCPSafari;
 			packageProductDependencies = (
 			);
-			productName = "MCPSafari";
+			productName = MCPSafari;
 			productReference = 9DC62EC72F717081006535B1 /* MCPSafari.app */;
 			productType = "com.apple.product-type.application";
 		};
@@ -166,7 +167,7 @@
 			attributes = {
 				BuildIndependentTargetsInParallel = 1;
 				LastSwiftUpdateCheck = 2630;
-				LastUpgradeCheck = 2630;
+				LastUpgradeCheck = 2720;
 				TargetAttributes = {
 					9DC62EC62F717081006535B1 = {
 						CreatedOnToolsVersion = 26.3;
@@ -213,6 +214,27 @@
 		};
 /* End PBXResourcesBuildPhase section */
 
+/* Begin PBXShellScriptBuildPhase section */
+		BCBB7533BDDE3ED4ADE94399 /* Archive matching CLI */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/archive-cli.sh",
+				"$(SRCROOT)/../MCPServer/Package.resolved",
+			);
+			name = "Archive matching CLI";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/mcp-safari",
+			);
+			runOnlyForDeploymentPostprocessing = 1;
+			shellPath = /bin/bash;
+			shellScript = "/bin/bash \"$SRCROOT/archive-cli.sh\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		9DC62EC32F717081006535B1 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -225,7 +247,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				9DC62F302F717081006535B1 /* TokenStore.swift in Sources */,
+				9DC62F302F717081006535B1 /* TokenReader/Sources/TokenReader/TokenStore.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -263,7 +285,7 @@
 					"-framework",
 					SafariServices,
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = "com.epistates.MCPSafari.Extension";
+				PRODUCT_BUNDLE_IDENTIFIER = com.epistates.MCPSafari.Extension;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -297,7 +319,7 @@
 					"-framework",
 					SafariServices,
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = "com.epistates.MCPSafari.Extension";
+				PRODUCT_BUNDLE_IDENTIFIER = com.epistates.MCPSafari.Extension;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -369,6 +391,7 @@
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = macosx;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
@@ -429,6 +452,7 @@
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				SDKROOT = macosx;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
 			};
@@ -439,14 +463,14 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_ENTITLEMENTS = "MCPSafari/MCPSafari.entitlements";
+				CODE_SIGN_ENTITLEMENTS = MCPSafari/MCPSafari.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 54;
 				DEVELOPMENT_TEAM = 8BD7T8Q92G;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "MCPSafari";
+				INFOPLIST_KEY_CFBundleDisplayName = MCPSafari;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				INFOPLIST_KEY_NSMainStoryboardFile = Main;
 				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
@@ -461,7 +485,7 @@
 					"-framework",
 					WebKit,
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = "com.epistates.MCPSafari";
+				PRODUCT_BUNDLE_IDENTIFIER = com.epistates.MCPSafari;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -478,14 +502,15 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_ENTITLEMENTS = "MCPSafari/MCPSafari.entitlements";
+				CODE_SIGN_ENTITLEMENTS = MCPSafari/MCPSafari.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 54;
 				DEVELOPMENT_TEAM = 8BD7T8Q92G;
 				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "MCPSafari";
+				INFOPLIST_KEY_CFBundleDisplayName = MCPSafari;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				INFOPLIST_KEY_NSMainStoryboardFile = Main;
 				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
@@ -500,7 +525,7 @@
 					"-framework",
 					WebKit,
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = "com.epistates.MCPSafari";
+				PRODUCT_BUNDLE_IDENTIFIER = com.epistates.MCPSafari;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -543,7 +568,6 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
-
 	};
 	rootObject = 9DC62EBF2F717081006535B1 /* Project object */;
 }

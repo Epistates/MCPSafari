@@ -7,6 +7,7 @@
 **Upgrade notes** — The app, extension and server require macOS 15 or later. Update all three together, restart MCP clients and reload open pages. Version 0.5.0 targets macOS 14.
 
 ### Added
+- Xcode’s Product → Archive now packages the matching `mcp-safari` server with the app and Safari extension.
 - Run `mcp-safari repair-extension` if Safari does not list the installed extension. The Setup tab provides a copyable command. Registration is checked before and after repair.
 - Paste a list of origins in Profiles, format it and preview the unique count. Search, add or remove host blocks in the Safari popup without visiting a site.
 - Set `MCP_SAFARI_DEV=1` to enable development mode for owned tabs on up to 100 exact test origins. Inspect layout and application markers with `dev_probe`, use temporary fixtures or run page JavaScript where policy permits.

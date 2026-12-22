@@ -52,7 +52,11 @@ When using a separate SwiftPM scratch directory, set `MCPSAFARI_TEST_BINARY` to 
 
 ### Build a local app with the CLI
 
-An ordinary Xcode build contains the host and Safari extension. To also package a matching server, configure Apple Development signing in Xcode, pause browser automation and run the wrapper from the repository root with a fresh output directory.
+An ordinary Xcode build contains the host and Safari extension. To include the server, select the **MCPSafari** scheme and choose **Product → Archive**. The app target builds the locked Swift package for the archive architectures, checks the CLI version and embeds it at `Contents/Helpers/mcp-safari` before signing the app. The first archive needs access to the package repositories. The Release app target disables Xcode’s user script sandbox for this build step. The app and extension entitlements are unchanged.
+
+For private distribution outside the Mac App Store, use Organizer to distribute with Developer ID and complete notarization. Verify the exported app and its embedded helper before sharing it.
+
+For local testing without Organizer, configure Apple Development signing in Xcode, pause browser automation and run the wrapper from the repository root with a fresh output directory.
 
 ```sh
 mkdir -p DerivedData
