@@ -162,6 +162,16 @@ The extension discovers ports through local token files. It manages up to 64 dis
 
 Each enabled Safari profile connects independently. Read the profile handles from `status` and tab handles from `tabs_context`. In `p0t5`, `p0` identifies a profile in this server and `t5` identifies a tab within it. A saved [launch profile](profiles.md) supplies server settings. It does not select a Safari account. See [profile routing](tools.md#safari-profiles).
 
+Handles follow connection order, so `p0` can be a different profile after a restart. To tell profiles apart by name, copy an `id` from `status` and name it once. Quote back whichever id `status` gives, including `default`.
+
+```sh
+mcp-safari safari-profile alias 55ED91AD-6A89-43C6-8995-F1A8DA7B7B91 work
+mcp-safari safari-profile list
+mcp-safari safari-profile remove work
+```
+
+To find out which id is which, open a window in one profile and see which handle gains a tab in `tabs_context`. Names are saved in `~/Library/Application Support/MCPSafari/safari-profiles.json` and apply without restarting the server. They are unrelated to the [launch profiles](profiles.md) that `--profile` selects. To keep a server to one profile, see [optional restrictions](deployment.md#optional-restrictions).
+
 ### CLI options
 
 | Option | Purpose |

@@ -100,6 +100,15 @@ case .profile(let action):
         exit(2)
     }
 
+case .safariProfile(let action):
+    do {
+        print(try SafariProfileAliases().run(action))
+        exit(0)
+    } catch {
+        FileHandle.standardError.write(Data("mcp-safari: \(error)\n".utf8))
+        exit(2)
+    }
+
 case .serve(let port, let portCount, let logLevel, let name, let profile):
     // Log to stderr so stdout is reserved for MCP stdio transport
     var logger = Logger(label: "mcp-safari") { label in

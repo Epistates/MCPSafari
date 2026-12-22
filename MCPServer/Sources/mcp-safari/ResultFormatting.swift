@@ -155,6 +155,15 @@ extension SafariMCPServer {
                 recoveryAction: "fix_input"
             )
         }
+        // A Safari profile name that matches nothing, which the caller can correct.
+        if let nameError = error as? CLIError {
+            return ToolFailure(
+                code: "invalid_input",
+                message: nameError.description,
+                retryable: false,
+                recoveryAction: "fix_input"
+            )
+        }
         if let handleError = error as? TabHandleError {
             return ToolFailure(
                 code: "invalid_input",

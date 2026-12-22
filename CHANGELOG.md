@@ -15,6 +15,9 @@
 - Share a local HTTP endpoint with `mcp-safari daemon PORT ORIGIN...`. Each session has its own bridge and owned tabs.
 - Request `status` with `capabilities: true` to discover enabled extension operations and read formats.
 - Read and interact with author-created closed shadow roots when Safari exposes them to extensions.
+- Name Safari's own profiles with `mcp-safari safari-profile alias ID NAME`. `status` shows the name as `alias` and `tabs_context` puts it on each tab as `profile`.
+- `tabs_create` takes `profile`, an alias or id, to choose the Safari profile a tab opens in. It never falls back to another profile.
+- Set `MCP_SAFARI_BROWSER_PROFILE` to keep a server to one Safari profile. The others are absent from listings and no call can reach them.
 
 ### Changed
 - The documentation now includes a restricted quick start and worked examples for reading pages, verifying saves and checking layouts.

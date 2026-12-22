@@ -42,6 +42,8 @@ extension WebSocketBridge {
         let index: Int
         /// The `p<index>` prefix that this profile's tab handles carry.
         let handle: String
+        /// The name the user gave this profile, if any. See `SafariProfileAliases`.
+        var alias: String? = nil
         /// Whether a call that names no tab drives this profile.
         let selected: Bool
         let extensionVersion: String?
@@ -65,10 +67,11 @@ extension WebSocketBridge {
 
         let index: Int
         let profileID: String
+        var alias: String? = nil
         let reply: Reply
 
         /// How a profile is named in anything a user reads, e.g. `p1 (WORK-UUID)`.
-        var label: String { "p\(index) (\(profileID))" }
+        var label: String { "p\(index) (\(alias ?? profileID))" }
     }
 
     struct Status: Codable, Equatable {
@@ -90,6 +93,8 @@ extension WebSocketBridge {
         let extensionProtocolVersion: Int?
         let profiles: [ProfileStatus]
         var pinnedProfile: String? = nil
+        /// The one Safari profile id this server was launched for, or nil for all.
+        var restrictedToProfile: String? = nil
         let lastError: Failure?
 
         enum CodingKeys: String, CodingKey {
@@ -107,6 +112,7 @@ extension WebSocketBridge {
             case extensionProtocolVersion
             case profiles
             case pinnedProfile
+            case restrictedToProfile
             case lastError
         }
 
@@ -142,6 +148,7 @@ extension WebSocketBridge {
             }
             try container.encode(profiles, forKey: .profiles)
             try container.encodeIfPresent(pinnedProfile, forKey: .pinnedProfile)
+            try container.encodeIfPresent(restrictedToProfile, forKey: .restrictedToProfile)
             if let lastError {
                 try container.encode(lastError, forKey: .lastError)
             } else {

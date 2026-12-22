@@ -124,7 +124,7 @@ extension SafariMCPServer {
         [
             Tool(
                 name: "status",
-                description: "Report local Safari MCP listener, authentication, version, token health, and which Safari profiles are connected. Each profile's handle (p0, p1) is the prefix of its tab handles, and selected marks the default target if available. Works without an extension connection.",
+                description: "Report local Safari MCP listener, authentication, version, token health, and which Safari profiles are connected. Each profile's handle (p0, p1) is the prefix of its tab handles, alias is the name the user gave it, and selected marks the default target if available. Works without an extension connection.",
                 inputSchema: .object(["type": .string("object"), "properties": .object([
                     "capabilities": ["type": "boolean", "description": "List enabled tools, operations and read formats for this launch."],
                     "operationId": ["type": "string", "description": "Look up a recent extension receipt after a timeout or outcome_unknown. A missing receipt says nothing about delivery."],
@@ -156,6 +156,7 @@ extension SafariMCPServer {
                             "type": .string("string"),
                             "description": .string("Tab handle whose window, and Safari profile, get the new tab (default: the pinned tab's window, else the window in front, in the selected profile)"),
                         ]),
+                        "profile": ["type": "string", "description": "Open in this Safari profile: an alias or id from status. Never falls back to another profile. Incompatible with tabId."],
                     ]),
                 ]),
                 // A new tab replaces no page: everything open stays as it was.
