@@ -121,7 +121,13 @@ Set `MCP_SAFARI_CLIPBOARD=1` only in an interactive personal session with
 with background-only operation. To allow only this tool, also set
 `MCP_SAFARI_TOOLS=clipboard`. The allowlist alone cannot enable it.
 
-Every call requires a separate macOS confirmation, with Deny as the default
+This flag controls the MCPSafari tool only. Safari controls the web Clipboard API.
+Page JavaScript may overwrite the clipboard without an MCPSafari prompt even
+when the tool is off. To exclude client-supplied JavaScript, set
+`MCP_SAFARI_CATALOG=core` or use an `MCP_SAFARI_TOOLS` allowlist that omits
+`javascript_tool`. These settings leave the site's own scripts running.
+
+Every `clipboard` call requires a separate macOS confirmation, with Deny as the default
 and a 30-second timeout. The alert omits clipboard contents and caller text.
 Only approve a requested operation when you trust the client and its data
 handling. The system clipboard can contain credentials or personal information.

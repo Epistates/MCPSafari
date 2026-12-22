@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [0.6.0] - Pending release
+## [0.6.0] - 2026-12-22
 
 **Upgrade notes** — The app, extension and server require macOS 15 or later. Update all three together, restart MCP clients and reload open pages. Version 0.5.0 targets macOS 14.
 
@@ -28,7 +28,7 @@
 
 ### Security
 - Thanks to Makoto Takekawa ([@kuroringo](https://github.com/kuroringo)) for responsibly reporting both issues below.
-- Native `press_key` refuses Command+C, Command+V and Command+X, including variants with extra modifiers. The server checks the requested shortcut and its keyboard layout mapping before sending an event. For clipboard access, use the opt-in clipboard tool with local approval.
+- Native `press_key` refuses Command+C, Command+V and Command+X, including variants with extra modifiers. The server checks the requested shortcut and its keyboard layout mapping before sending an event. The opt-in clipboard tool requires local approval. Safari controls page JavaScript separately and may allow clipboard writes without a prompt.
 - `javascript_tool` runs client code only in the page context. When Content Security Policy prevents evaluation, the tool returns an error and keeps client code out of the extension’s isolated world. Use `snapshot`, `find` or `read_page` for DOM inspection.
 
 ## [0.5.0] - 2026-12-15

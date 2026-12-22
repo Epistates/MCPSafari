@@ -70,6 +70,8 @@ If the agent can’t reach the page, run `mcp-safari doctor` and ask it to call 
 
 > [!IMPORTANT]
 > Owned tabs share the Safari profile’s cookies and site data. For account separation, use a dedicated Safari profile. Page content and tool results go to your MCP client and may reach its model provider. [Review browser access and data handling](SECURITY.md#browser-access-and-data).
+>
+> The quick start excludes client-supplied JavaScript. The default personal session with the full catalog enables `javascript_tool`. When Safari permits it, that code can overwrite your clipboard without an MCPSafari prompt, even with the [clipboard tool](docs/deployment.md#local-clipboard-approval) disabled.
 
 ## What would you like to do?
 

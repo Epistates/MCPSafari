@@ -93,6 +93,8 @@ The [QA tools](docs/qa.md) act in owned tabs on a single configured test origin.
 
 The [clipboard tool](docs/deployment.md#local-clipboard-approval) needs local approval per operation. Native `press_key` refuses Command+C, Command+V and Command+X even with extra modifiers.
 
+Safari controls clipboard access from page JavaScript separately. Even with the clipboard tool disabled, code run through `javascript_tool` can replace the system clipboard without a click or an MCPSafari prompt when Safari permits it. Safari may prompt separately for reads. Treat page JavaScript as a trusted capability. Use `MCP_SAFARI_CATALOG=core` to keep common interactions while excluding client-supplied JavaScript. Sites can still run their own scripts.
+
 [Development mode](docs/qa.md#development-mode) explicitly enables page JavaScript, temporary fixtures and a fixed DOM probe in owned tabs on up to 100 listed origins. Each call stays bound to the origin selected before Safari checks access. A redirect to another listed origin requires a fresh call. Use only with trusted clients and disposable test data. Page JavaScript can read and modify application state independently of QA storage grants. Limit `MCP_SAFARI_TOOLS` to the operations you need. Development mode enables audit notices even when ordinary logging is quieter.
 
 `javascript_tool` evaluates client code only in the page world. If page policy refuses evaluation, the operation fails. Extension APIs and storage belong to the extension's own scripts.

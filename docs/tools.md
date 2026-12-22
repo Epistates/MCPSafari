@@ -140,6 +140,8 @@ Console and network capture run in the page's JavaScript context. Pages can obse
 
 For approved JavaScript files, configure [the script library](deployment.md#approved-scripts-and-test-fixtures) and pass a startup script name or a permitted filename to `javascript_tool`.
 
+Safari may let `javascript_tool` code call `navigator.clipboard.writeText()` without a click. This can replace your system clipboard without an MCPSafari prompt. Safari may require a separate Paste confirmation for reads. See [clipboard settings and limits](deployment.md#local-clipboard-approval).
+
 ### Window
 
 | Tool | Description |
