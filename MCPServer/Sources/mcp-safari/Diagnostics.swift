@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Logging
 
@@ -404,6 +405,13 @@ enum Doctor {
         let extensionURL = paths.appURL
             .appendingPathComponent("Contents/PlugIns")
             .appendingPathComponent("MCPSafari Extension.appex")
+        let quarantineWarning = appInstalled
+            ? appQuarantineCheck(appURL: paths.appURL, extensionURL: extensionURL)
+            : nil
+        if let quarantineWarning {
+            checks.append(quarantineWarning)
+        }
+
         let extensionInstalled = fileManager.fileExists(atPath: extensionURL.path)
         checks.append(check(
             code: "extension_installed",
@@ -437,11 +445,16 @@ enum Doctor {
                 recovery: nil
             ))
         case false:
+            let recovery = quarantineWarning != nil
+                ? "Clear the quarantine attribute on \(paths.appURL.path) and reopen it: "
+                  + "xattr -dr com.apple.quarantine \(shellQuoted(paths.appURL.path)) "
+                  + "&& open \(shellQuoted(paths.appURL.path)), then reopen Safari."
+                : "Open \(paths.appURL.path) once, then reopen Safari."
             checks.append(.init(
                 code: "extension_registered",
                 status: .error,
                 message: "Safari extension is not registered with PlugInKit.",
-                recovery: "Open /Applications/MCPSafari.app once, then reopen Safari."
+                recovery: recovery
             ))
         case nil:
             checks.append(.init(
@@ -607,6 +620,64 @@ enum Doctor {
 
     private static func shellQuoted(_ path: String) -> String {
         "'" + path.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
+    }
+
+    /// Bit 0x0040 in macOS `com.apple.quarantine` flags records that the user
+    /// approved the bundle through Gatekeeper (for example `0181` becomes `01c1`).
+    private static let quarantineUserApprovedMask: UInt32 = 0x0040
+
+    /// Reads `com.apple.quarantine` from a path, returning nil when the
+    /// attribute is absent or unreadable.
+    static func quarantineAttribute(at url: URL) -> String? {
+        let path = url.path
+        let size = getxattr(path, "com.apple.quarantine", nil, 0, 0, 0)
+        guard size > 0 else { return nil }
+        var buffer = [UInt8](repeating: 0, count: size)
+        let read = getxattr(path, "com.apple.quarantine", &buffer, size, 0, 0)
+        guard read > 0 else { return nil }
+        return String(decoding: buffer.prefix(read), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Returns the hex flag prefix (such as `"0181"`) when a `com.apple.quarantine`
+    /// value lacks Gatekeeper's user-approval bit (`0x0040`), or nil when approved
+    /// or unparseable.
+    static func unapprovedQuarantineFlags(from value: String) -> String? {
+        guard let firstField = value.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first,
+              !firstField.isEmpty,
+              let flags = UInt32(firstField, radix: 16),
+              flags != 0,
+              (flags & quarantineUserApprovedMask) == 0
+        else { return nil }
+        return String(firstField)
+    }
+
+    /// Starting with 0.5.0, the CLI lives inside `MCPSafari.app/Contents/Helpers`.
+    /// Running `mcp-safari` (or starting it from an MCP client) before opening
+    /// `MCPSafari.app` triggers a `syspolicyd` scan without a Gatekeeper prompt,
+    /// leaving Homebrew Cask's `com.apple.quarantine` attribute unapproved
+    /// (`0181`, bit `0x0040` unset). When `MCPSafari.app` is later opened,
+    /// `CoreServicesUIAgent` can suppress the first-launch warning and never set
+    /// `0x0040`, so Launch Services keeps registering the app `launch-disabled`,
+    /// skips its embedded `.appex`, and unregisters any copy added manually with
+    /// `pluginkit -a`.
+    static func appQuarantineCheck(appURL: URL, extensionURL: URL) -> DiagnosticCheck? {
+        let flags = [appURL, extensionURL].lazy.compactMap { url -> String? in
+            guard let raw = quarantineAttribute(at: url) else { return nil }
+            return unapprovedQuarantineFlags(from: raw)
+        }.first
+        guard let flags else { return nil }
+
+        let quotedApp = shellQuoted(appURL.path)
+        return .init(
+            code: "app_quarantine",
+            status: .warning,
+            message: "\(appURL.path) has an unapproved com.apple.quarantine attribute (flags \(flags)). "
+                + "Launch Services registers it launch-disabled and skips its Safari extension, "
+                + "and reopening the app removes an extension registered manually with pluginkit.",
+            recovery: "Clear the quarantine attribute and reopen the app: "
+                + "xattr -dr com.apple.quarantine \(quotedApp) && open \(quotedApp), then reopen Safari."
+        )
     }
 
     private static func pluginkitOutput(_ arguments: [String]) -> String? {

@@ -14,6 +14,7 @@
 - Updated the Public Suffix List used by `clear_cookies` to the version bundled with tldts 7.6.9.
 
 ### Fixed
+- `mcp-safari doctor` detects an unapproved `com.apple.quarantine` attribute (missing bit `0x0040`, such as `0181`) on `MCPSafari.app` or its embedded extension, which causes Launch Services to keep registering the app `launch-disabled` and skip or unregister the Safari extension on reopen, and reports the `xattr -dr` recovery command instead of advising a plain reopen.
 - The app's Setup tab shows a ready MCP server entry for the bundled server, with its command and a Copy entry button. Before, an entry appeared only after creating a restricted profile.
 - The profile preview says it needs a setup name and an origin before it shows an entry.
 - `javascript_tool` no longer crashes Safari when a result holds `NaN` or `Infinity`, such as an unloaded `<video>`'s `duration`. Results cross from the page as JSON text, so those numbers read as `null`.

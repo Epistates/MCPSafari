@@ -199,7 +199,7 @@ mcp-safari doctor
 mcp-safari doctor --json
 ```
 
-The doctor checks the server executable, app and extension bundles, PlugInKit registration, matching versions, and the token files in the port range. It takes `--port` and `--port-range` as the server does, so pass the same values. It never returns token contents and does not change system state.
+The doctor checks the server executable, app and extension bundles, unapproved quarantine flags, PlugInKit registration, matching versions, and the token files in the port range. It takes `--port` and `--port-range` as the server does, so pass the same values. It never returns token contents and does not change system state.
 
 ## Troubleshooting
 
@@ -209,6 +209,17 @@ The doctor checks the server executable, app and extension bundles, PlugInKit re
 2. Check your MCP client logs to confirm it started the server.
 3. Enable the extension in Safari settings, then click "Reconnect" in its popup.
 4. Start the server through your client with `--verbose` to see connection logs.
+
+### Extension does not appear in Safari Settings
+
+If **MCPSafari Extension** is missing from **Safari > Settings > Extensions** even after opening `/Applications/MCPSafari.app`, check `mcp-safari doctor`. When `mcp-safari` runs from inside `MCPSafari.app/Contents/Helpers` before the app is first opened (common after a Homebrew Cask install), macOS can leave `com.apple.quarantine` without its user-approval bit (`0x0040`, e.g. `0181` instead of `01c1`). Launch Services then keeps registering `MCPSafari.app` as `launch-disabled`, skips its embedded `.appex`, and unregisters any copy added manually with `pluginkit -a` the next time the app opens.
+
+Clear the quarantine attribute recursively, open the app once, and reopen Safari:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/MCPSafari.app
+open /Applications/MCPSafari.app
+```
 
 ### "Could not establish connection" errors
 

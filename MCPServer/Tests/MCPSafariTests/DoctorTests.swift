@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import MCPSafari
@@ -442,6 +443,84 @@ struct DoctorTests {
 
         let unasked = Doctor.inspect(paths: paths, port: 8089, registeredCopies: nil)
         #expect(unasked.checks.contains { $0.code == "extension_copies" } == false)
+    }
+
+    @Test func parsesQuarantineApprovalBit() {
+        #expect(Doctor.unapprovedQuarantineFlags(from: "0181;6b29f550;;00000000-0000-0000-0000-000000000001") == "0181")
+        #expect(Doctor.unapprovedQuarantineFlags(from: "0081;6b29f550;Homebrew\\x20Cask;") == "0081")
+        #expect(Doctor.unapprovedQuarantineFlags(from: "01c1;6b29f580;;00000000-0000-0000-0000-000000000002") == nil)
+        #expect(Doctor.unapprovedQuarantineFlags(from: "00c1;6b29f580;Safari;") == nil)
+        #expect(Doctor.unapprovedQuarantineFlags(from: "0000;6b29f580;;") == nil)
+        #expect(Doctor.unapprovedQuarantineFlags(from: "not-hex;6b29f580;;") == nil)
+        #expect(Doctor.unapprovedQuarantineFlags(from: "") == nil)
+    }
+
+    /// Running the bundled `mcp-safari` CLI before opening `MCPSafari.app` can
+    /// leave Homebrew Cask's `com.apple.quarantine` attribute unapproved (`0181`),
+    /// causing Launch Services to keep registering the app `launch-disabled` and
+    /// skip (or uninstall on reopen) the Safari extension.
+    @Test func doctorFlagsUnapprovedQuarantineOnAppOrExtension() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let executable = root.appendingPathComponent("mcp-safari")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data().write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+
+        let app = root.appendingPathComponent("MCPSafari.app")
+        try writeBundle(at: app, identifier: "com.epistates.MCPSafari")
+        let installedExtension = app
+            .appendingPathComponent("Contents/PlugIns")
+            .appendingPathComponent("MCPSafari Extension.appex")
+        try writeBundle(at: installedExtension, identifier: MCPSafariProduct.extensionBundleIdentifier)
+
+        let tokens = root.appendingPathComponent("tokens")
+        try FileManager.default.createDirectory(at: tokens, withIntermediateDirectories: true)
+        let token = tokens.appendingPathComponent("8089")
+        try "token".write(to: token, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: token.path)
+
+        let paths = DoctorPaths(executableURL: executable, appURL: app, tokenDirectoryURL: tokens)
+
+        try setQuarantine("0181;6b29f550;;00000000-0000-0000-0000-000000000001", at: app)
+
+        let unregistered = Doctor.inspect(paths: paths, registration: .notRegistered)
+        let quarantine = try #require(unregistered.checks.first { $0.code == "app_quarantine" })
+        #expect(quarantine.status == .warning)
+        #expect(quarantine.message.contains("0181"))
+        #expect(quarantine.recovery?.contains("xattr -dr com.apple.quarantine") == true)
+        let registrationCheck = try #require(unregistered.checks.first { $0.code == "extension_registered" })
+        #expect(registrationCheck.status == .error)
+        #expect(registrationCheck.recovery?.contains("xattr -dr com.apple.quarantine") == true)
+
+        // Even after a manual `pluginkit -a`, reopening the quarantined app
+        // unregisters the extension again, so the warning stays visible.
+        let manual = Doctor.inspect(paths: paths, registration: .registered(bundlePath: installedExtension.path))
+        #expect(manual.checks.first { $0.code == "app_quarantine" }?.status == .warning)
+
+        // Once Gatekeeper sets bit 0x0040 (`01c1`), the warning clears.
+        try setQuarantine("01c1;6b29f580;;00000000-0000-0000-0000-000000000002", at: app)
+        let approved = Doctor.inspect(paths: paths, registration: .registered(bundlePath: installedExtension.path))
+        #expect(approved.checks.contains { $0.code == "app_quarantine" } == false)
+        #expect(approved.overall == .ok)
+
+        // A non-recursive `xattr -d` on the app leaves the embedded `.appex`
+        // quarantined; doctor still catches it and points `-dr` at the app.
+        try setQuarantine("0181;6b29f550;;00000000-0000-0000-0000-000000000001", at: installedExtension)
+        let nestedOnly = Doctor.inspect(paths: paths, registration: .registered(bundlePath: installedExtension.path))
+        let nestedWarning = try #require(nestedOnly.checks.first { $0.code == "app_quarantine" })
+        #expect(nestedWarning.status == .warning)
+        #expect(nestedWarning.recovery?.contains("xattr -dr com.apple.quarantine '\(app.path)'") == true)
+    }
+
+    private func setQuarantine(_ value: String, at url: URL) throws {
+        let bytes = Array(value.utf8)
+        let result = bytes.withUnsafeBytes { raw in
+            setxattr(url.path, "com.apple.quarantine", raw.baseAddress, raw.count, 0, 0)
+        }
+        #expect(result == 0, "setxattr failed with errno \(errno)")
     }
 
     private func writeBundle(
