@@ -26,18 +26,34 @@ function renderConnections(ports) {
 
     container.querySelectorAll(".btn-reconnect").forEach((/** @type {HTMLElement} */ btn) => {
         btn.addEventListener("click", async () => {
+            if (btn.getAttribute("aria-disabled") === "true") return;
             const port = parseInt(btn.dataset.port, 10);
-            await browser.runtime.sendMessage({ type: "reconnect", port });
-            await new Promise((r) => setTimeout(r, 1000));
-            refresh();
+            btn.setAttribute("aria-disabled", "true");
+            try {
+                await browser.runtime.sendMessage({ type: "reconnect", port });
+                await new Promise((r) => setTimeout(r, 1000));
+                await refresh();
+            } catch (_) {
+                setPortError(`Could not reconnect port ${port}.`);
+            } finally {
+                btn.removeAttribute("aria-disabled");
+            }
         });
     });
 
     container.querySelectorAll(".btn-remove").forEach((/** @type {HTMLElement} */ btn) => {
         btn.addEventListener("click", async () => {
+            if (btn.getAttribute("aria-disabled") === "true") return;
             const port = parseInt(btn.dataset.port, 10);
-            await browser.runtime.sendMessage({ type: "removePort", port });
-            refresh();
+            btn.setAttribute("aria-disabled", "true");
+            try {
+                await browser.runtime.sendMessage({ type: "removePort", port });
+                await refresh();
+            } catch (_) {
+                setPortError(`Could not remove port ${port}.`);
+            } finally {
+                btn.removeAttribute("aria-disabled");
+            }
         });
     });
     if (focusedPort) {
@@ -100,6 +116,18 @@ function isNamed(port, label) {
 // A home folder as "~". /Users/Shared is everyone's, so it is left as it is.
 function shortFolder(folder) {
     return String(folder).replace(/^\/Users\/(?!Shared(?:\/|$))[^/]+(?=\/|$)/, "~");
+}
+
+function parseManualPort(raw) {
+    const trimmed = String(raw ?? "").trim();
+    if (!/^\d{4,5}$/.test(trimmed)) return null;
+    const port = Number(trimmed);
+    return port >= 1024 && port <= 65535 ? port : null;
+}
+
+function setPortError(message) {
+    const node = document.getElementById("port-error");
+    if (node) node.textContent = message;
 }
 
 // Safari grants website access per site, and says so nowhere the user is
@@ -365,6 +393,30 @@ async function refreshConnections() {
     } catch (_) { /* extension may not be ready */ }
 }
 
+async function submitManualPort() {
+    const input = /** @type {HTMLInputElement} */ (document.getElementById("port-input"));
+    const button = document.getElementById("add-btn");
+    if (!input || !button || button.getAttribute("aria-disabled") === "true") return;
+    const port = parseManualPort(input.value);
+    if (port === null) {
+        setPortError("Enter a port from 1024 to 65535.");
+        input.focus();
+        return;
+    }
+    setPortError("");
+    button.setAttribute("aria-disabled", "true");
+    try {
+        await browser.runtime.sendMessage({ type: "addPort", port });
+        input.value = "";
+        await new Promise((r) => setTimeout(r, 500));
+        await refresh();
+    } catch (_) {
+        setPortError(`Could not add port ${port}.`);
+    } finally {
+        button.removeAttribute("aria-disabled");
+    }
+}
+
 document.addEventListener("DOMContentLoaded", async () => {
     document.getElementById("version").textContent = `v${browser.runtime.getManifest().version}`;
     document.getElementById("site-check")?.addEventListener("click", checkSiteAccess);
@@ -379,16 +431,17 @@ document.addEventListener("DOMContentLoaded", async () => {
     await refreshConnections();
 
     const refreshTimer = setInterval(() => { refresh(); refreshSite(); }, 1000);
-    window.addEventListener("unload", () => clearInterval(refreshTimer));
+    const stopTimer = () => clearInterval(refreshTimer);
+    window.addEventListener("pagehide", stopTimer);
+    window.addEventListener("unload", stopTimer);
 
-    document.getElementById("add-btn").addEventListener("click", async () => {
-        const input = /** @type {HTMLInputElement} */ (document.getElementById("port-input"));
-        const port = parseInt(input.value, 10);
-        if (port >= 1024 && port <= 65535) {
-            await browser.runtime.sendMessage({ type: "addPort", port });
-            input.value = "";
-            await new Promise((r) => setTimeout(r, 500));
-            refresh();
+    const portInput = document.getElementById("port-input");
+    portInput?.addEventListener("input", () => setPortError(""));
+    portInput?.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+            event.preventDefault();
+            submitManualPort();
         }
     });
+    document.getElementById("add-btn")?.addEventListener("click", submitManualPort);
 });

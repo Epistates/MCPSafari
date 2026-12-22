@@ -2,12 +2,17 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-22
+
 ### Added
+- The companion app has a new icon, keyboard shortcuts, install diagnostics and copyable JSON, Claude Code and Codex CLI setup options.
+- The Profiles tab previews the number of unique origins and offers to convert URLs to whole origins before saving.
 - Name Safari's own profiles with `mcp-safari safari-profile alias ID NAME`. `status` shows the name as `alias` and `tabs_context` puts it on each tab as `profile`.
 - `tabs_create` takes `profile`, an alias or id, to choose the Safari profile a tab opens in. It never falls back to another profile.
 - Set `MCP_SAFARI_BROWSER_PROFILE` to keep a server to one Safari profile. The others are absent from listings and no call can reach them.
 
 ### Fixed
+- The toolbar popup validates manual ports, accepts Enter and prevents duplicate connection attempts.
 - `mcp-safari doctor` warns when quarantine flags on the app or extension may interfere with registration and suggests macOS verification steps.
 
 ## [0.6.0] - 2026-12-22

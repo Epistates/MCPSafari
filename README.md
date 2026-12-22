@@ -80,7 +80,7 @@ If the agent can’t reach the page, run `mcp-safari doctor` and ask it to call 
 | Give an agent read access to an existing page | [Create a background reader](docs/profiles.md#create-a-setup-in-the-companion-app) |
 | Reproduce a form bug or test a rich editor | [Find a unique control](docs/locators.md) · [Verify the edit](docs/assertions.md) |
 | Debug a Safari layout or export a page | [Viewport sizing](docs/viewport.md) · [Screenshots and PDFs](docs/full-page.md) |
-| Inspect layout and test markers on strict CSP pages | [Development mode on main](docs/qa.md#development-mode) |
+| Inspect layout and test markers on strict CSP pages | [Development mode](docs/qa.md#development-mode) |
 | Test a slow API, offline behavior or disposable data | [Single-site QA](docs/qa.md) |
 | Run multiple agents side by side | [Tab ownership and profile selection](docs/tools.md#several-agents-at-once) |
 | Use a separate developer session alongside signed-in tabs | [Optional Apple integration](docs/apple-session.md) |
@@ -93,10 +93,11 @@ The [release archive](https://github.com/Epistates/MCPSafari/releases) and [Home
 
 | Build | macOS target | Setup |
 | --- | --- | --- |
-| [v0.5.0](https://github.com/Epistates/MCPSafari/tree/v0.5.0) | 14 or later | Use the client entry above or the app’s Profiles tab. |
-| 0.6.0 (unreleased) · [Build from source](docs/development.md#build-and-test) | 15 or later | Generate an entry with `mcp-safari setup https://example.com`. |
+| [v0.5.0](https://github.com/Epistates/MCPSafari/tree/v0.5.0) | 14 or later | Upgrade to macOS 15 and MCPSafari 0.6.0 or later for the security fixes. |
+| [v0.6.0](https://github.com/Epistates/MCPSafari/releases/tag/v0.6.0) | 15 or later | Generate an entry with `mcp-safari setup https://example.com`. |
+| 0.7.0 · [Build from source](docs/development.md#build-and-test) | 15 or later | [Name Safari profiles](docs/setup.md#safari-profiles) and choose one for a server or new tab. |
 
-On `main`, clients can also [share an authenticated local HTTP listener](docs/deployment.md#shared-http-daemon), [discover enabled operations](docs/tools.md#diagnostics), and [target closed shadow roots](docs/tools.md#shadow-dom) when Safari exposes them. See the [changelog](CHANGELOG.md) for release boundaries.
+Since 0.6.0, clients can also [share an authenticated local HTTP listener](docs/deployment.md#shared-http-daemon), [discover enabled operations](docs/tools.md#diagnostics), and [target closed shadow roots](docs/tools.md#shadow-dom) when Safari exposes them. See the [changelog](CHANGELOG.md) for release boundaries.
 
 ## Project
 

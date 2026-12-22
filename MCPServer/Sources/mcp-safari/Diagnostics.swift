@@ -275,7 +275,7 @@ let usageText = """
     """
 
 enum MCPSafariProduct {
-    static let version = "0.6.0"
+    static let version = "0.7.0"
     static let bridgeProtocolVersion = 3
     static let extensionBundleIdentifier = "com.epistates.MCPSafari.Extension"
 }

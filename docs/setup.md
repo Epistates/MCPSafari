@@ -17,7 +17,7 @@ The cask depends on the server formula. The first command trusts that formula sp
 
 ### From release
 
-Download the [release](https://github.com/Epistates/MCPSafari/releases) for your Mac. The app archives for v0.5.0 include the matching CLI. A standalone server still needs the extension.
+Download the [release](https://github.com/Epistates/MCPSafari/releases) for your Mac. The app archives since v0.5.0 include the matching CLI. A standalone server still needs the extension.
 
 | Asset | Contents |
 | --- | --- |
@@ -137,7 +137,7 @@ Merge the server into `~/Library/Application Support/Claude/claude_desktop_confi
 
 For a stdio client such as Cursor or Windsurf, enter the executable as the command and add the three environment settings above. A client that expects a single server definition takes just the object under `mcp-safari`. Desktop clients may need the absolute path even if your shell finds the command.
 
-For Streamable HTTP clients with session support, see the [shared HTTP daemon](deployment.md#shared-http-daemon) on `main`. The WebSocket bridge port is internal to the extension.
+For Streamable HTTP clients with session support, see the [shared HTTP daemon](deployment.md#shared-http-daemon). The WebSocket bridge port is internal to the extension.
 
 ### Verify the connection
 

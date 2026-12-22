@@ -31,7 +31,7 @@ The origin check applies to tool targets. It cannot constrain every effect of a 
 
 ## Development mode
 
-New in 0.6.0 (unreleased). Use matching builds of the server and extension, a dedicated Safari profile and an app you control. To inspect layout without granting JavaScript evaluation, start with this client environment.
+Available since 0.6.0. Use matching builds of the server and extension, a dedicated Safari profile and an app you control. To inspect layout without granting JavaScript evaluation, start with this client environment.
 
 ```json
 {

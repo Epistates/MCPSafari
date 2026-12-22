@@ -11,18 +11,37 @@ import WebKit
 
 nonisolated let extensionBundleIdentifier = "com.epistates.MCPSafari.Extension"
 nonisolated private let accessibilitySettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+nonisolated private let documentationURL = URL(string: "https://github.com/Epistates/MCPSafari/blob/main/docs/setup.md")
+
+/// Breaks the strong reference cycle between WKUserContentController and ViewController.
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    private weak var target: (any WKScriptMessageHandler)?
+
+    init(_ target: any WKScriptMessageHandler) {
+        self.target = target
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
+}
 
 class ViewController: NSViewController, WKNavigationDelegate, WKScriptMessageHandler {
 
     @IBOutlet var webView: WKWebView!
 
+    private var bundledPageURL: URL?
+    private var hasConfiguredWindow = false
+
     override func viewDidLoad() {
         super.viewDidLoad()
 
         self.webView.navigationDelegate = self
+        self.webView.underPageBackgroundColor = .windowBackgroundColor
 
-        self.webView.configuration.userContentController.add(self, name: "controller")
-        self.webView.configuration.userContentController.addScriptMessageHandler(SetupBridge(), contentWorld: .page, name: "setups")
+        let controller = self.webView.configuration.userContentController
+        controller.add(WeakScriptMessageHandler(self), name: "controller")
+        controller.addScriptMessageHandler(SetupBridge(), contentWorld: .page, name: "setups")
 
         // A bundle missing its page was damaged after it was built. A force
         // unwrap would crash on launch with nothing said about why, so the window
@@ -36,6 +55,7 @@ class ViewController: NSViewController, WKNavigationDelegate, WKScriptMessageHan
             )
             return
         }
+        self.bundledPageURL = page.standardizedFileURL
         self.webView.loadFileURL(page, allowingReadAccessTo: resources)
 
         // Enabling the extension happens in Safari, so the answer this window is
@@ -49,8 +69,65 @@ class ViewController: NSViewController, WKNavigationDelegate, WKScriptMessageHan
         )
     }
 
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        guard !hasConfiguredWindow, let window = view.window else { return }
+        hasConfiguredWindow = true
+        window.minSize = NSSize(width: 480, height: 520)
+        window.backgroundColor = .windowBackgroundColor
+        window.titlebarAppearsTransparent = true
+        window.setFrameAutosaveName("MCPSafariMainWindow")
+    }
+
     @objc private func applicationDidBecomeActive() {
+        refreshAllStatus()
+    }
+
+    func refreshAllStatus() {
         Self.updateExtensionStateDisplay(for: webView)
+        webView.evaluateJavaScript("if (typeof refreshDiagnostics === 'function') refreshDiagnostics()")
+    }
+
+    func selectTab(_ index: Int) {
+        guard (0...2).contains(index) else { return }
+        webView.evaluateJavaScript("if (typeof selectTab === 'function') selectTab(\(index))")
+    }
+
+    func openSafariPreferences() {
+        // Safari refuses this when it cannot resolve the extension, which
+        // happens while a development build is registered in place of the
+        // installed one. Discarding the error made the button look dead,
+        // and a dead button is the one outcome that tells nobody anything.
+        // The state read above already reports its own failure; this now
+        // matches it rather than failing silently.
+        SFSafariApplication.showPreferencesForExtension(withIdentifier: extensionBundleIdentifier) { [weak self] error in
+            guard let error else { return }
+            NSLog("Could not open Safari extension preferences: \(error.localizedDescription)")
+            DispatchQueue.main.async {
+                guard let webView = self?.webView,
+                      // Escaped through JSON rather than interpolated: the
+                      // message comes from Safari and lands in a script.
+                      let data = try? JSONSerialization.data(withJSONObject: [error.localizedDescription]),
+                      let json = String(data: data, encoding: .utf8) else { return }
+                webView.evaluateJavaScript("showPreferencesError(\(json)[0])")
+            }
+        }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+    ) {
+        // Keep the companion window locked to its bundled page so accidental
+        // drag-drops or links can never replace the app UI.
+        guard let target = navigationAction.request.url?.standardizedFileURL,
+              let bundledPageURL,
+              target == bundledPageURL else {
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -80,30 +157,18 @@ class ViewController: NSViewController, WKNavigationDelegate, WKScriptMessageHan
 
         switch action {
         case "open-preferences":
-            // Safari refuses this when it cannot resolve the extension, which
-            // happens while a development build is registered in place of the
-            // installed one. Discarding the error made the button look dead,
-            // and a dead button is the one outcome that tells nobody anything.
-            // The state read above already reports its own failure; this now
-            // matches it rather than failing silently.
-            SFSafariApplication.showPreferencesForExtension(withIdentifier: extensionBundleIdentifier) { [weak self] error in
-                guard let error else { return }
-                NSLog("Could not open Safari extension preferences: \(error.localizedDescription)")
-                DispatchQueue.main.async {
-                    guard let webView = self?.webView,
-                          // Escaped through JSON rather than interpolated: the
-                          // message comes from Safari and lands in a script.
-                          let data = try? JSONSerialization.data(withJSONObject: [error.localizedDescription]),
-                          let json = String(data: data, encoding: .utf8) else { return }
-                    webView.evaluateJavaScript("showPreferencesError(\(json)[0])")
-                }
-            }
+            openSafariPreferences()
         case "enable-native-input":
             guard let accessibilitySettingsURL else {
                 NSLog("Could not form the Accessibility settings URL")
                 return
             }
             NSWorkspace.shared.open(accessibilitySettingsURL)
+        case "refresh-status":
+            refreshAllStatus()
+        case "open-docs":
+            guard let documentationURL else { return }
+            NSWorkspace.shared.open(documentationURL)
         default:
             break
         }

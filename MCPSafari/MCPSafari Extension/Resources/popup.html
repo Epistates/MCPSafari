@@ -7,7 +7,11 @@
     <script type="module" src="popup.js"></script>
 </head>
 <body>
-    <div class="header">MCPSafari <span id="version" class="version"></span></div>
+    <div class="header">
+        <img class="header-icon" src="images/icon-48.png" width="18" height="18" alt="">
+        <span>MCPSafari</span>
+        <span id="version" class="version"></span>
+    </div>
     <div id="site" class="site" role="status"></div>
     <div id="site-actions" hidden>
         <button id="site-check" class="btn-sm" hidden>Check access</button>
@@ -28,8 +32,9 @@
     <div id="site-error" role="alert"></div>
     <div id="connections"></div>
     <div class="add-row">
-        <input id="port-input" aria-label="Server port" type="number" min="1024" max="65535" placeholder="Port" />
+        <input id="port-input" aria-label="Server port" type="number" min="1024" max="65535" inputmode="numeric" placeholder="Port (1024-65535)" />
         <button id="add-btn" class="btn-sm">Add</button>
     </div>
+    <div id="port-error" class="port-error" role="alert"></div>
 </body>
 </html>

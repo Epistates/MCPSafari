@@ -1,15 +1,57 @@
 import Cocoa
+import Darwin
 import WebKit
 
 /// Only the bundled page can edit the app's presets or copy a preview.
 /// The server retains its own profile store and validates every launch.
 final class SetupBridge: NSObject, WKScriptMessageHandlerWithReply {
     private let key = "clientSetups.v1"
+    private static let quarantineUserApprovedMask: UInt32 = 0x0040
 
     static func bundled(_ message: WKScriptMessage) -> Bool {
         guard message.frameInfo.isMainFrame, let url = message.frameInfo.request.url,
               let page = Bundle.main.url(forResource: "Main", withExtension: "html") else { return false }
         return url.standardizedFileURL == page.standardizedFileURL
+    }
+
+    private static func quarantineAttribute(at url: URL) -> String? {
+        let path = url.path
+        let size = getxattr(path, "com.apple.quarantine", nil, 0, 0, 0)
+        guard size > 0 else { return nil }
+        var buffer = [UInt8](repeating: 0, count: size)
+        let read = getxattr(path, "com.apple.quarantine", &buffer, size, 0, 0)
+        guard read > 0 else { return nil }
+        return String(decoding: buffer.prefix(read), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func unapprovedQuarantineFlags(for bundleURL: URL) -> String? {
+        let extensionURL = bundleURL
+            .appendingPathComponent("Contents/PlugIns")
+            .appendingPathComponent("MCPSafari Extension.appex")
+        for url in [bundleURL, extensionURL] {
+            guard let raw = quarantineAttribute(at: url),
+                  let firstField = raw.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first,
+                  !firstField.isEmpty,
+                  let flags = UInt32(firstField, radix: 16),
+                  flags != 0,
+                  (flags & quarantineUserApprovedMask) == 0
+            else { continue }
+            return String(firstField)
+        }
+        return nil
+    }
+
+    private static func installDiagnostics() -> [String: Any] {
+        let bundleURL = Bundle.main.bundleURL.standardizedFileURL
+        let appPath = bundleURL.path
+        let inApplications = appPath.hasPrefix("/Applications/")
+        let quarantineFlags = unapprovedQuarantineFlags(for: bundleURL) ?? ""
+        return [
+            "appPath": appPath,
+            "inApplications": inApplications,
+            "quarantineFlags": quarantineFlags,
+        ]
     }
 
     func userContentController(_ userContentController: WKUserContentController,
@@ -31,6 +73,10 @@ final class SetupBridge: NSObject, WKScriptMessageHandlerWithReply {
             else { replyHandler(nil, "Could not copy. Select the preview and press Command-C.") }
             return
         }
+        if action == "diagnostics" {
+            replyHandler(Self.installDiagnostics(), nil)
+            return
+        }
 
         let defaults = UserDefaults.standard
         guard var setups = (defaults.object(forKey: key) ?? [String: String]()) as? [String: String] else {
@@ -41,7 +87,16 @@ final class SetupBridge: NSObject, WKScriptMessageHandlerWithReply {
             let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/mcp-safari")
             let available = FileManager.default.isExecutableFile(atPath: helper.path)
             let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-            replyHandler(["setups": setups, "version": version, "command": available ? helper.path : "mcp-safari"], nil)
+            let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+            var response: [String: Any] = [
+                "setups": setups,
+                "version": version,
+                "build": build,
+                "command": available ? helper.path : "mcp-safari",
+                "bundledServer": available,
+            ]
+            for (k, v) in Self.installDiagnostics() { response[k] = v }
+            replyHandler(response, nil)
             return
         }
         guard let name = body["name"] as? String, name.range(of: #"^[a-z0-9][a-z0-9_-]{0,47}\z"#,

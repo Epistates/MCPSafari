@@ -10,11 +10,11 @@
 
 Use `--name` to label an individual run. Two runs using the same saved configuration still have separate run identities.
 
-Save a named set of restrictions once and reuse it from different MCP clients. A launch profile configures a server. Safari still chooses the browser profile, stores its website permissions and keeps its cookies. MCPSafari saves no account data, tab handles, workspace identities or server tokens in a launch profile.
+Save a named set of restrictions once and reuse it from different MCP clients. A launch profile configures a server. Use a [Safari profile alias](setup.md#safari-profiles) to route tabs. Safari manages each profile’s website permissions and cookies. MCPSafari saves no account data, tab handles, workspace identities or server tokens in a launch profile.
 
 ## Create a setup in the companion app
 
-Open **MCPSafari → Profiles**. Enter a short name and up to 100 exact HTTP or HTTPS origins (4,096 characters total). Separate entries with commas or new lines. **Format list** removes duplicates and puts each origin on its own line. The preview exports a comma-separated `MCP_SAFARI_ORIGINS` value. Leave off the trailing slash and any default port. Choose how the client may interact with those sites.
+Open **MCPSafari → Profiles**. Enter a short name and up to 100 exact HTTP or HTTPS origins (4,096 characters total). Separate entries with commas or new lines. **Use whole origins** removes duplicates, paths and query strings and puts each origin on its own line. Review the result before saving. Access applies to every path on each listed origin. The preview exports a comma-separated `MCP_SAFARI_ORIGINS` value. Leave off the trailing slash and any default port. Choose how the client may interact with those sites.
 
 | Access | Effect |
 | --- | --- |
