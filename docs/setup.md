@@ -9,7 +9,7 @@ MCPSafari has two parts. The app contains the Safari extension. The MCP client l
 ### Homebrew (recommended)
 
 ```sh
-brew install --cask epistates/tap/mcp-safari
+brew install --cask mcpsafari
 open -a MCPSafari
 ```
 
@@ -74,7 +74,7 @@ If the app or extension is missing or mismatched, reinstall matching versions. F
 For v0.5.0 or later, upgrade the cask. If you still have the old server formula from v0.4.3 or earlier, run `brew upgrade epistates/tap/mcp-safari-server` first to free the command name.
 
 ```sh
-brew upgrade --cask epistates/tap/mcp-safari
+brew upgrade --cask mcpsafari
 ```
 
 For a manual upgrade, quit Safari and the MCP clients, verify the replacement archive and replace the installed app in place. Restart clients, reload pages that were open during the upgrade and [check site preferences](profiles.md#upgrade-check). If the popup reports a protocol mismatch, check which executable the client launches.

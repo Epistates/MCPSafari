@@ -31,7 +31,7 @@ MCPSafari is a native Swift Model Context Protocol (MCP) server and Safari exten
 ### 1. Install the app and server
 
 ```sh
-brew install --cask epistates/tap/mcp-safari
+brew install --cask mcpsafari
 open -a MCPSafari
 ```
 
