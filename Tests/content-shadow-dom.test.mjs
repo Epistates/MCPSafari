@@ -548,6 +548,39 @@ test("read_page text on a page without shadow roots is the page's own innerText"
     assert.equal((await call("read_page", { format: "text" })).data, "Plain\n\nas laid out");
 });
 
+// An app shell often puts its slot inside another element of its shadow root:
+// `<x-app>` renders `<x-wrap><slot></slot></x-wrap>`. The wrapper hosts nothing
+// itself, and its `innerText` leaves out what the slot shows.
+function wrappedSlotFixture() {
+    const comment = el("article", { id: "comment" }, [textNode("First comment")]);
+    const main = el("main", {}, [el("h1", {}, [textNode("Post title")]), comment]);
+    const wrap = el("x-wrap", {}, [el("slot", { slot: true, assigned: [main] })]);
+    const app = attachShadow(el("x-app", {}, [main]), [wrap]);
+    return el("body", {}, [el("a", {}, [textNode("Skip link")]), app]);
+}
+
+test("read_page text follows a slot nested in another element of the shadow root", async () => {
+    const call = loadContent(wrappedSlotFixture());
+
+    const { data } = await call("read_page", { format: "text" });
+
+    assert.equal(data, "Skip link\nPost titleFirst comment");
+});
+
+test("read_page text leaves at most one blank line in a row", async () => {
+    // Source indentation around empty blocks, as a templating engine leaves it.
+    const gap = () => [textNode("\n  "), el("div"), textNode("\n  "), el("div"), textNode("\n")];
+    const row = (name) => {
+        const slot = el("slot", { slot: true, assigned: [el("p", {}, [textNode(name)])] });
+        return attachShadow(el("x-row"), [el("div", {}, [...gap(), slot, ...gap()])]);
+    };
+    const call = loadContent(el("body", {}, [row("First"), row("Second")]));
+
+    const { data } = await call("read_page", { format: "text" });
+
+    assert.equal(data, "First\n\nSecond");
+});
+
 // ─── Drag ────────────────────────────────────────────────────────────
 
 // A drag that nothing reacted to fails, so that a page which ignored the

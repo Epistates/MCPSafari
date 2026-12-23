@@ -654,21 +654,25 @@
         if (!body) return "";
         const holders = shadowHolders();
         if (holders.size === 0) return body.innerText;
-        return layoutText(body, holders).replace(/[ \t]*\n[ \t]*/g, "\n").trim();
+        return layoutText(body, holders).replace(/[ \t]*\n[ \t]*/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
     }
 
-    // Every open shadow host, and every element that holds one, across shadow
-    // boundaries: a shadow root's top-level elements have no parent element,
-    // and their way up is the root's host.
+    // Every open shadow host, and every element that holds one or holds a slot,
+    // across shadow boundaries: a shadow root's top-level elements have no
+    // parent element, and their way up is the root's host. An element around a
+    // slot counts because its `innerText` leaves out what the slot shows.
     function shadowHolders() {
         const holders = new Set();
-        for (const root of allRoots()) {
-            if (root === document) continue;
-            let node = /** @type {ShadowRoot} */ (root).host;
+        const hold = (node) => {
             while (node && !holders.has(node)) {
                 holders.add(node);
                 node = node.parentElement || /** @type {ShadowRoot} */ (node.parentNode)?.host || null;
             }
+        };
+        for (const root of allRoots()) {
+            if (root === document) continue;
+            hold(/** @type {ShadowRoot} */ (root).host);
+            for (const slot of root.querySelectorAll("slot")) hold(slot.parentElement);
         }
         return holders;
     }
