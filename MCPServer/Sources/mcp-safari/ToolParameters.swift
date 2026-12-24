@@ -15,7 +15,7 @@ extension SafariMCPServer {
 
     nonisolated static let allowedURLSchemes: Set<String> = ["http", "https", "about", "file"]
     nonisolated static let allowedNavActions: Set<String> = ["goto", "back", "forward", "reload"]
-    nonisolated static let allowedPageFormats: Set<String> = ["text", "html", "snapshot", "links", "tables", "metadata", "analysis", "forms", "style", "viewport", "performance", "storage", "compatibility", "options", "images", "frames", "pwa", "css"]
+    nonisolated static let allowedPageFormats: Set<String> = ["text", "text_page", "html", "snapshot", "links", "tables", "metadata", "analysis", "forms", "style", "viewport", "performance", "storage", "compatibility", "options", "images", "frames", "pwa", "css"]
     nonisolated static let allowedConsoleLevels: Set<String> = ["all", "log", "warn", "error", "info", "debug"]
     nonisolated static let allowedNetworkTypes: Set<String> = ["all", "xhr", "fetch", "resource"]
 
@@ -89,6 +89,9 @@ extension SafariMCPServer {
         case "close_tab": _ = try requiredTabHandle(args, tool: tool)
         case "screenshot":
             let format = try captureFormat(args)
+            if try optionalBool("renderDOM", in: args) == true, args["uid"] != nil || args["padding"] != nil {
+                throw ToolInputError("renderDOM supports selector or fullPage, without uid or padding")
+            }
             if try optionalBool("fullPage", in: args) == true,
                ["uid", "selector", "padding"].contains(where: { args[$0] != nil }) {
                 throw ToolInputError("fullPage cannot be combined with uid, selector or padding")
@@ -593,6 +596,7 @@ extension SafariMCPServer {
     // MARK: Page reading
 
     nonisolated static func readPageParams(_ args: [String: Value]) throws -> [String: AnyCodable] {
+        _ = try optionalBool("toFile", in: args)
         var params: [String: AnyCodable] = [:]
         if let format = try optionalString("format", in: args) {
             guard allowedPageFormats.contains(format) else {
@@ -632,8 +636,37 @@ extension SafariMCPServer {
                 throw ToolInputError("\(format) requires selector")
             }
             params["selector"] = AnyCodable(selector)
+        } else if args["format"] == "text_page" {
+            if let selector {
+                guard !selector.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw ToolInputError("Use a nonempty text_page selector")
+                }
+                params["selector"] = AnyCodable(selector)
+            }
         } else if selector != nil {
-            throw ToolInputError("read_page selector requires format style or options")
+            throw ToolInputError("read_page selector requires format style, options or text_page")
+        }
+        let cursor = try optionalString("cursor", in: args)
+        let start = try optionalString("startAt", in: args)
+        if cursor != nil || start != nil {
+            guard args["format"] == "text_page", cursor == nil || start == nil else {
+                throw ToolInputError("Use cursor or startAt only with text_page, never both")
+            }
+            if let cursor {
+                guard cursor.wholeMatch(of: /text-[0-9a-f]{32}/) != nil else {
+                    throw ToolInputError("Use the nextCursor returned by text_page")
+                }
+                params["cursor"] = AnyCodable(cursor)
+            }
+            if let start {
+                guard (1...256).contains(start.utf8.count) else {
+                    throw ToolInputError("startAt requires 1 to 256 UTF-8 bytes")
+                }
+                params["startAt"] = AnyCodable(start)
+            }
+        }
+        if args["format"] == "text_page", (try optionalInt("maxChars", in: args)) == 1 {
+            throw ToolInputError("text_page requires maxChars of at least 2")
         }
         if let maxChars = try optionalPositiveInt("maxChars", in: args, maximum: maxPageChars) {
             params["maxChars"] = AnyCodable(maxChars)
@@ -645,6 +678,7 @@ extension SafariMCPServer {
     }
 
     nonisolated static func snapshotParams(_ args: [String: Value]) throws -> [String: AnyCodable] {
+        _ = try optionalBool("toFile", in: args)
         var params: [String: AnyCodable] = [:]
         if let interactive = args["interactive"]?.boolValue { params["interactive"] = AnyCodable(interactive) }
         for key in ["selector", "revision"] {

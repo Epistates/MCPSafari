@@ -915,11 +915,17 @@ actor SafariMCPServer {
     private func handleReadPage(_ args: [String: Value]) async throws -> CallTool.Result {
         let response = try await send("read_page", args, params: try Self.readPageParams(args))
         let format = args["format"]?.stringValue ?? "text"
+        if response.success, args["toFile"] == true, let root = policy.artifactRoot {
+            return try Self.exportRead(response, key: "page", root: root, plain: ["text", "html"].contains(format))
+        }
         return textResult(response, as: "page", decoding: ["text", "html"].contains(format) ? .text : .containers)
     }
 
     private func handleSnapshot(_ args: [String: Value]) async throws -> CallTool.Result {
         let response = try await send("snapshot", args, params: try Self.snapshotParams(args))
+        if response.success, args["toFile"] == true, let root = policy.artifactRoot {
+            return try Self.exportRead(response, key: "snapshot", root: root, plain: false)
+        }
         return textResult(response, as: "snapshot")
     }
 
@@ -1403,7 +1409,8 @@ actor SafariMCPServer {
         let scale = try Self.captureScale(args)
         let fullPage = args["fullPage"]?.boolValue == true
         if fullPage { params["fullPage"] = AnyCodable(true) }
-        let response = try await send("screenshot", args, params: params)
+        let dom = args["renderDOM"] == true
+        let response = try await send(dom ? "render_dom" : "screenshot", args, params: params)
 
         guard response.success, let raw = response.data?.stringValue else {
             if response.success && fullPage { throw FullPageCapture.incomplete("Missing screenshot response.") }
@@ -1414,7 +1421,7 @@ actor SafariMCPServer {
         var png: Data
         var note: String?
         var sourceSize: CGSize?
-        if fullPage {
+        if fullPage && !dom {
             (png, captureDetails, note) = try await FullPageCapture.renderReply(raw, scale: scale)
             try Task.checkCancellation()
         } else {
@@ -1422,9 +1429,9 @@ actor SafariMCPServer {
             let capture = Self.decodeCapture(raw)
             let imageData = capture?["image"]?.stringValue ?? raw
             if let failure = Self.captureFailure(imageData) { return Self.failureResult(failure) }
-            note = capture.flatMap(Self.captureNote)
+            note = dom ? "DOM reconstruction. Frames, video and some styles or images may be missing." : capture.flatMap(Self.captureNote)
             png = Data(base64Encoded: imageData) ?? Data()
-            let clip = try Self.captureClip(args, capture: capture, padding: padding)
+            let clip = dom ? nil : try Self.captureClip(args, capture: capture, padding: padding)
             if clip != nil || scale < 1 {
                 let rendered = try Self.renderCapture(png, clip: clip, scale: scale)
                 sourceSize = rendered.clip.size

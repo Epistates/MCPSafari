@@ -141,12 +141,13 @@ struct RunStepsPlan: Equatable, Sendable {
                 throw RunStepsInputError("Use a standalone site_storage call for bulk operations")
             }
             if tool == "read_page" {
+                if stepArguments["toFile"] != nil { throw RunStepsInputError("Export reads outside run_steps") }
                 if stepArguments["format"]?.stringValue == "snapshot" {
                     throw RunStepsInputError("Use includeSnapshot on run_steps for the final snapshot")
                 }
                 // Batch results include both structured and text representations.
                 if stepArguments["maxChars"] == nil || stepArguments["maxChars"] == .null {
-                    stepArguments["maxChars"] = 20_000
+                    stepArguments["maxChars"] = stepArguments["format"] == "text_page" ? 4_000 : 20_000
                 } else if (SafariMCPServer.numberValue(stepArguments["maxChars"]) ?? 0) > 20_000 {
                     throw RunStepsInputError("read_page in a batch allows at most 20000 characters")
                 }

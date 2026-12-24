@@ -1,0 +1,8 @@
+{
+  "version": "2.6.6",
+  "integrity": "sha512-NW1h46+StCYjK/nw0NQknROR6SfYbOUOyK1DYODFeK6lHNZpIZp4bZYuVaBTEmG7nNcM7qmeixV4coFfrBjhMg==",
+  "files": {
+    "html2canvas-pro.min.js": "e5c9d5632855533f9b98545f81fd6047c6fd091e25342d32cf6def583f1e48e3",
+    "html2canvas-pro.LICENSE": "934c3e7d2b010f3eef0b7fa06899b73e4b82c296f898490958bd5c42654c459c"
+  }
+}

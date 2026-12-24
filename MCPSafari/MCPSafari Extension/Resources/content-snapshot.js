@@ -26,7 +26,7 @@
         if (value.length <= max) return value;
         const kept = clipText(value, max);
         return `${kept}\n\n[truncated: ${value.length} characters total, `
-            + `${kept.length} returned. Raise maxChars, or use find or snapshot to target a region.]`;
+            + `${kept.length} returned. Use text_page for paged text, or find or snapshot to target a region.]`;
     }
 
     // A one-shot buffered sample. Each observer disconnects at the first
@@ -227,10 +227,72 @@
             preview: budget > 0 && document.body ? renderedText(document.body, Math.min(1000, budget)) : "" };
     }
 
+    // One short-lived baseline per frame, in the isolated world. Compare the
+    // live selection exactly, never serve cached text after the page changes.
+    let textPage = null;
+    function forgetTextPage() {
+        if (textPage) clearTimeout(textPage.timer);
+        textPage = null;
+    }
+    window.addEventListener("pagehide", forgetTextPage);
+
+    function readTextPage({ selector, cursor, startAt, maxChars = 4000 }) {
+        if (!Number.isInteger(maxChars) || maxChars < 2 || (cursor != null && startAt != null)) {
+            throw mcp.toolError("invalid_input", "Use maxChars >= 2 and at most one of cursor or startAt.", false, "fix_input");
+        }
+        const stale = () => mcp.toolError("target_changed",
+            "Text page changed or cursor expired. Restart without cursor.", false, "take_snapshot");
+        if (cursor != null && (!textPage || cursor !== textPage.cursor || selector !== textPage.selector ||
+            Date.now() >= textPage.expires)) throw stale();
+
+        let root = document.body;
+        if (selector != null) {
+            const matches = deepQueryAll(selector, 2);
+            if (matches.length !== 1) {
+                throw mcp.toolError(matches.length ? "ambiguous_target" : "target_not_found",
+                    "Match exactly one text container.", false, "take_snapshot");
+            }
+            root = matches[0];
+            if (typeof root.innerText !== "string" || visibilityOf(root) !== "visible" ||
+                !root.getClientRects().length) {
+                throw mcp.toolError("target_not_found", "Choose a rendered text container.", false, "take_snapshot");
+            }
+        }
+        const value = pageText(root).toWellFormed();
+        if (value.length > 4_000_000) {
+            throw mcp.toolError("invalid_input", "Text exceeds 4000000 characters. Choose a smaller selector.", false, "fix_input");
+        }
+        let offset = 0;
+        if (cursor != null) {
+            if (root !== textPage.root.deref() || document.URL !== textPage.url || value !== textPage.value) {
+                forgetTextPage();
+                throw stale();
+            }
+            offset = textPage.offset;
+        } else if (startAt != null) {
+            offset = value.indexOf(startAt);
+            if (offset < 0) throw mcp.toolError("target_not_found", "startAt text not found.", false, "fix_input");
+        }
+
+        const text = clipText(value.slice(offset), Math.min(maxChars, MAX_REQUESTED_PAGE_CHARS));
+        const end = offset + text.length;
+        forgetTextPage();
+        if (end < value.length) {
+            textPage = {
+                value, selector, url: document.URL, root: new WeakRef(root), offset: end,
+                cursor: mcp.nextRequestId("text"), expires: Date.now() + 60000,
+                timer: setTimeout(forgetTextPage, 60000),
+            };
+        }
+        return { text, offset, total: value.length, nextCursor: textPage?.cursor ?? null };
+    }
+
     function readPage(params) {
         const format = params.format || "text";
         const maxChars = Number(params.maxChars) > 0 ? Number(params.maxChars) : 0;
         switch (format) {
+            case "text_page":
+                return readTextPage(params);
             case "options":
                 return mcp.readAriaOptions(params.selector);
             case "storage":
@@ -649,8 +711,7 @@
     // has one, the text is put together from the flattened tree instead: shadow
     // hosts, slots and the elements holding a host are walked, and every other
     // element is read with its own `innerText`, as the whole page was before.
-    function pageText() {
-        const body = document.body;
+    function pageText(body = document.body) {
         if (!body) return "";
         const holders = shadowHolders();
         if (holders.size === 0) return body.innerText;

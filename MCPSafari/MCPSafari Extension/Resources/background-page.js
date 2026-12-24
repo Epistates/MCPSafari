@@ -1022,3 +1022,66 @@ async function handleResizeWindow(params, serverPort) {
     }
 }
 
+
+// A distinct bridge action keeps older extensions from activating a tab when
+// the caller explicitly requested a DOM rendering. No screen capture fallback.
+async function handleDOMCapture(params) {
+    requireTopFrameTarget(params, SCREENSHOT_TOP_FRAME_ONLY);
+    if (params.permittedOrigins || params.backgroundOnly || params.ownedOnly) throw ownershipFailure();
+    const tabId = params.tabId;
+    await ensureTabAccess(tabId);
+    const target = { tabId };
+    await withDeadline(browser.scripting.executeScript({
+        target, world: "ISOLATED", files: ["vendor/html2canvas-pro.min.js"],
+    }), 5000);
+    const results = await withDeadline(browser.scripting.executeScript({
+        target, world: "ISOLATED", func: renderDocumentPNG,
+        args: [params.selector ?? null, !!params.fullPage],
+    }), 20000);
+    const result = results?.[0]?.result;
+    if (!result?.image) throw new Error(result?.error || "DOM capture failed. The tab must be running.");
+    return result;
+}
+
+// Serialized for the isolated world. Keep every dependency local.
+async function renderDocumentPNG(selector, fullPage) {
+    try {
+        const root = document.documentElement;
+        let element = root;
+        let width = window.innerWidth;
+        let height = window.innerHeight;
+        let x = window.scrollX;
+        let y = window.scrollY;
+        if (selector !== null) {
+            const matches = document.querySelectorAll(selector);
+            if (matches.length !== 1) return { error: "Match exactly one element for DOM capture." };
+            element = matches[0];
+            const rect = element.getBoundingClientRect();
+            width = Math.ceil(rect.width);
+            height = Math.ceil(rect.height);
+            x = y = 0;
+        } else if (fullPage) {
+            width = Math.max(width, root.scrollWidth, document.body?.scrollWidth ?? 0);
+            height = Math.max(height, root.scrollHeight, document.body?.scrollHeight ?? 0);
+            x = y = 0;
+        }
+        if (!width || !height || width > 16384 || height > 16384 || width * height > 12000000) {
+            return { error: "DOM capture requires a nonempty region up to 12 million CSS pixels and 16384 per side." };
+        }
+        const url = document.URL;
+        const canvas = await globalThis.html2canvas(element, {
+            x, y, width, height, scale: 1, logging: false, imageTimeout: 4000,
+            allowTaint: false, useCORS: false, removeContainer: true,
+            ignoreElements: node => ["IFRAME", "FRAME", "OBJECT", "EMBED", "VIDEO", "SCRIPT"].includes(node.tagName),
+        });
+        if (document.URL !== url || !element.isConnected) return { error: "Document changed during DOM capture." };
+        const uri = canvas.toDataURL("image/png");
+        if (!uri.startsWith("data:image/png;base64,") || uri.length > 24000000) {
+            return { error: "DOM image unavailable or too large. Choose a smaller element." };
+        }
+        return { image: uri.slice(22), source: "dom", fullPage, devicePixelRatio: 1,
+            renderedSize: { width, height } };
+    } catch {
+        return { error: "Cannot render this document. Check the selector and page access." };
+    }
+}

@@ -66,7 +66,7 @@ MCPSafari groups related actions so an agent can reuse a tool it already knows. 
 | [`scroll`](docs/tools.md#interaction) | Scroll by distance, to a position or to an element |
 | [`screenshot`](docs/full-page.md) | Capture a visible page, crop to an element or export a visual PDF |
 
-**Keep the full set of operations with a smaller catalog.** Compact mode advertises **25% fewer names** and sends **10.2% less catalog JSON** than full mode. For a narrower task, choose `core` for routine automation or `inspect` for reads. Clients that consume structured results can [skip duplicate text](docs/deployment.md#catalog-and-result-options).
+**Keep the full set of operations with a smaller catalog.** Compact mode advertises **25% fewer names** and sent **10.2% less catalog JSON** than full mode in our [0.7.0 measurements](docs/development.md#measure-context-size). For a narrower task, choose `core` for routine automation or `inspect` for reads. Clients that consume structured results can [skip duplicate text](docs/deployment.md#catalog-and-result-options).
 
 **Start quickly.** On an M4 Max, MCPSafari took about **20 ms** at the median to launch and return its full tool list. [Review the measurements](docs/development.md#measure-context-size) or [connect your first tab](#quick-start).
 
@@ -127,6 +127,12 @@ For a [manual installation](docs/setup.md#from-release), use `/Applications/MCPS
 Look for **Example Domain** in the answer and check that your original tab is still open. [See the exact tool calls](docs/workflows.md#read-a-page-and-clean-up).
 
 If the agent can’t connect, run `mcp-safari doctor` and ask the agent to call `status`. [Troubleshoot setup](docs/setup.md#troubleshooting) · [Repair extension registration](docs/setup.md#repair-missing-registration)
+
+### New in source builds
+
+With matching server and extension builds, an agent can [jump to a phrase](docs/inspection.md#read-a-long-page-in-sections) and read just the next section. If the article changes, the cursor catches it. For larger jobs, [save a private file](docs/inspection.md#save-a-private-export) and keep only the receipt in context. To check a layout while you work in another tab, [render the page without switching tabs](docs/full-page.md#render-without-activating-the-tab).
+
+[Reproduce the Safari reading benchmark](docs/development.md#compare-paged-reads-in-safari) with a local checkout of safari-mcp.
 
 ## What can my agent do?
 

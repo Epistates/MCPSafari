@@ -360,6 +360,7 @@ Use `read_page` with a `format` from the following table for focused QA without 
 
 | Format | Returned data |
 | --- | --- |
+| [`text_page`](inspection.md#read-a-long-page-in-sections) | Read text in chunks, optionally scoped to one rendered selector or starting at an exact phrase. Continue with the returned cursor. |
 | `forms` | Up to 200 non-hidden-type controls, including UID, tag, type, required, disabled and read-only state. Includes labels and form associations while omitting entered values. CSS-hidden controls can appear. |
 | `style` | Supply a CSS `selector` matching exactly one element. Returns its viewport rectangle and common computed styles. Select specific `properties` or request a larger sample with `details`. |
 | `viewport` | Layout and visual viewport dimensions in CSS pixels, scroll extent, device pixel ratio, standalone display and reduced motion state where available. |

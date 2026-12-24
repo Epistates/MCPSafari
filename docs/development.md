@@ -77,6 +77,23 @@ Swift tests that bind ports take them from the system (`port: 0`) or look for a 
 
 `Tests/bridge-constants.test.mjs` reads the numbers the server and the extension must agree on (the protocol version, the most ports a server may try, the lowest port, the message size limit) out of the Swift sources and compares them with the JavaScript constants. Change one side and it fails until the other follows.
 
+## Compare paged reads in Safari
+
+Run `node .github/scripts/compare_reads.mjs ../reference/safari-mcp` with a trusted checkout of safari-mcp. Open the printed loopback URL in Safari at normal zoom. The fixture runs automatically. Stop the server with Control-C. No peer installation or connection to a signed-in page is needed.
+
+The fixture checks pixels and dimensions for a scrolled viewport, one element and the full document. Then it compares two consecutive 4,000-character reads over the same synthetic ASCII text. Both paths must reproduce the first 8,000 characters exactly. MCPSafari runs its content scripts. The peer path mirrors the extension’s body extraction and JSON serialization, then runs the checkout’s `pageTextWindow` helper in the same browser. It alternates the order, warms up four batches and times 31 batches of ten pairs per reader.
+
+Safari 27.2, hidden tab, safari-mcp revision `6e0d379`. Times are per pair of reads in milliseconds. Bytes count the two serialized results, including each reader’s metadata.
+
+| Characters | Reader | Median | p95 | Bytes |
+| ---: | --- | ---: | ---: | ---: |
+| 50,000 | MCPSafari | 0.1 | 0.1 | 8,181 |
+| 50,000 | safari-mcp | 0.1 | 0.1 | 8,265 |
+| 500,000 | MCPSafari | 0.6 | 0.7 | 8,183 |
+| 500,000 | safari-mcp | 0.7 | 0.9 | 8,267 |
+
+The timing resolution here is 0.1 ms per pair. These small differences cover only the page-reading code. Real pages have more complex layout and shadow trees. The fixture excludes extension messaging, MCP transport, server launch and model latency. Result bytes can vary with the URL.
+
 ## CI
 
 [ci.yml](../.github/workflows/ci.yml) builds and tests the Swift server, runs the Node extension tests, type-checks the extension scripts, checks the MCP handshake, and builds the Safari extension in Debug and Release. It runs once per toolchain, Xcode 27.1 and Xcode 26.6. Its path filters skip Markdown-only changes. The release workflow runs the same file as its test gate before anything is signed. Security scans have [separate workflows](../.github/workflows).

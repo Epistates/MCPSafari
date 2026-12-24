@@ -56,6 +56,7 @@ const BACKGROUND_HANDLERS = new Map(/** @type {Array<[string, BackgroundHandler]
     ["native_ax_press", (params) => prepareAXControl(params)],
     ["native_ax_text", (params) => prepareAXControl(params, true)],
     ["screenshot", (params) => handleScreenshot(params)],
+    ["render_dom", (params) => handleDOMCapture(params)],
     ["javascript_tool", (params) => handleJavaScript(params)],
     ["site_storage", (params) => runDeveloperTool("site_storage", params)],
     ["dev_probe", (params, port) => runDeveloperTool("dev_probe", params, port)],

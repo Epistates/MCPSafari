@@ -1,7 +1,8 @@
 {
   "private": true,
-  "description": "Third-party code vendored into the Safari extension, pinned here so Dependabot proposes updates. After changing a version, run node .github/scripts/vendor_tldts.mjs.",
+  "description": "Third-party code vendored into the Safari extension, pinned here so Dependabot proposes updates. After changing a version, run node .github/scripts/vendor_tldts.mjs with the dependency name.",
   "dependencies": {
+    "html2canvas-pro": "2.6.6",
     "tldts": "7.6.9"
   }
 }

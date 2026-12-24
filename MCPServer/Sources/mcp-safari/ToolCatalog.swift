@@ -217,6 +217,7 @@ extension SafariMCPServer {
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object([
+                        "toFile": ["type": "boolean", "description": "Save this bounded result privately under the configured artifact root and return only a receipt."],
                         "frameId": Self.frame,
                         "selector": Self.sel,
                         "interactive": ["type": "boolean", "description": "Keep interactive controls and their ancestors."],
@@ -236,15 +237,18 @@ extension SafariMCPServer {
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object([
+                        "toFile": ["type": "boolean", "description": "Save this bounded result privately under the configured artifact root and return only a receipt."],
                         "frameId": Self.frame,
                         "format": .object(["type": .string("string"), "enum": .array(Self.allowedPageFormats.sorted().map(Value.string))]),
                         "details": ["type":"boolean", "description":"For frames, include granted URLs and measured text lengths. For metadata, include bounded JSON-LD. For style, sample all standard properties instead of fixed defaults. For css, include unmatched rule positions."],
                         "properties": ["type":"array", "minItems":1, "maxItems":32, "uniqueItems":true, "items":["type":"string"], "description":"CSS properties for style, e.g. font-size and padding. URLs, custom properties and generated content are excluded."],
+                        "cursor": ["type":"string", "description":"text_page only. Pass nextCursor with the same tab, frame and optional selector. Restart if text changes."],
+                        "startAt": ["type":"string", "description":"Start text_page at the first exact substring (1–256 UTF-8 bytes), without cursor."],
                         "filter": ["type":"string", "description":"Only links. Literal substring of the reported URL or name, ignoring case, within the bounded sample."],
-                        "selector": ["type": "string", "description": "Required for style and options. Match one element. Options reports the rendered window of one expanded ARIA combobox or visible listbox. Use select_option with traverse to scroll."],
+                        "selector": ["type": "string", "description": "Optional for text_page, required for style and options. Match one element. Options reports the rendered window of one expanded ARIA combobox or visible listbox. Use select_option with traverse to scroll."],
                         "maxChars": .object([
                             "type": .string("integer"),
-                            "description": .string("Character cap for text and html (default 100000, max \(Self.maxPageChars))"),
+                            "description": .string("UTF-16 cap for text_page (default 4000, min 2), text and html (default 100000, max \(Self.maxPageChars))"),
                         ]),
                         "maxNodes": .object([
                             "type": .string("integer"),
@@ -523,6 +527,7 @@ extension SafariMCPServer {
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object([
+                        "renderDOM": ["type": "boolean", "description": "Reconstruct the page without activating its tab, including on a locked Mac if Safari is running. Approximate, excludes frames and video. Supports selector or fullPage, no uid or padding."],
                         "uid": Self.uid, "selector": Self.sel,
                         "format": ["type": "string", "enum": ["png", "pdf"], "description": "PNG by default. PDF requires a new .pdf path and embeds the rendered image."],
                         "fullPage": ["type": "boolean", "description": "Scroll and stitch the top document, up to 12 tiles and 32 million device pixels. Fixed content can repeat. Excludes uid, selector and padding."],

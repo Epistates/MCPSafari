@@ -263,9 +263,12 @@ extension ClientPolicy {
             schema["anyOf"] = [["required": ["filePath"]], ["required": ["filePaths"]]]
         default: break
         }
+        if !canExportReads { omit("toFile") }
+        if origins != nil { omit("renderDOM") }
+        let exports = fields["toFile"] != nil
         schema["properties"] = .object(fields)
         return Tool(name: tool.name, description: description, inputSchema: .object(schema), title: tool.title,
-                    annotations: tool.annotations, outputSchema: tool.outputSchema, icons: tool.icons,
+                    annotations: exports ? .init(readOnlyHint: false, destructiveHint: false) : tool.annotations, outputSchema: tool.outputSchema, icons: tool.icons,
                     execution: tool.execution, meta: tool.meta)
     }
 }

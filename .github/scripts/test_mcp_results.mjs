@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, truncate, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, stat, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -244,7 +244,11 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
             case "tabs_query": return queryTabs;
             case "tabs_create": return { id: tab.id, access: "granted", url: tab.url, title: tab.title };
             case "select_tab": return { id: tab.id, selected: true, access: "granted", url: tab.url, title: tab.title };
-            case "read_page": return params.format === "snapshot" ? snapshot : pageText;
+            case "read_page":
+                if (params.format === "text_page") {
+                    return { text: "{}", offset: 8, total: 10, nextCursor: null };
+                }
+                return params.format === "snapshot" ? snapshot : pageText;
             case "snapshot": return snapshot;
             case "find": return [{ uid: "f0e1", tag: "body" }];
             case "read_console": return [{ level: "log", message: "hello" }];
@@ -253,6 +257,7 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
             case "stop_trace": return trace;
             case "lookup_receipt": return { operationId: params.operationId, state: "returned", tabId: 7 };
             case "javascript_tool": return jsText;
+            case "render_dom": return { image: png, source: "dom", fullPage: params.fullPage === true };
             case "screenshot": return { image: png, viewport: { width: 1, height: 1 }, devicePixelRatio: 1, visible: true, hasFocus: true };
             case "wait": {
                 for (const [key, value] of Object.entries({ expectCount: 0, expectChecked: false, expectValue: "" })) {
@@ -345,7 +350,7 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
         sentActions.add(action);
         received.push(action);
         requests.push({ action, tabId: params.tabId, selector: params.selector, domain: params.domain,
-            ...(action === "scroll_into_view" ? { params } : {}) });
+            ...(action === "scroll_into_view" || params.format === "text_page" ? { params } : {}) });
         inFlight.set(action, (inFlight.get(action) ?? 0) + 1);
         peakInFlight.set(action, Math.max(peakInFlight.get(action) ?? 0, inFlight.get(action)));
         if (answerDelayMs) await new Promise((resolve) => setTimeout(resolve, answerDelayMs));
@@ -428,6 +433,10 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
         }
     }
     assert.deepEqual((await tool("read_page", { format: "snapshot" })).structuredContent.page, snapshot);
+    const windowArgs = { format: "text_page", selector: "main", startAt: "{}", maxChars: 2 };
+    const windowResult = await tool("read_page", windowArgs);
+    assert.deepEqual(windowResult.structuredContent.page, { text: "{}", offset: 8, total: 10, nextCursor: null });
+    for (const [key, value] of Object.entries(windowArgs)) assert.equal(requests.at(-1).params[key], value);
     // A page Safari isn't showing says so once, after the result's own text and
     // beside its payload, and a visible page's result is as it was.
     hiddenPage = true;
@@ -556,6 +565,11 @@ test("every advertised tool returns object structuredContent over MCP", { timeou
     assert.deepEqual((await tool("wait", { seconds: 0 })).structuredContent.wait, { seconds: 0 });
     assert.deepEqual((await tool("wait", { selector: "body" })).structuredContent.wait, { matched: true });
 
+    for (const options of [{}, { selector: "article" }, { fullPage: true }]) {
+        const rendered = await tool("screenshot", { renderDOM: true, ...options });
+        assert.equal(rendered.structuredContent.screenshot.source, "dom");
+    }
+    await tool("screenshot", { renderDOM: true, uid: "f0e1" }, false);
     const inline = await tool("screenshot");
     assert.equal(inline.content[0].type, "image");
     assert.equal(inline.content[0].data, png);
@@ -1584,6 +1598,7 @@ test("capabilities use the authorized compact schema and omit disabled tools", a
     assert.deepEqual(Object.keys(capabilities).sort(), ["read_page", "status", "tabs"]);
     assert.deepEqual(capabilities.tabs.action, ["list"]);
     assert.ok(capabilities.read_page.format.includes("tables"));
+    assert.ok(capabilities.read_page.format.includes("text_page"));
     assert.equal((await status({ capabilities: "yes" })).isError, true);
 });
 
@@ -1695,5 +1710,37 @@ test("development mode advertises scoped tools, audits calls and uses a distinct
         assert.equal(params.ownedOnly, true);
         assert.deepEqual(params.permittedOrigins, ["https://qa.example", "https://staging.example"]);
         assert.equal(params.tabId, 7);
+    }
+});
+
+test("private exports require an artifact root and return only receipts", async t => {
+    const directory = await mkdtemp(join(tmpdir(), "mcpsafari-export-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    for (const settings of [{}, { MCP_SAFARI_ARTIFACT_ROOT: directory, MCP_SAFARI_MODE: "read-only" }]) {
+        const { ask } = await startServer(t, "no-export", { settings });
+        const read = (await ask("tools/list")).tools.find(tool => tool.name === "read_page");
+        assert.equal(read.inputSchema.properties.toFile, undefined);
+        const denied = await ask("tools/call", { name: "read_page", arguments: { toFile: true } });
+        assert.equal(denied.structuredContent.code, "policy_denied");
+    }
+    const { ask, port, tokenFile } = await startServer(t, "export", {
+        settings: { MCP_SAFARI_ARTIFACT_ROOT: directory, MCP_SAFARI_CATALOG: "compact" },
+    });
+    const context = await startExtension(t, port, await readFile(tokenFile, "utf8"));
+    const pageText = "private text 🍏";
+    const snapshot = { uid: "f0e1", tag: "body" };
+    runInContext(`handleRequest = async ({id, action, params}) => ({
+        id, resolvedTabId:7, success: !("toFile" in params),
+        data: action === "snapshot" ? JSON.stringify(${JSON.stringify(snapshot)}) : ${JSON.stringify(pageText)}
+    })`, context);
+    for (const [name, key] of [["read_page", "page"], ["snapshot", "snapshot"]]) {
+        const result = await ask("tools/call", { name, arguments: { toFile: true, tabId: "p0t7" } });
+        const receipt = result.structuredContent[key];
+        assert.equal((await stat(receipt.filePath)).mode & 0o777, 0o600);
+        const payload = await readFile(receipt.filePath, "utf8");
+        assert.equal(receipt.byteCount, Buffer.byteLength(payload));
+        if (name === "snapshot") assert.deepEqual(JSON.parse(payload), snapshot);
+        else assert.equal(payload, pageText);
+        assert.ok(!JSON.stringify(result).includes(payload));
     }
 });

@@ -22,12 +22,17 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = new URL("../../", import.meta.url);
 const PIN = new URL("vendor/package.json", ROOT);
-const LOCK = new URL("vendor/tldts.json", ROOT);
+const dependency = process.argv[2] ?? "tldts";
+if (!["tldts", "html2canvas-pro"].includes(dependency)) throw new Error("Unknown vendor");
+const LOCK = new URL(`vendor/${dependency}.json`, ROOT);
 const VENDOR = new URL("MCPSafari/MCPSafari Extension/Resources/vendor/", ROOT);
 
 // The UMD build defines a `tldts` global when Safari loads it as a classic
 // background script, and it carries its own copy of tldts-core.
-const FILES = {
+const FILES = dependency === "html2canvas-pro" ? {
+    "html2canvas-pro.min.js": "package/dist/html2canvas-pro.min.js",
+    "html2canvas-pro.LICENSE": "package/LICENSE",
+} : {
     "tldts.umd.min.js": "package/dist/index.umd.min.js",
     "tldts.LICENSE": "package/LICENSE",
 };
@@ -38,7 +43,7 @@ const FILES = {
 // else, and the build has none.
 function asciiOnly(source) {
     return source.replace(/[^\x00-\x7f]/g, (unit, at) => {
-        if (source[at - 1] === "\\") throw new Error(`tldts ${version} has a backslash before a non-ASCII character at ${at}`);
+        if (source[at - 1] === "\\") throw new Error(`${dependency} ${version} has a backslash before a non-ASCII character at ${at}`);
         return `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`;
     });
 }
@@ -49,20 +54,20 @@ async function fetchOk(url) {
     return response;
 }
 
-const version = JSON.parse(readFileSync(PIN, "utf8")).dependencies.tldts;
+const version = JSON.parse(readFileSync(PIN, "utf8")).dependencies[dependency];
 if (!/^\d+\.\d+\.\d+$/.test(version)) {
-    throw new Error(`vendor/package.json must pin tldts to an exact version, not ${version}`);
+    throw new Error(`vendor/package.json must pin ${dependency} to an exact version, not ${version}`);
 }
 
-const release = await (await fetchOk(`https://registry.npmjs.org/tldts/${version}`)).json();
+const release = await (await fetchOk(`https://registry.npmjs.org/${dependency}/${version}`)).json();
 const integrity = release.dist.integrity;
 const tarball = Buffer.from(await (await fetchOk(release.dist.tarball)).arrayBuffer());
 
 const separator = integrity.indexOf("-");
 const [algorithm, expected] = [integrity.slice(0, separator), integrity.slice(separator + 1)];
-if (algorithm !== "sha512") throw new Error(`npm gave a ${algorithm} integrity for tldts ${version}; expected sha512`);
+if (algorithm !== "sha512") throw new Error(`npm gave a ${algorithm} integrity for ${dependency} ${version}; expected sha512`);
 const actual = createHash("sha512").update(tarball).digest("base64");
-if (actual !== expected) throw new Error(`tldts ${version} doesn't match npm's integrity: got sha512-${actual}`);
+if (actual !== expected) throw new Error(`${dependency} ${version} doesn't match npm's integrity: got sha512-${actual}`);
 
 const work = mkdtempSync(join(tmpdir(), "vendor-tldts-"));
 try {
@@ -78,7 +83,7 @@ try {
         files[name] = createHash("sha256").update(readFileSync(destination)).digest("hex");
     }
     writeFileSync(LOCK, `${JSON.stringify({ version, integrity, files }, null, 2)}\n`);
-    console.log(`Vendored tldts ${version}.`);
+    console.log(`Vendored ${dependency} ${version}.`);
 } finally {
     rmSync(work, { recursive: true, force: true });
 }

@@ -4,7 +4,7 @@
 
 | Question | `format` |
 | --- | --- |
-| What does the document say? | `text`, `html`, `snapshot`, `analysis` |
+| What does the document say? | `text`, `text_page`, `html`, `snapshot`, `analysis` |
 | Which items can I extract? | `links`, `tables`, `forms`, `options`, `images` |
 | Why does this layout look different? | `style`, `css`, `viewport`, `compatibility` |
 | What does the page expose? | `metadata`, `performance`, `storage`, `pwa`, `frames` |
@@ -12,6 +12,37 @@
 The `frames` report is unavailable in background-only runs and runs with an origin allowlist. For a known frame, check the [frame targeting rules](tools.md#iframes) for the operation you plan to use.
 
 Use `read_page` with a specific tab. Most reports describe one document, with `frameId` defaulting to the top frame. Results appear in `structuredContent.page`. Safari's normal site access requirements still apply.
+
+## Save a private export
+
+The unreleased server can keep a large result out of the conversation. Launch in personal mode with `MCP_SAFARI_ARTIFACT_ROOT` set to an existing absolute directory you control. Use the full, compact or core catalog. This setting also confines other artifact writes and disables file URL navigation. Background-only and read-only sessions cannot export. Use a standalone call.
+
+```json
+{"tabId":"p0t5","format":"html","maxChars":1000000,"toFile":true}
+```
+
+For an accessibility tree, call `snapshot` with `{"tabId":"p0t5","maxNodes":10000,"toFile":true}`. The server returns only a receipt with `filePath`, `byteCount` and `mimeType` under the normal `page` or `snapshot` key. Text and HTML use UTF-8 plain text files. Structured reports use JSON. The usual size caps and truncation markers apply. A paged export saves one chunk.
+
+The server creates a new owner-only file for each result. Files can contain signed-in page content and persist until you delete them. Keep the directory out of source control and shared folders.
+
+## Read a long page in sections
+
+With the unreleased server and extension, ask `read_page` for `text_page` to read a long document in small pieces. This example starts at the first exact, case-sensitive occurrence of “Return policy” inside a single rendered article. A changing clock outside the article won’t interrupt the read.
+
+```json
+{"tabId":"p0t5","format":"text_page","selector":"article","startAt":"Return policy","maxChars":1200}
+```
+
+Read `structuredContent.page.text`. If `nextCursor` is non-null, copy it into `cursor` for the next request. Keep the same tab, frame and selector and omit `startAt`. The cursor below is illustrative.
+
+```json
+{"tabId":"p0t5","format":"text_page","selector":"article","cursor":"text-0123456789abcdef0123456789abcdef","maxChars":1200}
+```
+
+- Omit `selector` to read the document body and `startAt` to begin at the start. The phrase can use up to 256 UTF-8 bytes. A missing phrase returns `target_not_found`.
+- `offset` is the zero-based start of the returned text. `total` is the length of the entire selection. Both count UTF-16 units, as does `maxChars` (default 4,000, minimum 2, maximum 1,000,000 or 20,000 in a batch). Chunks keep surrogate pairs intact.
+- Each successful read replaces the frame’s previous cursor. The extension keeps one comparison copy of up to 4,000,000 UTF-16 units in isolated frame memory while more text remains. It clears the copy on page hide or after a minute of inactivity, subject to timer scheduling. Cursors expire after 60 seconds even if the browser delays cleanup.
+- A changed URL, replaced container, changed text or stale cursor can return `target_changed`. Discard the partial result and restart without a cursor. A missing, hidden or ambiguous selector must be resolved again. For changing pages, scope the selector more narrowly or use [snapshot revisions](tools.md#scoped-reads-and-revisions).
 
 ## Find and inspect elements
 

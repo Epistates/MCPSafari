@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+- Save [private read results](docs/inspection.md#save-a-private-export) with `toFile` on `read_page` or `snapshot` when an artifact root is configured.
+- Reconstruct a [viewport, element or full page](docs/full-page.md#render-without-activating-the-tab) without activating the tab using `screenshot` with `renderDOM`.
+- `read_page` supports [paged text](docs/inspection.md#read-a-long-page-in-sections) with `format: "text_page"`. Jump to a phrase, scope the read to one rendered container and continue with a cursor that checks the document and text on every read.
+
 ### Changed
 - Install MCPSafari with `brew install --cask mcpsafari`. Thanks to [@dergachoff](https://github.com/dergachoff) for [adding the official Homebrew cask](https://github.com/Homebrew/homebrew-cask/pull/312735) and [@duc-mt](https://github.com/duc-mt) for [updating the installation guide](https://github.com/Epistates/MCPSafari/pull/210).
 

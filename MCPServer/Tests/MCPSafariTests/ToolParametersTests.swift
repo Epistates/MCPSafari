@@ -86,6 +86,24 @@ struct ToolParametersTests {
         for input in invalid { #expect(refusal("resize_window", input) != nil) }
     }
 
+    @Test func pagedReadsValidateScopeAndContinuation() throws {
+        let token = "text-" + String(repeating: "a", count: 32)
+        let args: [String: Value] = ["format":"text_page", "selector":"article", "cursor":.string(token), "maxChars":2]
+        #expect(refusal("read_page", args) == nil)
+        let params = try SafariMCPServer.readPageParams(args)
+        #expect(params["cursor"]?.stringValue == token)
+        #expect(params["selector"]?.stringValue == "article")
+        #expect(try SafariMCPServer.readPageParams(["format":"text_page", "startAt":"Appendix"])["startAt"]?.stringValue == "Appendix")
+        let invalid: [[String: Value]] = [
+            ["cursor":.string(token)], ["format":"html", "startAt":"a"],
+            ["format":"text_page", "startAt":"a", "cursor":.string(token)],
+            ["format":"text_page", "cursor":"invalid"], ["format":"text_page", "selector":" "],
+            ["format":"text_page", "maxChars":1], ["format":"text_page", "startAt":""],
+            ["format":"text_page", "startAt":.string(String(repeating: "é", count: 129))],
+        ]
+        for input in invalid { #expect(refusal("read_page", input) != nil) }
+    }
+
     @Test func pageReadingRefusesWrongTypes() {
         #expect(refusal("read_page", ["format": "style"]) == "style requires selector")
         #expect(refusal("read_page", ["format": "style", "selector": "#box"]) == nil)

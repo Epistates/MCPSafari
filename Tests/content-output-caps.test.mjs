@@ -28,7 +28,7 @@ function el(tag, id) {
     return node;
 }
 
-function loadContent(body, documentOverrides = {}, runtime = {}, windowOverrides = {}) {
+function loadContent(body, documentOverrides = {}, runtime = {}, windowOverrides = {}, clock = Date) {
     let listener;
     vm.runInNewContext(source, {
         browser: { runtime: { onMessage: { addListener: (fn) => { listener = fn; } }, ...runtime } },
@@ -56,7 +56,13 @@ function loadContent(body, documentOverrides = {}, runtime = {}, windowOverrides
         Node: { ELEMENT_NODE, TEXT_NODE: 3 },
         NodeFilter: { SHOW_ELEMENT: 1, FILTER_ACCEPT: 1, FILTER_SKIP: 3 },
         WeakRef,
-        setTimeout,
+        Date: clock,
+        crypto: globalThis.crypto,
+        setTimeout: (fn, delay) => {
+            const timer = setTimeout(fn, delay);
+            if (delay === 60000) timer.unref();
+            return timer;
+        },
         clearTimeout,
         window: {
             addEventListener: () => {},
@@ -167,6 +173,86 @@ test("read_page text under the cap comes back whole", async () => {
     const { data } = await call("read_page", { format: "text", maxChars: 100 });
 
     assert.equal(data, "short page");
+});
+
+test("text_page resumes exactly at Unicode boundaries and can start at a literal", async () => {
+    const body = el("body");
+    body.innerText = "intro ***😀12345";
+    const { call } = loadContent(body);
+    const read = (extra) => call("read_page", { format: "text_page", maxChars: 4, ...extra });
+    const first = (await read({ startAt: "***" })).data;
+    assert.equal(first.offset, 6);
+    assert.equal(first.total, body.innerText.length);
+    assert.equal(first.text, "***");
+    assert.match(first.nextCursor, /^text-[0-9a-f]{32}$/);
+    const second = (await read({ cursor: first.nextCursor })).data;
+    assert.equal(second.offset, 9);
+    assert.equal(second.text, "😀12");
+    const last = (await read({ cursor: second.nextCursor })).data;
+    assert.equal(last.text, "345");
+    assert.equal(last.nextCursor, null);
+    assert.equal((await read({ cursor: second.nextCursor })).errorCode, "target_changed");
+    assert.equal((await read({ startAt: "missing" })).errorCode, "target_not_found");
+    assert.equal((await read({ maxChars: 1 })).errorCode, "invalid_input");
+    assert.equal((await read({ startAt: "intro", cursor: first.nextCursor })).errorCode, "invalid_input");
+});
+
+test("text_page rejects changed content, navigation, wrong frame and replaced containers", async () => {
+    const body = el("body");
+    body.innerText = "unrelated";
+    const article = Object.assign(el("article"), { innerText: "abcdef", getClientRects: () => [{}] });
+    let matches = [article];
+    const doc = { querySelectorAll: (query) => query === "article" ? matches : [] };
+    const hide = [];
+    const { call } = loadContent(body, doc, {}, { addEventListener: (name, handler) => {
+        if (name === "pagehide") hide.push(handler);
+    } });
+    const params = { format: "text_page", selector: "article", maxChars: 3 };
+    const read = (cursor) => call("read_page", { ...params, cursor });
+    const first = (await read()).data;
+    assert.equal(first.text, "abc");
+    const other = loadContent(body, doc);
+    assert.equal((await other.call("read_page", { ...params, cursor: first.nextCursor })).errorCode, "target_changed");
+    assert.equal((await call("read_page", { format: "text_page", cursor: first.nextCursor })).errorCode, "target_changed");
+    body.innerText = "ticker changed";
+    assert.equal((await read(first.nextCursor)).data.text, "def");
+    const beforeEdit = (await read()).data.nextCursor;
+    article.innerText = "abcXYZ";
+    assert.equal((await read(beforeEdit)).errorCode, "target_changed");
+    const beforeReplace = (await read()).data.nextCursor;
+    matches = [{ ...article }];
+    assert.equal((await read(beforeReplace)).errorCode, "target_changed");
+    const beforeHide = (await read()).data.nextCursor;
+    for (const handler of hide) handler();
+    assert.equal((await read(beforeHide)).errorCode, "target_changed");
+    matches.push(article);
+    assert.equal((await read()).errorCode, "ambiguous_target");
+    matches = [];
+    assert.equal((await read()).errorCode, "target_not_found");
+});
+
+test("text_page rejects an expired cursor even if Safari delayed the cleanup timer", async () => {
+    const body = el("body");
+    body.innerText = "abcdef";
+    let now = 0;
+    const { call } = loadContent(body, {}, {}, {}, { now: () => now });
+    const params = { format: "text_page", maxChars: 2 };
+    const first = (await call("read_page", params)).data;
+    now = 60000;
+    const expired = await call("read_page", { ...params, cursor: first.nextCursor });
+    assert.equal(expired.errorCode, "target_changed");
+    assert.equal(expired.data, null);
+});
+
+test("text_page bounds the baseline and the default page size", async () => {
+    const body = el("body");
+    body.innerText = "a".repeat(4001);
+    const { call } = loadContent(body);
+    const first = (await call("read_page", { format: "text_page" })).data;
+    assert.equal(first.text.length, 4000);
+    assert.equal((await call("read_page", { format: "text_page", cursor: first.nextCursor })).data.text, "a");
+    body.innerText = "x".repeat(4000001);
+    assert.equal((await call("read_page", { format: "text_page" })).errorCode, "invalid_input");
 });
 
 test("get_page_text is bounded like read_page text", async () => {

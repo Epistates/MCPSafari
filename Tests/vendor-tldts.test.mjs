@@ -23,3 +23,12 @@ test("the vendored tldts files are the ones the vendor script copied", () => {
         assert.equal(actual, sha256, `vendor/${name} was changed by hand: ${REVENDOR}`);
     }
 });
+
+test("the on-demand DOM renderer matches its pin and checked-in hashes", () => {
+    const renderer = JSON.parse(readFileSync(new URL("vendor/html2canvas-pro.json", ROOT)));
+    assert.equal(renderer.version, pin.dependencies["html2canvas-pro"]);
+    assert.deepEqual(Object.keys(renderer.files).sort(), ["html2canvas-pro.LICENSE", "html2canvas-pro.min.js"]);
+    for (const [name, digest] of Object.entries(renderer.files)) {
+        assert.equal(createHash("sha256").update(readFileSync(new URL(name, VENDOR))).digest("hex"), digest);
+    }
+});

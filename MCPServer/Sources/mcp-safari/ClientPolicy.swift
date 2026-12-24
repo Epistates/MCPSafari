@@ -233,8 +233,14 @@ struct ClientPolicy: Sendable {
             storagePrefixes.contains { key.hasPrefix($0) && key != $0 })
     }
 
+    var canExportReads: Bool {
+        artifactRoot != nil && mode == .personal && !backgroundOnly && catalog != .inspect
+    }
+
     func authorize(_ tool: String, _ args: [String: Value]) throws {
         guard allowed.contains(tool) else { throw Self.denied }
+        if args["toFile"] == true && !canExportReads { throw Self.denied }
+        if tool == "screenshot", args["renderDOM"] == true, origins != nil { throw Self.denied }
         if development, tool == "javascript_tool", args["frameId"] != nil { throw Self.denied }
         if tool == "site_storage", fixtureOrigin != nil || args["fixtureOrigin"] != nil || args["fixturePage"] != nil {
             guard let fixtureOrigin, args["fixtureOrigin"] == .string(fixtureOrigin) else { throw Self.denied }

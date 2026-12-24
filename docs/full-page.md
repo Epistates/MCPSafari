@@ -4,6 +4,18 @@
 
 Choose personal mode with the full or compact catalog. For a single viewport, omit `fullPage`. For a long document, use a file destination and keep the page steady while Safari scrolls. For searchable content, use [page reports](inspection.md) instead of a visual PDF.
 
+## Render without activating the tab
+
+With matching unreleased builds, use `screenshot` with `renderDOM` to reconstruct a page from its HTML and styles. It can run in an inactive tab and is designed for sessions where screen capture is unavailable, including a locked Mac. Safari must still be running and able to execute scripts. A suspended tab can time out. This mode never switches to screen capture on failure.
+
+```json
+{"tabId":"p0t5","renderDOM":true,"selector":"article","filePath":"~/Downloads/article.png"}
+```
+
+Omit the selector for the viewport or use `fullPage: true` for the whole document. Choose one top-level CSS match. UID and padding are unavailable. PNG, visual PDF and scale options work as usual. Sessions restricted to specific origins cannot use this mode.
+
+The result reports `source: "dom"`. It starts at one pixel per CSS pixel and allows up to 12 million pixels with a maximum side of 16,384. The bundled MIT-licensed html2canvas-pro renderer temporarily clones the page, which can reload assets. Frames and video are excluded. Cross-origin images, custom controls and some CSS may be missing. Use the default capture for pixel comparisons.
+
 ## Capture a scrolling page
 
 Use `screenshot` with `fullPage: true` to capture the scrollable top document of a visible Safari page. Select a specific tab using a handle from `tabs_context`.
