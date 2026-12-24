@@ -16,7 +16,7 @@
 
 <p align="center"><a href="docs/showcase/trailer.mp4"><strong>▶ Watch with sound · 35s</strong></a> &nbsp; · &nbsp; <a href="docs/showcase/demo.mp4">Task walkthrough · 38s</a> &nbsp; · &nbsp; <a href="docs/showcase/features.mp4">Feature tour · 90s</a> &nbsp; · &nbsp; <a href="docs/showcase/README.md">Video guide</a></p>
 
-**One Homebrew cask** installs the app, server and extension. The Safari connection works without Node.js, a separate browser or Safari’s *Allow JavaScript from Apple Events* setting.
+[**Install with one Homebrew command**](#quick-start) to get the app, server and extension. The Safari connection works without Node.js, a separate browser or Safari’s *Allow JavaScript from Apple Events* setting.
 
 ## Why choose MCPSafari?
 
@@ -54,25 +54,21 @@ The [target checks](docs/locators.md) require one stable, reachable match. A mat
 
 </details>
 
-### Comparing Safari MCP servers
+### 18 tasks, five tool names
 
-[safari-mcp 2.25.0](https://github.com/achiya-automation/safari-mcp/blob/6e0d379b18b8b519c913622c4d22ed8f05f5566e/README.md#tools-98) advertises **98 tool names**. MCPSafari groups related tasks under one name and lets the agent choose an action or format. Here are **18 tasks covered by five MCPSafari tools** in the compact catalog.
+MCPSafari groups related actions so an agent can reuse a tool it already knows. For example, change the `format` on `read_page` from `tables` to `links` to follow a product from a price list to its detail page.
 
-| Tasks | safari-mcp names | MCPSafari compact tool |
-| --- | ---: | --- |
-| Open a URL, go back, go forward, reload | 4 | [`navigate`](docs/tools.md#navigation) |
-| Extract tables, metadata, images, links | 4 | [`read_page`](docs/inspection.md) |
-| List, create, select, close tabs | 4 | [`tabs`](docs/deployment.md#compact-tool-discovery) |
-| Scroll by distance, to a position, to an element | 3 | [`scroll`](docs/tools.md#interaction) |
-| Capture a page, crop to an element, export a PDF | 3 | [`screenshot`](docs/full-page.md) |
+| MCPSafari compact tool | What your agent can do |
+| --- | --- |
+| [`navigate`](docs/tools.md#navigation) | Open a URL, go back, go forward or reload |
+| [`read_page`](docs/inspection.md) | Extract tables, metadata, images or links |
+| [`tabs`](docs/deployment.md#compact-tool-discovery) | List, create, select or close tabs |
+| [`scroll`](docs/tools.md#interaction) | Scroll by distance, to a position or to an element |
+| [`screenshot`](docs/full-page.md) | Capture a visible page, crop to an element or export a visual PDF |
 
-These examples compare task coverage. Details vary by implementation. For example, MCPSafari captures a visible Safari page and exports a visual PDF. The [other project’s capture path](https://github.com/achiya-automation/safari-mcp/blob/6e0d379b18b8b519c913622c4d22ed8f05f5566e/README.md#screenshots--pdf-3) can render a page on a locked Mac.
+**Keep the full set of operations with a smaller catalog.** Compact mode advertises **25% fewer names** and sends **10.2% less catalog JSON** than full mode. For a narrower task, choose `core` for routine automation or `inspect` for reads. Clients that consume structured results can [skip duplicate text](docs/deployment.md#catalog-and-result-options).
 
-**Control how much the agent receives.** Switching MCPSafari from full to compact cuts the number of advertised names by **25%** and the serialized catalog by **10.2%**. Choose `core` for routine tasks or `inspect` for reads. Clients that consume structured results can [skip duplicate text](docs/deployment.md#catalog-and-result-options). [Measurements](docs/development.md#measure-context-size) compare MCPSafari configurations. Actual token usage depends on the client and model.
-
-**Choose the connection that fits your Mac.** MCPSafari bundles a Swift server with a required Safari extension. Grant access by site and leave JavaScript from Apple Events off. The [safari-mcp quick start](https://github.com/achiya-automation/safari-mcp/blob/6e0d379b18b8b519c913622c4d22ed8f05f5566e/README.md#quick-start) uses Node.js and AppleScript with JavaScript from Apple Events enabled. Its [extension is optional](https://github.com/achiya-automation/safari-mcp/blob/6e0d379b18b8b519c913622c4d22ed8f05f5566e/README.md#safari-extension-optional).
-
-**How quickly is MCPSafari ready?** About **20 ms** from process launch through the first full tool listing in local median measurements on an M4 Max. This measures server startup only. [See both runs, sample timings and reproduction steps](docs/development.md#compare-mcp-servers).
+**Start quickly.** On an M4 Max, MCPSafari took about **20 ms** at the median to launch and return its full tool list. [Review the measurements](docs/development.md#measure-context-size) or [connect your first tab](#quick-start).
 
 ## Quick start
 

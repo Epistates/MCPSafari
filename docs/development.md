@@ -153,6 +153,10 @@ node --test --test-name-pattern="one changed row" Tests/background-frame-routing
 
 The test builds a synthetic root with 1,999 order rows, takes a baseline, changes order 1250 to shipped and compares two ways of returning the updated state. In a sample run the new full snapshot used 117,802 bytes and the single update used 164 bytes, about 99.9% less. The diagnostic measures the extension’s snapshot JSON only. Revision IDs vary in length. The initial snapshot is still required, and [a reset can return another full tree](tools.md#scoped-reads-and-revisions). Pages with many changes can see smaller savings.
 
+### How we counted the 18 tasks
+
+The [README example](../README.md#18-tasks-five-tool-names) counts four navigation actions, four extraction formats, four tab operations, three scroll targets and three capture options. Each corresponds to a separate name in the [safari-mcp 2.25.0 catalog](https://github.com/achiya-automation/safari-mcp/blob/6e0d379b18b8b519c913622c4d22ed8f05f5566e/README.md#tools-98). We excluded waiting for a new tab from the tab group. This comparison covers those 18 tasks only. It does not establish identical behavior, overall feature parity or relative token costs.
+
 ## Compare MCP servers
 
 The [comparison harness](../.github/scripts/compare_safari.py) starts a fresh stdio process for each sample. To measure MCPSafari alone, run these commands from the repository root. No other MCP server or Safari session is needed.
