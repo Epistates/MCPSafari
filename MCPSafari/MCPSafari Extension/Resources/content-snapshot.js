@@ -657,18 +657,22 @@
         return layoutText(body, holders).replace(/[ \t]*\n[ \t]*/g, "\n").trim();
     }
 
-    // Every open shadow host, and every element that holds one, across shadow
-    // boundaries: a shadow root's top-level elements have no parent element,
-    // and their way up is the root's host.
+    // Every open shadow host, and every element that holds one or holds a slot,
+    // across shadow boundaries: a shadow root's top-level elements have no
+    // parent element, and their way up is the root's host. An element around a
+    // slot counts because its `innerText` leaves out what the slot shows.
     function shadowHolders() {
         const holders = new Set();
-        for (const root of allRoots()) {
-            if (root === document) continue;
-            let node = /** @type {ShadowRoot} */ (root).host;
+        const hold = (node) => {
             while (node && !holders.has(node)) {
                 holders.add(node);
                 node = node.parentElement || /** @type {ShadowRoot} */ (node.parentNode)?.host || null;
             }
+        };
+        for (const root of allRoots()) {
+            if (root === document) continue;
+            hold(/** @type {ShadowRoot} */ (root).host);
+            for (const slot of root.querySelectorAll("slot")) hold(slot.parentElement);
         }
         return holders;
     }
@@ -684,7 +688,12 @@
 
         const ownTextShows = visibilityOf(element) === "visible";
         let text = "";
-        const endLine = () => { if (text && !text.endsWith("\n")) text += "\n"; };
+        const endLine = () => {
+            // Indentation between blocks collapses to a space. Don't turn it
+            // into a blank line or rewrite line breaks inside innerText.
+            if (text === " " || text.endsWith("\n ")) text = text.slice(0, -1);
+            if (text && !text.endsWith("\n")) text += "\n";
+        };
         for (const child of renderedChildNodes(element)) {
             if (child.nodeType === Node.TEXT_NODE) {
                 if (ownTextShows) text += child.textContent.replace(/\s+/g, " ");

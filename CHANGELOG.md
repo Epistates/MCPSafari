@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+- `read_page` text includes slotted content when a component wraps its slot in another element, as in `<div><slot></slot></div>`. Pages whose app shell does this, such as Reddit, could read as nearly empty.
+- `read_page` ignores indentation between empty component blocks without collapsing blank lines in preformatted text.
+
 ## [0.7.0] - 2026-12-22
 
 ### Added
