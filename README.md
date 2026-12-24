@@ -103,7 +103,7 @@ Since 0.6.0, clients can also [share an authenticated local HTTP listener](docs/
 
 ## Acknowledgments
 
-Special thanks to [@dergachoff](https://github.com/dergachoff) for bringing MCPSafari to [Homebrew’s official cask collection](https://github.com/Homebrew/homebrew-cask/pull/312735) and for making it possible to [capture a single page element in a screenshot](https://github.com/Epistates/MCPSafari/pull/77).
+Special thanks to [@dergachoff](https://github.com/dergachoff) for bringing MCPSafari to [Homebrew’s official cask collection](https://github.com/Homebrew/homebrew-cask/pull/312735) and for their many improvements across the project.
 
 ## Project
 
