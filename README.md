@@ -101,6 +101,10 @@ The [release archive](https://github.com/Epistates/MCPSafari/releases) and [Home
 
 Since 0.6.0, clients can also [share an authenticated local HTTP listener](docs/deployment.md#shared-http-daemon), [discover enabled operations](docs/tools.md#diagnostics), and [target closed shadow roots](docs/tools.md#shadow-dom) when Safari exposes them. See the [changelog](CHANGELOG.md) for release boundaries.
 
+## Acknowledgments
+
+Special thanks to [@dergachoff](https://github.com/dergachoff) for bringing MCPSafari to [Homebrew’s official cask collection](https://github.com/Homebrew/homebrew-cask/pull/312735) and for making it possible to [capture a single page element in a screenshot](https://github.com/Epistates/MCPSafari/pull/77).
+
 ## Project
 
 [Documentation](docs/README.md) · [Architecture](docs/development.md#architecture) · [Reproduce the benchmarks](docs/development.md#compare-mcp-servers) · [Contributing](CONTRIBUTING.md) · [Report a security issue privately](SECURITY.md#reporting-a-vulnerability) · [MIT license](LICENSE)

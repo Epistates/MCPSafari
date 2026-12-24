@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Changed
+- Install MCPSafari with `brew install --cask mcpsafari`. Thanks to [@dergachoff](https://github.com/dergachoff) for [adding the official Homebrew cask](https://github.com/Homebrew/homebrew-cask/pull/312735) and [@duc-mt](https://github.com/duc-mt) for [updating the installation guide](https://github.com/Epistates/MCPSafari/pull/210).
+
 ### Fixed
 - `read_page` text includes slotted content when a component wraps its slot in another element, as in `<div><slot></slot></div>`. Pages whose app shell does this, such as Reddit, could read as nearly empty.
 - `read_page` ignores indentation between empty component blocks without collapsing blank lines in preformatted text.
