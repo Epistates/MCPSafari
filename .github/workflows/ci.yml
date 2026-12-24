@@ -104,7 +104,6 @@ jobs:
         run: |
           python3 .github/scripts/test_build_app.py
           python3 .github/scripts/test_prepare_release.py
-          python3 .github/scripts/test_bump_tap.py
 
       - name: Test MCP handshake and bridge status
         run: |

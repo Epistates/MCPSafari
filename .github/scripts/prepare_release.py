@@ -63,9 +63,9 @@ def release_notes(tag: str, root: Path = ROOT) -> str:
     if repeated:
         raise ValueError(f"Repeated CHANGELOG.md sections for {version}: {repeated}")
     return f"# MCPSafari {tag}\n\n{notes}\n\n## Installation\n\n" + (
-        "Install the app and server together. Open the app once and enable the extension in Safari.\n\n"
-        "```sh\nbrew install --cask epistates/tap/mcp-safari\nopen -a MCPSafari\n```\n\n"
-        "To upgrade, run `brew upgrade --cask epistates/tap/mcp-safari` and restart your MCP clients. "
+        "Install the app and server together. Homebrew may take time to pick up this release. Open the app once and enable the extension in Safari.\n\n"
+        "```sh\nbrew install --cask mcpsafari\nopen -a MCPSafari\n```\n\n"
+        "To upgrade, run `brew upgrade --cask mcpsafari` and restart your MCP clients. "
         "The cask links a standalone `mcp-safari` from the same archive. "
         "For manual installations, use the bundled server at "
         "`/Applications/MCPSafari.app/Contents/Helpers/mcp-safari` directly.\n\n"

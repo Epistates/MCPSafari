@@ -1,8 +1,8 @@
 name: Published release
 
 # Runs once a draft from the Release workflow is published, which is also when
-# its tag is created, and checks what was published. The Homebrew tap is
-# updated by hand once this passes (docs/development.md, Releasing). To run it
+# its tag is created, and checks what was published. Check the official cask
+# once this passes (docs/development.md, Releasing). To run it
 # again for a release, dispatch it from that release's tag (Use workflow from:
 # Tags).
 on:
