@@ -1,0 +1,121 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>MCPSafari • Feature tour</title>
+<script src="gsap.min.js"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#102342;font:500 26px system-ui}
+main{width:1280px;height:720px;position:relative;overflow:hidden;background:radial-gradient(ellipse at 10% 90%,#d4e5ff,transparent 65%),#f4f7fe}
+header,article,footer{position:absolute;left:68px;right:68px}
+header{display:flex;align-items:center;gap:14px;top:40px;font-size:34px;font-weight:730;letter-spacing:-1.5px}
+header img{width:64px}
+header span{margin-left:auto;font:600 21px Menlo;letter-spacing:1px;color:#43608a}
+article{top:139px}
+small{font:700 22px Menlo;color:#2457bd;letter-spacing:1px}
+h1{font-size:62px;letter-spacing:-3px;margin:8px 0 32px;line-height:1.18}
+section{height:300px;display:grid;grid-template-columns:44% 56%;background:white;box-shadow:0 24px 48px #243f731c;border-radius:25px;overflow:hidden}
+aside{padding:38px;background:linear-gradient(135deg,#10213f,#1a427b);color:white}
+aside small{color:#ffd471}
+p{font-size:32px;line-height:1.26;margin-top:22px;font-weight:600;letter-spacing:-.6px}
+ul{margin:0;padding:26px 36px;list-style:none}
+li{display:flex;align-items:center;height:82px;gap:16px;border-bottom:1px solid #d5deec;font-size:25px;letter-spacing:-.5px}
+li:last-child{border:0}
+i{border-radius:50%;background:#e2efff;color:#215ac1;width:36px;text-align:center;font:700 24px/36px system-ui}
+li:last-child i{background:#d7f7ec;color:#057459}
+b{margin-left:auto;color:#124fb1}
+code{display:block;margin-top:32px;font:23px Menlo;color:#325280}
+footer{display:flex;gap:9px;bottom:42px}
+footer div{flex:1;background:#becde5;border-radius:6px;overflow:hidden}
+footer span{display:block;height:8px;background:#2457bd;transform-origin:left}
+</style>
+<main data-composition-id="features" data-width="1280" data-height="720" data-start="0" data-duration="90">
+<header><img src="Icon.png" alt="">MCPSafari<span>FEATURE TOUR &nbsp; / &nbsp; macOS</span></header>
+<footer></footer>
+</main>
+<script>
+// Each six-second chapter pairs a prompt with an illustrative result.
+const chapters = [
+  ['THE CONNECTION','Give your AI agent access to Safari',
+   '“Can you check my orders in the Safari profile I use for work?”',
+   'MCP client|Codex or Claude','MCPSafari|Swift server + extension','Safari on Mac|Already signed in',
+   'Connect a client with the app’s Setup tab or the mcp-safari CLI.'],
+  ['ACCESS CONTROLS','Decide which tabs are in scope',
+   '“Use only new tabs on our staging site. Leave my other tabs alone.”',
+   'Safari profile|Work','Allowed origin|https://stage.example','Agent tabs|Owned by this run',
+   'Owned tabs share profile cookies. Use another profile to separate accounts.'],
+  ['BACKGROUND READER','Read a tab without switching to it',
+   '“Summarize the open issues while I keep working in another app.”',
+   'Site access|Already granted','Page listener|Connected','Open issues|3 bugs, 2 requests',
+   'Background-only mode requires an existing listener and blocks edits.'],
+  ['STRUCTURED READS','Extract the data you need',
+   '“Read the table, then tell me which order changes after refresh.”',
+   'Orders table|24 rows','Snapshot comparison|1 changed row','Order #1841|Packed → Shipped',
+   'read_page   /   tables, links, images, metadata, forms   +   snapshot revisions'],
+  ['TARGETING','Find the right Save button',
+   '“Save the billing address. Leave the shipping address alone.”',
+   'Buttons named Save|2 matches','Inside billing form|1 match','Visible confirmation|Address saved',
+   'find   →   click   →   wait     /     Frame and shadow DOM targeting available'],
+  ['FORMS AND FILES','Attach a file and check the preview',
+   '“Fill in the title, choose Design and attach the mockup. Stop at the draft.”',
+   'Title|New checkout','Category|Design','Preview verified|checkout.png',
+   'form_input   /   select_option   /   upload_file   /   drop_file   /   drag'],
+  ['INTERACTION','Use the input a site needs',
+   '“Open the menu, select the editor and use the keyboard to add a note.”',
+   'Menu|Hover','Editor|Click','Keyboard|Note entered',
+   'Native pointer and keyboard input requires Accessibility and can take focus.'],
+  ['DEBUGGING','Trace a failed request',
+   '“Why did the dashboard go blank after I clicked Refresh?”',
+   'Network|GET /orders   503','Console|Fetch failed','Page change|Table removed',
+   'read_network   /   read_console   /   page traces   /   performance reports'],
+  ['OPT-IN QA','Reproduce an outage on staging',
+   '“Set the test theme, simulate offline mode for orders and check recovery.”',
+   'Allowed storage key|theme = dark','Matching fetch|Offline','Recovery action|Retry visible',
+   'site_storage   /   page_fixture     •     One test origin in an owned tab'],
+  ['LAYOUT AND CAPTURE','Document a layout bug',
+   '“Test a narrow window and save the entire page for the bug report.”',
+   'Viewport target|768 × 1024','Measured layout|768 × 1024','Full-page capture|checkout.pdf',
+   'Personal session   /   resize_window   /   screenshot   /   PNG or visual PDF'],
+  ['MULTIPLE AGENTS','Run multiple agents in Safari',
+   '“Split the store review across agents. Give each its own tabs.”',
+   'Claude Code|Extract prices','Codex|Test checkout','Claude Desktop|Summarize orders',
+   'Use explicit tab handles. Native input shares one keyboard and pointer.'],
+  ['ACTION BATCHES','Run a sequence in one call',
+   '“Open the docs, find the heading and list the links. Close your tab.”',
+   'Open page|tabs_create','Inspect|find + read_page','Clean up|close_tab',
+   'run_steps   /   Up to 10 steps per call. Stops at the first failure.'],
+  ['DEVELOPMENT MODE','Inspect a component on staging',
+   '“Is the cart ready? Check its size and the test marker on the page.”',
+   'Element ID|cart','Layout|420 × 640 px','Test state|ready',
+   'dev_probe   /   Check layout without granting arbitrary script execution.'],
+  ['OPT-IN QA','Verify a download before saving',
+   '“Save the test receipt only if it matches the expected SHA-256.”',
+   'Same-origin request|200 OK','SHA-256|Match','New file|receipt-153.pdf',
+   'download   /   Up to 4 MiB. Existing files stay untouched.'],
+  ['GET STARTED','Connect your first Safari tab',
+   '“Open example.com, read the heading and close only your tab.”',
+   'Install|Homebrew cask','Enable extension|Grant site access','Connect client|MCPSafari → Setup',
+   'brew install --cask mcpsafari']
+]
+const tl = gsap.timeline({paused:true})
+window.__timelines = {features:tl}
+const footer = document.querySelector('footer')
+chapters.forEach(([topic,title,prompt,a,b,c,tools],i)=>{
+  const scene = document.createElement('article')
+  const rows = [a,b,c].map((line,n)=>{
+    const [key,value] = line.split('|')
+    return '<li><i>'+ (n===2?'✓':n+1) +'</i>'+key+'<b>'+value+'</b></li>'
+  })
+  scene.innerHTML = '<small>'+String(i+1).padStart(2,'0')+' / '+topic+'</small><h1>'+title+
+    '</h1><section><aside><small>ASK YOUR AGENT</small><p>'+prompt+
+    '</p></aside><ul>'+rows.join('')+'</ul></section><code>'+tools+'</code>'
+  footer.before(scene)
+  const bar = document.createElement('div')
+  bar.innerHTML = '<span></span>'
+  footer.append(bar)
+  const t = 6*i
+  if(i) tl.from(scene,{autoAlpha:0,x:38,duration:.4},t)
+  tl.from(scene.querySelectorAll('li'),{autoAlpha:0,y:15,stagger:.68,duration:.42},t+.5)
+    .from(bar.firstChild,{scaleX:0,duration:6,ease:'none'},t)
+  if(i<chapters.length-1) tl.to(scene,{autoAlpha:0,x:-38,duration:.26},t+5.74)
+})
+</script>

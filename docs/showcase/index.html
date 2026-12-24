@@ -1,0 +1,122 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>MCPSafari • Dispatch demo</title>
+<script src="gsap.min.js"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:500 26px system-ui;color:white}
+main{position:relative;overflow:hidden;width:1280px;height:720px;background:radial-gradient(ellipse at 82% 60%,#255380,#102342 47%,#091327 85%)}
+header,article,section,aside,footer,svg,#files,#cursor{position:absolute}
+header{top:45px;left:60px;display:flex;align-items:center;gap:14px;font-size:32px;font-weight:700;letter-spacing:-1px}
+header img{width:62px}
+#orbit{right:-255px;top:-310px}
+article{left:68px;top:184px;width:520px}
+small{font:600 21px Menlo,monospace;letter-spacing:2px;color:#ffbf42}
+h1{font-size:64px;line-height:1.05;letter-spacing:-3px;margin:21px 0 27px}
+p{color:#c2d2ea;line-height:1.42;margin:0;max-width:485px}
+section,#files{left:620px;top:109px;width:590px;height:502px;color:#122440}
+section,.paper{background:#fff;border-radius:25px;box-shadow:0 30px 65px #02081a66;overflow:hidden}
+nav{height:70px;background:#edf0f5;display:flex;align-items:center;padding:0 27px;gap:9px}
+i{width:15px;height:15px;border-radius:50%;background:#fe625c}
+i+i{background:#fdbb32}i+i+i{background:#28c840}
+address{margin-left:29px;text-align:center;background:white;border-radius:10px;font:500 20px/40px system-ui;width:305px}
+aside{inset:70px 0 0;padding:34px 39px}
+h2{font-size:35px;letter-spacing:-1px;margin:0 0 24px}
+.row{display:flex;align-items:center;justify-content:space-between;border-bottom:2px solid #edf0f5;padding:18px 0}
+b{color:#2355bd}
+label{display:block;font-size:21px;color:#506382;margin-bottom:8px}
+.field,.choice{border:2px solid #ccd5e1;border-radius:12px;padding:12px 17px;margin-bottom:20px}
+.choice{display:flex;justify-content:space-between;padding:22px}
+#note div{width:182px;white-space:nowrap}
+.button{display:inline-block;padding:14px 30px;color:white;background:#245be2;border-radius:13px;font-weight:650}
+#saved{color:#007658;display:inline;margin-left:22px}
+#cursor{filter:drop-shadow(0 3px 4px #11224455);left:0;top:0}
+footer{bottom:0;width:100%;height:6px;background:#ffbc30;transform-origin:left}
+.paper{position:absolute;left:105px;top:14px;width:380px;height:450px;padding:32px;border-radius:13px}
+.paper:first-child{transform:rotate(-11deg) translateX(-34px);background:#cddaf0}
+.paper:last-child{transform:rotate(5deg)}
+.paper div{background:repeating-linear-gradient(#dde4f1 0 10px,transparent 10px 30px);height:125px}
+.paper strong{display:block;background:#ffd064;padding:15px;margin:12px 0 24px}
+#end{text-align:center;width:100%;top:98px;left:0}
+#end .icon{width:168px;height:168px;background:url(Icon.png) center/cover;margin:auto}
+.tool{position:absolute;top:392px;color:#90c8ff;font:23px Menlo,monospace}
+.tool::before{content:"› ";color:#ffc037}
+#end h1{font-size:94px;margin:8px}
+#end p{max-width:none;font-size:34px}
+code{display:inline-block;margin-top:42px;background:#08132b;padding:20px 32px;border:1px solid #54769b;border-radius:16px;color:#ffd064;font:28px Menlo,monospace}
+#intro{position:absolute;inset:142px 0 0;text-align:center}
+#intro h1{font-size:76px;margin:18px 0}
+#intro p{font-size:32px;max-width:none}
+#path{display:flex;align-items:center;justify-content:center;gap:25px;margin-top:54px}
+#path div{background:white;color:#112342;padding:22px 32px;border-radius:20px;font-weight:700}
+#path span{display:block;font-size:21px;color:#42608d;margin-top:5px;font-weight:500}
+#path b{color:#ffbf42;font-size:40px}
+</style>
+<main data-composition-id="demo" data-width="1280" data-height="720" data-start="0" data-duration="38">
+<svg id="orbit" width="1260" height="1260" viewBox="-630 -630 1260 1260" fill="none" stroke="#a4ceff" stroke-opacity=".2">
+<circle r="375"/><circle r="425"/><circle r="480"/><circle r="550"/>
+<path d="M-425 0A425 425 0 0 1 0 -425" stroke="#ffc037" stroke-opacity="1" stroke-width="3"/>
+<circle cy="-425" r="9" fill="#ffc037"/><circle cx="480" r="7" fill="white"/>
+</svg>
+<header><img src="Icon.png" alt="">MCPSafari</header>
+<article><small>01 / SAFARI PROFILES</small><h1>Give your agent<br>a Safari tab.</h1><p>Use the Work profile where you’re already signed in. Keep personal tabs out of reach.</p><div class="tool">tabs_create</div></article>
+<article><small>02 / STRUCTURED READS</small><h1>Find the late<br>shipment.</h1><p>Read just the orders table. Pick out the delayed shipment by its status.</p><div class="tool">read_page</div></article>
+<article><small>03 / FORM CONTROLS</small><h1>Update the<br>delivery note.</h1><p>Target the field by name. Fill it in and click Save once.</p><div class="tool">type_text → click</div></article>
+<article><small>04 / VERIFICATION</small><h1>Did it save?</h1><p>Match the network response and check for a visible confirmation before moving on.</p><div class="tool">read_network + wait</div></article>
+<article><small>05 / OPT-IN QA</small><h1>What if the<br>API fails?</h1><p>In a dedicated test profile, mock a 503 response and check that the page offers a retry.</p><div class="tool">page_fixture</div></article>
+<article><small>06 / FULL-PAGE CAPTURE</small><h1>Keep the<br>evidence.</h1><p>Save the entire page as a PNG or visual PDF to attach to the bug report.</p><div class="tool">screenshot</div></article>
+<section>
+<nav><i></i><i></i><i></i><address>dispatch.example</address></nav>
+<aside><h2>Safari profiles</h2><div class="choice">Personal</div><div class="choice" id="work">Work<b>✓</b></div><div class="choice">QA</div></aside>
+<aside><h2>Dispatch &nbsp; / &nbsp; Orders</h2><div class="row">#1840<span>Portland</span><b>On time</b></div><div class="row" id="late">#1841<span>Seattle</span><b>Delayed</b></div><div class="row">#1842<span>Denver</span><b>On time</b></div><div class="row">#1843<span>Boston</span><b>On time</b></div></aside>
+<aside><h2>Shipment #1841</h2><label>Destination</label><div class="field">Seattle</div><label>Delivery note</label><div class="field" id="note"><div>Call on arrival</div></div><div class="button">Save</div><div id="saved">✓ Changes saved</div></aside>
+<aside><h2>Delivery note</h2><div class="row">PATCH /orders/1841<b>200 OK</b></div><div class="row">Visible text<b>Changes saved</b></div><div class="row">New value<b>Call on arrival</b></div></aside>
+<aside><h2>Dispatch &nbsp; / &nbsp; QA</h2><div class="row">GET /orders<b style="color:#b53523">503</b></div><div id="error"><h3>Couldn’t load orders</h3><div class="button">Retry</div></div></aside>
+</section>
+<svg id="cursor" width="46" height="54" viewBox="0 0 46 54"><path d="M3 3L39 29L24 30L33 47L24 51L15 34L4 45Z" stroke="white" stroke-linejoin="round" stroke-width="4" fill="#10182b"/></svg>
+<div id="files"><div class="paper"></div><div class="paper"><h2>Dispatch</h2><div></div><strong>Couldn’t load orders</strong><div></div></div></div>
+<article id="end"><div class="icon"></div><h1>MCPSafari</h1><p>Native Swift automation for Safari on macOS</p><code>brew install --cask mcpsafari</code></article>
+<div id="intro">
+<small>NATIVE SWIFT MCP SERVER + SAFARI EXTENSION</small>
+<h1>Your AI agent, in Safari.</h1>
+<p>Connect Codex or Claude to the sites you already use on Mac.</p>
+<div id="path"><div>Your agent<span>“Update a shipment”</span></div><b>→</b><div>MCPSafari<span>Checks access</span></div><b>→</b><div>Safari<span>Signed in to Work</span></div></div>
+</div>
+<footer></footer>
+</main>
+<script>
+const tl = gsap.timeline({paused:true, defaults:{duration:.45,ease:'power3.out'}})
+window.__timelines = {demo:tl}
+const cycle = (selector, times) => {
+  document.querySelectorAll(selector).forEach((item,i)=>{
+    if(i) tl.from(item,{autoAlpha:0,y:28},times[i])
+    if(times[i+1]) tl.to(item,{autoAlpha:0,y:-22,duration:.24},times[i+1]-.1)
+  })
+}
+cycle('article',[0,4.5,9,14,18.5,23.5,28])
+cycle('aside',[0,4.5,9,14,18.5])
+const focus = {borderColor:'#245be2',backgroundColor:'#edf4ff',boxShadow:'0 0 0 4px #245be228'}
+tl.from('#work b',{opacity:0},1.2)
+  .to('#work',focus,1.1)
+  .to('#late',{backgroundColor:'#ffedbb',boxShadow:'0 0 0 10px #ffedbb'},5.7)
+  .fromTo('#cursor',{autoAlpha:0,x:1130,y:560},{autoAlpha:1,x:1110,y:490},7)
+  .to('#cursor',{x:1070,y:405},7.46)
+  .to('#cursor',{x:886,y:462},9.4)
+  .to('#note',focus,9.8)
+  .from('#note div',{clipPath:'inset(0 100% 0 0)',duration:1.35,ease:'steps(14)'},10.1)
+  .to('#cursor',{x:745,y:543},11.5)
+  .to('aside:nth-of-type(3) .button',{scale:.91,yoyo:true,repeat:1,duration:.14},12.1)
+  .to('#cursor',{autoAlpha:0},12.5)
+  .from('#saved',{autoAlpha:0},12.5)
+  .from('aside:nth-of-type(4) .row',{autoAlpha:0,x:25,stagger:.7},14.4)
+  .from('#error',{autoAlpha:0,y:20},20.3)
+  .to('section',{scale:.8,autoAlpha:0},23.05)
+  .from('#files',{autoAlpha:0,y:80,rotation:-10,duration:.7},23.5)
+  .to('#files,header',{autoAlpha:0},27.55)
+tl.shiftChildren(6)
+  .from('#path > *',{opacity:0,y:20,stagger:.32},.5)
+  .to('#intro',{opacity:0,y:-28},5.55)
+  .from('section,article:first-of-type',{autoAlpha:0,y:34},6)
+  .to('#orbit',{rotation:145,duration:38,ease:'none'},0)
+  .from('footer',{scaleX:0,duration:38,ease:'none'},0)
+</script>

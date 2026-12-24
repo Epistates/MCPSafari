@@ -197,12 +197,15 @@ def measure(command, mode, origin, encoder):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("reference", type=Path, help="safari-mcp checkout with dependencies installed")
+    parser.add_argument("reference", nargs="?", type=Path,
+                        help="Optional safari-mcp checkout with dependencies installed. Omit to measure MCPSafari alone.")
     parser.add_argument("--binary", type=Path, default=Path("MCPServer/.build/release/MCPSafari"))
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--tokens", action="store_true", help="Use tiktoken o200k_base for catalog JSON")
     parser.add_argument("--live", action="store_true", help="Open local fixtures in real Safari")
     args = parser.parse_args()
+    if args.live and args.reference is None:
+        parser.error("--live requires a reference checkout")
     if args.runs < 1:
         parser.error("Use at least one run")
     encoder = None
@@ -210,7 +213,8 @@ def main():
         import tiktoken
         encoder = tiktoken.get_encoding("o200k_base")
     commands = {mode: [str(args.binary.resolve()), "--port", "0"] for mode in ["full", "core", "compact"]}
-    commands["reference"] = [shutil.which("node") or "node", str(args.reference.resolve() / "index.js")]
+    if args.reference is not None:
+        commands["reference"] = [shutil.which("node") or "node", str(args.reference.resolve() / "index.js")]
     if args.live:
         commands = {k: v for k, v in commands.items() if k in ("full", "reference")}
     rows = {key: [] for key in commands}

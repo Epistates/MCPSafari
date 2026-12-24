@@ -1,0 +1,243 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>MCPSafari — Launch trailer</title>
+<script src="gsap.min.js"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:550 36px system-ui;color:#f4faff;letter-spacing:-.03em}
+main{position:relative;width:1600px;height:900px;overflow:hidden;background:#04060c;--mint:#61ffbf;--sky:#66e6ff;--lilac:#bda3ff}
+#glow{position:absolute;inset:-62%;background:radial-gradient(ellipse 35% 45% at 35% 38%,#03423899,transparent),radial-gradient(ellipse 31% 35% at 68% 60%,#422671aa,transparent),radial-gradient(ellipse 40% 25% at 50% 88%,#064e6c77,transparent)}
+#grid{position:absolute;inset:0;background:radial-gradient(#a5fff740 1px,transparent 1.8px) 0 0/37px 37px;mask-image:linear-gradient(90deg,#000,transparent 42%,#000);opacity:.55}
+section:not(#intro){visibility:hidden;opacity:0}
+section,#waves{position:absolute;inset:0}
+section{display:flex;flex-direction:column;justify-content:center;align-items:center;perspective:1600px}
+h1,h2,h3,p{margin:0}
+h1,h2,h3{letter-spacing:-.065em;line-height:1.06}
+h1{font-size:172px;font-weight:810}
+h2{font-size:101px}
+h3{font-size:66px}
+em{font-style:normal;color:var(--mint)}
+.gradient{color:transparent;background:linear-gradient(105deg,#73ffad 10%,#57f4e3 54%,#94caff);background-clip:text}
+small,code,.mono{font:600 26px Menlo,monospace;letter-spacing:0}
+small{text-transform:uppercase;letter-spacing:.13em;color:var(--mint)}
+p{color:#ccd9ec;margin-top:28px;font-size:45px}
+.logo{height:175px;width:175px;background:center/contain url(Icon.png);filter:drop-shadow(0 0 44px #ffb91442);margin-bottom:14px}
+#intro small{margin-top:57px}
+#map h2{margin-bottom:85px}
+#route{display:flex;align-items:center}
+.box{background:linear-gradient(155deg,#162731,#0a0f1b 80%);border:2px solid #ffffff32;border-radius:26px;box-shadow:0 24px 58px #0006}
+.node{width:375px;padding:31px;text-align:center;font-weight:740;font-size:44px}
+.node span{display:block;font-size:28px;color:#afc5de;margin-top:14px}
+.node+.wire{position:relative;width:122px;height:3px;background:#68fdd156}
+.wire b{display:block;position:absolute;top:-6px;width:15px;height:15px;border-radius:50%;background:#bcffed;box-shadow:0 0 25px #44ffe0}
+#center{border-color:#60fbc8;box-shadow:0 0 65px #18fab02e;padding:45px 10px}
+#map p{margin-top:70px}
+#count{display:flex;align-items:center;gap:42px;margin-bottom:36px}
+#num{height:180px;overflow:hidden;text-align:right;width:232px;font:850 175px/1 system-ui;letter-spacing:-.07em}
+#num span{display:block;color:var(--mint);height:180px}
+#matrix{display:grid;grid-template-columns:repeat(4,325px);gap:11px}
+#matrix div{white-space:nowrap;font:500 26px Menlo;border:1px solid #86fff439;background:#07131be8;letter-spacing:0;padding:13px 22px;border-radius:13px}
+#matrix div:before{content:'› ';color:var(--mint)}
+#matrix div:nth-child(4n+2):before{color:var(--sky)}
+#matrix div:nth-child(4n+3):before{color:var(--lilac)}
+#run small,#intro small,#map small{display:block}
+#run h2{margin:20px 0 60px}
+#duo{display:flex;gap:32px}
+.window{width:686px;height:450px;overflow:hidden;background:#08121df7}
+nav{height:70px;display:flex;align-items:center;padding:0 30px;gap:12px;background:#ffffff0b;border-bottom:1px solid #ffffff18}
+nav i{width:16px;height:16px;background:#ff676b;border-radius:100%}
+nav i+i{background:#ffca55}nav i+i+i{background:#54d687}
+nav code{margin-left:72px;font-size:23px;color:#b0c1d6}
+#cli{padding:30px}
+#cli div{font:500 27px/1.86 Menlo;letter-spacing:-.02em;white-space:nowrap}
+#cli div:nth-child(odd){color:var(--sky)}
+#cli div:nth-child(even){color:var(--mint)}
+#safari{color:#0c1c32;background:#f6faff}
+#safari nav{background:#dde4ef}#safari code{color:#374862}
+#form{padding:35px 44px}
+#form h3{font-size:45px;margin-bottom:20px}
+#form label{font-size:25px;color:#47596e}
+#field{padding:16px;border:3px solid #4183fa;background:white;border-radius:14px;margin:8px 0 25px}
+#typed{display:inline-block;white-space:nowrap;font-size:32px}
+#save{display:inline-block;border-radius:15px;background:#1f5eee;color:white;font-size:30px;padding:14px 35px}
+#saved{color:#007653;font-size:30px;margin-left:25px}
+#pointer{position:absolute;left:955px;top:675px;filter:drop-shadow(0 3px 5px #0005)}
+#proof{flex-direction:row;gap:55px;background:var(--mint);color:#051818}
+#proof p{color:#113b34;font-size:38px}
+#proof h2{font-size:82px}
+#proof .ring{border:14px solid;border-radius:50%;width:240px;height:240px;text-align:center;font-size:156px}
+.shot{flex-direction:row;gap:65px}
+.shot article{width:740px}
+.shot h2{font-size:112px;margin:24px 0 45px}
+.shot code{font-size:32px;color:#c6daed}
+.visual{position:relative;width:530px;height:495px;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:32px}
+#file{height:265px;width:208px;display:grid;place-items:center;border-radius:24px;background:linear-gradient(135deg,#a4f9ff,#7b9dff);color:#122246;font:800 56px Menlo;clip-path:polygon(0 0,70% 0,100% 24%,100% 100%,0 100%)}
+#track{width:360px;border-radius:8px;background:#21364a;overflow:hidden}
+#track b{display:block;background:var(--mint);height:12px;transform-origin:left}
+#sizes{width:455px;height:330px;border:3px solid var(--sky);border-radius:23px;padding:24px;display:flex;gap:14px;flex-wrap:wrap}
+#sizes div{background:linear-gradient(135deg,#37f6c4,#3966c4);flex:1;border-radius:10px}
+#sizes div:first-child{flex:0 0 100%;height:84px}
+#error{font-size:185px;line-height:1;color:#ff907d;font-weight:850;letter-spacing:-.075em}
+#retry{color:white;background:#7c55d9;padding:14px 45px;border-radius:18px}
+#pages{height:400px;width:310px;position:relative}
+#pages div{position:absolute;inset:0;padding:35px;background:#f4faff;border-radius:14px;color:#151c35;box-shadow:0 20px 60px #0006;font-weight:800}
+#pages div:first-child{background:#b79bff}#pages div:nth-child(2){background:#7ae6ff}
+#pages b{display:block;margin-top:22px;height:124px;background:repeating-linear-gradient(#b6c6dc 0 12px,transparent 12px 30px)}
+#pages span{display:block;background:#ffb7a4;border-radius:8px;padding:16px;font-size:28px}
+#agents h2{margin:22px 0 34px}
+.lane{width:1170px;display:flex;align-items:center;padding:24px 40px;gap:22px;margin:10px 0}
+.lane code{color:var(--mint);margin-left:auto;font-size:32px}
+.lane b{width:308px}
+.lane span{color:#bbd0e9}
+#outro code{display:block;background:#041415;border:2px solid #63fbdc80;border-radius:20px;font-size:40px;margin-top:48px;padding:20px 38px}
+#flash{position:absolute;inset:0;background:#d2fff7;opacity:0}
+#delta h2{font-size:87px;margin:28px 0 64px}
+#results{display:flex;align-items:center;gap:60px}
+.metric{width:510px;padding:44px 0;text-align:center}
+.metric strong{display:block;font-size:96px;line-height:1.22;letter-spacing:-.06em}
+.metric small{color:#cdd9ed}
+#revision{border-color:var(--mint);box-shadow:0 0 90px #61ffbf20}
+#revision strong,#arrow{color:var(--mint)}
+#arrow{font-size:98px}
+#delta p{margin-top:54px;font:500 31px Menlo;letter-spacing:0}
+#catalog p{font-size:34px;margin-top:24px}
+#compact h2{margin:18px 0 38px}
+#compact ul{margin:0;padding:0;list-style:none;width:1110px}
+#compact li{display:flex;align-items:center;padding:15px 0;gap:40px;border-bottom:1px solid #ffffff30}
+#compact code{font-size:35px;color:var(--mint);width:266px}
+#compact b{color:var(--sky)}
+#compact p{font-size:36px;margin-top:40px}
+</style>
+<main data-composition-id="launch" data-width="1600" data-height="900" data-start="0" data-duration="35.2">
+<div id="glow"></div><div id="grid"></div>
+<svg id="waves" viewBox="0 0 1600 900"><defs><linearGradient id="ink"><stop stop-color="#15ffc8"/><stop offset=".52" stop-color="#3fcafe"/><stop offset="1" stop-color="#ce80ff"/></linearGradient></defs></svg>
+<section id="intro"><div class="logo"></div><h1><span class="gradient">MCP</span>Safari</h1><p>Native Safari automation for AI agents.</p><small>Swift MCP server + Safari extension</small></section>
+<section id="map"><h2>Your logins. <em>Your rules.</em></h2>
+<div id="route"><div class="node box">Codex<span>or Claude Code</span></div><div class="wire"><b></b></div><div class="node box" id="center"><em>MCPSafari</em><span>Checks access</span></div><div class="wire"><b></b></div><div class="node box">Work profile<span>Already signed in</span></div></div>
+<p>Limit each agent to the sites and tabs you choose.</p></section>
+<section id="catalog"><div id="count"><div id="num"><div id="digits"></div></div><div><small>Default catalog</small><h3>Built-in MCP tools</h3></div></div><div id="matrix"></div><p>Compact mode groups the same tools under <em>21 names.</em></p></section>
+<section id="compact">
+<small>COMPACT CATALOG &nbsp; / &nbsp; EXAMPLES</small>
+<h2>18 tasks. <em>5 tool names.</em></h2>
+<ul>
+<li><code>navigate</code><b>→</b> Open URL · Back · Forward · Reload</li>
+<li><code>read_page</code><b>→</b> Tables · Links · Images · Metadata</li>
+<li><code>tabs</code><b>→</b> List · Create · Select · Close</li>
+<li><code>scroll</code><b>→</b> By distance · To position · To element</li>
+<li><code>screenshot</code><b>→</b> Page · Element · PDF</li>
+</ul>
+<p>Same operations as full mode. <em>10.2% less catalog JSON.</em></p>
+</section>
+<section id="delta"><small>SNAPSHOT REVISIONS</small><h2>One row changed. <em>Send one update.</em></h2>
+<div id="results"><div class="box metric"><small>Full snapshot</small><strong>118 KB</strong></div><div id="arrow">→</div><div class="box metric" id="revision"><small>Change only</small><strong>~164 B</strong></div></div>
+<p>2,000-node test &nbsp; / &nbsp; Snapshot JSON &nbsp; / &nbsp; <em>99.9% smaller</em></p></section>
+<section id="run"><small>TARGET BY ROLE AND NAME</small><h2>“Update the release note.”</h2>
+<div id="duo"><div class="box window"><nav><i></i><i></i><code>Agent · MCP calls</code></nav>
+<div id="cli"><div>› snapshot   Work / p0t5</div><div>✓ Found “Release note”</div><div>› type_text  "Ready to ship"</div><div>› click      Save</div><div>› read_network   PATCH /notes</div><div>✓ 200 OK    ·    Changes saved</div></div></div>
+<div class="box window" id="safari"><nav><i></i><i></i><code>releases.example</code></nav><div id="form"><h3>Safari extension</h3><label>Release note</label><div id="field"><span id="typed">Ready to ship</span></div><b id="save">Save</b><b id="saved">✓ Changes saved</b></div></div></div>
+<svg id="pointer" width="54" height="65" viewBox="0 0 46 54"><path d="M3 3L39 29L24 30L33 47L24 51L15 34L4 45Z" stroke="white" stroke-linejoin="round" stroke-width="4" fill="#10182b"/></svg></section>
+<section id="proof"><div class="ring">✓</div><div><h2>One click.</h2><h2>Two checks.</h2><p>HTTP 200 + visible confirmation</p></div></section>
+<section class="shot" id="upload"><article><small>FILE UPLOADS</small><h2>Drop it.<br><em>Verify it.</em></h2><code>Up to 512 MB per call</code></article><div class="box visual"><div id="file">PNG</div><div id="track"><b></b></div><em>✓ Preview verified</em></div></section>
+<section class="shot" id="resize"><article><small>RESPONSIVE TESTING</small><h2>Check your<br><em>breakpoints.</em></h2><code>Measure and restore</code></article><div class="box visual"><div id="sizes"><div></div><div></div><div></div></div><code>768 × 1024</code></div></section>
+<section class="shot" id="mock"><article><small>OPT-IN QA</small><h2>Simulate<br><em>an outage.</em></h2><code>Mock responses or delays</code></article><div class="box visual"><strong id="error">503</strong><span>Service unavailable</span><b id="retry">Retry</b></div></section>
+<section class="shot" id="export"><article><small>FULL-PAGE CAPTURE</small><h2>Save the<br><em>evidence.</em></h2><code>PNG &nbsp; / &nbsp; Visual PDF</code></article><div class="visual"><div id="pages"><div></div><div></div><div>QA report<b></b><span>503 &nbsp; / &nbsp; Retry</span></div></div></div></section>
+<section id="agents"><small>PARALLEL WORKFLOWS</small><h2>Multiple agents. <em>One Safari.</em></h2>
+<div class="box lane"><b>Claude Code</b><span>Extract prices</span><code>p0t5 &nbsp; ✓</code></div>
+<div class="box lane"><b>Codex</b><span>Test checkout</span><code>p0t8 &nbsp; ✓</code></div>
+<div class="box lane"><b>Claude Desktop</b><span>Summarize orders</span><code>p0t9 &nbsp; ✓</code></div>
+<p>Give each agent its own tabs or window.</p></section>
+<section id="outro"><div class="logo"></div><h1><span class="gradient">MCP</span>Safari</h1><p>One Homebrew cask. No Node.js required.</p><code><em>›</em> brew install --cask mcpsafari</code></section>
+<div id="flash"></div></main>
+<script>
+const tools = 'status tabs_context tabs_create close_tab select_tab navigate snapshot read_page find click type_text form_input select_option scroll press_key hover drag upload_file drop_file handle_dialog screenshot javascript_tool read_console read_network clear_cookies resize_window wait run_steps'
+document.querySelector('#matrix').innerHTML = tools.split(' ').map(tool=>'<div>'+tool+'</div>').join('')
+const waves = document.querySelector('#waves')
+for(let i=0;i<26;i++){
+  const path = document.createElementNS('http://www.w3.org/2000/svg','path')
+  path.setAttribute('d','M-320 '+(760-i*20)+' C300 '+(1020-i*27)+' 520 '+(470+i*30)+' 1020 '+(785-i*3)+' S1600 '+(250+i*20)+' 2100 300')
+  path.setAttribute('fill','none')
+  path.setAttribute('stroke','url(#ink)')
+  path.setAttribute('stroke-width',i%6===0?'2':'1')
+  path.setAttribute('opacity',.48-i*.013)
+  waves.append(path)
+}
+const tl = gsap.timeline({paused:true, defaults:{ease:'power3.out',duration:.4}})
+window.__timelines = {launch:tl}
+document.querySelector('#digits').innerHTML = Array.from({length:29},(_,i)=>'<span>'+i+'</span>').join('')
+tl.to('#digits',{y:-28*180,ease:'steps(28)',duration:.8},5)
+const cuts = [0,2.6,5,7.6,12.08,16.08,20.78,22.08,23.58,25.08,26.58,28.08,31.48]
+document.querySelectorAll('section').forEach((scene,i)=>{
+  const t = cuts[i], next = cuts[i+1]
+  if(i) tl.set(scene,{autoAlpha:1},t)
+  if(next) tl.set(scene,{autoAlpha:0},next)
+  if(scene.classList.contains('shot')){
+    tl.from(scene.querySelector('article'),{x:-160,opacity:0,duration:.28},t)
+      .from(scene.querySelector('.visual'),{rotationY:-42,x:310,scale:.76,duration:.42},t)
+      .to(scene,{x:75,opacity:0,duration:.12,ease:'power2.in'},next-.12)
+  }
+})
+for(const t of [2.6,5,7.6,12.08,16.08,22.08,28.08,31.48]){
+  tl.fromTo('#flash',{opacity:.54},{opacity:0,duration:.28,immediateRender:false},t)
+}
+tl.to('#glow',{rotation:160,duration:35.2,ease:'none'},0)
+  .to('#waves',{x:-220,y:-85,rotation:-6,duration:8.8,repeat:3,yoyo:true,ease:'sine.inOut'},0)
+  .to('#waves',{opacity:.2},2.4).to('#waves',{opacity:.9},31.48)
+  .from('#intro .logo',{scale:1.25,rotation:-23,duration:.62},0)
+  .from('#intro h1',{scale:.74,opacity:.92,duration:.52},.12)
+  .from('#intro p,#intro small',{y:50,opacity:0,stagger:.23},.42)
+  .to('#intro',{scale:1.08,duration:1.35,ease:'none'},1)
+  .to('#intro',{scale:1.55,opacity:0,duration:.25,ease:'power2.in'},2.35)
+  .from('#map h2',{y:-60,opacity:0},2.6)
+  .from('.node',{scale:.58,y:42,opacity:0,stagger:.3,ease:'back.out(1.4)'},2.64)
+  .from('.wire',{scaleX:0,stagger:.3},2.8)
+  .to('.wire b',{x:109,repeat:3,duration:.36,stagger:.24,ease:'none'},3)
+  .from('#map p',{y:50,opacity:0},3.48)
+  .to('#map',{y:-180,opacity:0,ease:'power2.in',duration:.25},4.75)
+  .from('#count',{scale:1.45},5)
+
+  .from('#matrix div',{y:58,rotationX:-55,opacity:0,stagger:.025,duration:.37},5.03)
+  .to('#matrix div',{backgroundColor:'#12534d',stagger:.019,yoyo:true,repeat:1,duration:.28},6.08)
+  .to('#catalog',{scale:.7,opacity:0,duration:.23,ease:'power2.in'},7.37)
+  .from('#compact h2',{scale:.77},7.6)
+  .from('#compact li',{x:-120,opacity:0,stagger:.16,duration:.36},7.76)
+  .from('#compact p',{y:30,opacity:0},8.94)
+  .to('#compact',{scale:1.2,opacity:0,duration:.2,ease:'power2.in'},11.88)
+  .from('#delta h2',{y:48,opacity:0},12.08)
+  .from('#results .metric:first-child',{x:-140,opacity:0},12.26)
+  .from('#arrow',{scale:0},12.6)
+  .from('#revision',{scale:1.46,opacity:0,ease:'back.out(1.7)'},12.83)
+  .from('#delta p',{opacity:0,y:24},13.25)
+  .to('#delta',{y:-95,opacity:0,duration:.2,ease:'power2.in'},15.88)
+  .from('#run h2',{clipPath:'inset(0 100% 0 0)',ease:'steps(24)',duration:.68},16.08)
+  .from('.window',{y:100,scale:.9,opacity:0,stagger:.12},16.26)
+  .from('#typed',{clipPath:'inset(0 100% 0 0)',duration:.76,ease:'steps(14)'},17.58)
+  .fromTo('#pointer',{x:303,y:-126,opacity:0},{x:0,y:0,opacity:1,duration:.56},18.2)
+  .to('#save',{scale:.86,duration:.12,yoyo:true,repeat:1},18.76)
+  .to('#pointer',{opacity:0},19.02)
+  .from('#saved',{opacity:0},19.32)
+  .to('#duo',{scale:1.07,duration:.8},19.6)
+  .from('#proof .ring',{scale:2.5,rotation:-36,duration:.32},20.78)
+  .from('#proof h2',{y:55,opacity:0,stagger:.24,duration:.28},20.84)
+  .from('#file',{y:-400,rotation:26,ease:'back.out(1.6)',duration:.6},22.08)
+  .from('#track b',{scaleX:0,duration:.52},22.4)
+  .from('#upload .visual em',{y:20,opacity:0},22.69)
+  .to('#sizes',{width:248,duration:.69,ease:'power3.inOut'},23.74)
+  .from('#resize .visual code',{opacity:0},24.16)
+  .from('#error',{scale:.1,rotation:12,ease:'back.out(2)'},25.18)
+  .from('#retry',{scale:.7,opacity:0},25.53)
+  .from('#pages',{rotation:28,y:130},26.58)
+  .to('#pages div:first-child',{rotation:-18,x:-40,duration:.55},26.83)
+  .to('#pages div:nth-child(2)',{rotation:17,x:40,duration:.55},26.83)
+  .from('#agents h2',{scale:.78},28.08)
+  .from('.lane',{x:-220,opacity:0,stagger:.19},28.28)
+  .from('.lane code',{opacity:0,stagger:.17},28.81)
+  .from('#agents p',{y:30,opacity:0},29.39)
+  .to('#agents',{opacity:0,scale:1.4,duration:.22,ease:'power2.in'},31.26)
+  .from('#outro .logo',{scale:2.6,rotation:-20,duration:.55},31.48)
+  .from('#outro h1,#outro p',{y:36,opacity:0,stagger:.16},31.56)
+  .from('#outro code',{clipPath:'inset(0 100% 0 0)',duration:.65,ease:'steps(32)'},32.28)
+  .to('#outro',{scale:1.05,duration:2,ease:'none'},33.2)
+document.querySelectorAll('#cli div').forEach((line,i)=>{
+  tl.from(line,{clipPath:'inset(0 100% 0 0)',duration:.34,ease:'steps(28)'},[16.63,17,17.4,18.42,19,19.5][i])
+})
+</script>

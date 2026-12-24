@@ -1,0 +1,554 @@
+{
+  "full": {
+    "server": {
+      "name": "mcp-safari",
+      "version": "0.7.0"
+    },
+    "runs": [
+      {
+        "initializeMs": 11.751459096558392,
+        "readyMs": 21.2548749987036,
+        "tools": 28,
+        "catalogBytes": 54990,
+        "cpuMs": 23.053,
+        "peakMiB": 18.703125
+      },
+      {
+        "initializeMs": 11.588333058170974,
+        "readyMs": 19.765583099797368,
+        "tools": 28,
+        "catalogBytes": 54990,
+        "cpuMs": 23.287,
+        "peakMiB": 18.484375
+      },
+      {
+        "initializeMs": 11.001416016370058,
+        "readyMs": 18.836915958672762,
+        "tools": 28,
+        "catalogBytes": 54990,
+        "cpuMs": 21.897999999999996,
+        "peakMiB": 18.515625
+      },
+      {
+        "initializeMs": 11.318542063236237,
+        "readyMs": 19.495709100738168,
+        "tools": 28,
+        "catalogBytes": 54990,
+        "cpuMs": 22.548,
+        "peakMiB": 18.4375
+      },
+      {
+        "initializeMs": 11.095792055130005,
+        "readyMs": 19.008542061783373,
+        "tools": 28,
+        "catalogBytes": 54990,
+        "cpuMs": 22.015,
+        "peakMiB": 18.515625
+      },
+      {
+        "initializeMs": 10.461625060997903,
+        "readyMs": 18.43537506647408,
+        "tools": 28,
+        "catalogBytes": 54990,
+        "cpuMs": 21.517,
+        "peakMiB": 18.484375
+      },
+      {
+        "initializeMs": 11.291707982309163,
+        "readyMs": 19.23774997703731,
+        "tools": 28,
+        "catalogBytes": 54990,
+        "cpuMs": 21.612,
+        "peakMiB": 18.40625
+      },
+      {
+        "initializeMs": 10.676999925635755,
+        "readyMs": 18.689624965190887,
+        "tools": 28,
+        "catalogBytes": 54990,
+        "cpuMs": 21.563,
+        "peakMiB": 18.421875
+      },
+      {
+        "initializeMs": 10.492792003788054,
+        "readyMs": 18.461541971191764,
+        "tools": 28,
+        "catalogBytes": 54990,
+        "cpuMs": 21.336000000000002,
+        "peakMiB": 18.4375
+      },
+      {
+        "initializeMs": 10.802665958181024,
+        "readyMs": 18.93120806198567,
+        "tools": 28,
+        "catalogBytes": 54990,
+        "cpuMs": 22.268,
+        "peakMiB": 18.53125
+      },
+      {
+        "initializeMs": 11.031874921172857,
+        "readyMs": 19.12229193840176,
+        "tools": 28,
+        "catalogBytes": 54990,
+        "cpuMs": 22.225,
+        "peakMiB": 18.453125
+      },
+      {
+        "initializeMs": 11.179458000697196,
+        "readyMs": 19.380916957743466,
+        "tools": 28,
+        "catalogBytes": 54990,
+        "cpuMs": 22.678,
+        "peakMiB": 18.65625
+      },
+      {
+        "initializeMs": 11.377749964594841,
+        "readyMs": 19.26037494558841,
+        "tools": 28,
+        "catalogBytes": 54990,
+        "cpuMs": 22.098,
+        "peakMiB": 18.46875
+      },
+      {
+        "initializeMs": 11.263334075920284,
+        "readyMs": 19.374625058844686,
+        "tools": 28,
+        "catalogBytes": 54990,
+        "cpuMs": 22.636,
+        "peakMiB": 18.734375
+      },
+      {
+        "initializeMs": 11.294124997220933,
+        "readyMs": 19.08691704738885,
+        "tools": 28,
+        "catalogBytes": 54990,
+        "cpuMs": 22.666999999999998,
+        "peakMiB": 18.59375
+      },
+      {
+        "initializeMs": 11.041249963454902,
+        "readyMs": 19.350250018760562,
+        "tools": 28,
+        "catalogBytes": 54990,
+        "cpuMs": 22.799,
+        "peakMiB": 18.578125
+      },
+      {
+        "initializeMs": 10.90670796111226,
+        "readyMs": 18.736875033937395,
+        "tools": 28,
+        "catalogBytes": 54990,
+        "cpuMs": 21.573999999999998,
+        "peakMiB": 18.453125
+      },
+      {
+        "initializeMs": 10.972250020131469,
+        "readyMs": 18.888792023062706,
+        "tools": 28,
+        "catalogBytes": 54990,
+        "cpuMs": 22.479,
+        "peakMiB": 18.5625
+      },
+      {
+        "initializeMs": 11.602165992371738,
+        "readyMs": 19.659540965221822,
+        "tools": 28,
+        "catalogBytes": 54990,
+        "cpuMs": 22.964,
+        "peakMiB": 18.5
+      },
+      {
+        "initializeMs": 11.674167006276548,
+        "readyMs": 19.64691700413823,
+        "tools": 28,
+        "catalogBytes": 54990,
+        "cpuMs": 23.346,
+        "peakMiB": 18.609375
+      }
+    ],
+    "readyMs": {
+      "median": 19.180020957719535,
+      "p95": 19.765583099797368
+    },
+    "initializeMs": {
+      "median": 11.1376250279136,
+      "p95": 11.674167006276548
+    },
+    "cpuMs": {
+      "median": 22.3735,
+      "p95": 23.287
+    },
+    "peakMiB": {
+      "median": 18.5078125,
+      "p95": 18.703125
+    }
+  },
+  "core": {
+    "server": {
+      "name": "mcp-safari",
+      "version": "0.7.0"
+    },
+    "runs": [
+      {
+        "initializeMs": 11.320749996230006,
+        "readyMs": 16.6195830097422,
+        "tools": 17,
+        "catalogBytes": 33602,
+        "cpuMs": 20.660999999999998,
+        "peakMiB": 18.328125
+      },
+      {
+        "initializeMs": 11.624292004853487,
+        "readyMs": 16.73079200554639,
+        "tools": 17,
+        "catalogBytes": 33602,
+        "cpuMs": 20.258,
+        "peakMiB": 18.265625
+      },
+      {
+        "initializeMs": 11.569667025469244,
+        "readyMs": 16.513791983015835,
+        "tools": 17,
+        "catalogBytes": 33602,
+        "cpuMs": 20.443999999999996,
+        "peakMiB": 18.28125
+      },
+      {
+        "initializeMs": 11.258917045779526,
+        "readyMs": 16.68920903466642,
+        "tools": 17,
+        "catalogBytes": 33602,
+        "cpuMs": 20.129,
+        "peakMiB": 18.265625
+      },
+      {
+        "initializeMs": 10.911207995377481,
+        "readyMs": 16.182499937713146,
+        "tools": 17,
+        "catalogBytes": 33602,
+        "cpuMs": 19.348999999999997,
+        "peakMiB": 18.28125
+      },
+      {
+        "initializeMs": 10.7224159874022,
+        "readyMs": 15.884833061136305,
+        "tools": 17,
+        "catalogBytes": 33602,
+        "cpuMs": 18.901999999999997,
+        "peakMiB": 18.1875
+      },
+      {
+        "initializeMs": 10.79495798330754,
+        "readyMs": 15.689624939113855,
+        "tools": 17,
+        "catalogBytes": 33602,
+        "cpuMs": 18.569,
+        "peakMiB": 18.234375
+      },
+      {
+        "initializeMs": 10.976208955980837,
+        "readyMs": 16.31733402609825,
+        "tools": 17,
+        "catalogBytes": 33602,
+        "cpuMs": 19.552999999999997,
+        "peakMiB": 18.265625
+      },
+      {
+        "initializeMs": 10.930082993581891,
+        "readyMs": 15.804499969817698,
+        "tools": 17,
+        "catalogBytes": 33602,
+        "cpuMs": 18.631999999999998,
+        "peakMiB": 18.203125
+      },
+      {
+        "initializeMs": 10.907000047154725,
+        "readyMs": 15.957082970999181,
+        "tools": 17,
+        "catalogBytes": 33602,
+        "cpuMs": 18.814999999999998,
+        "peakMiB": 18.1875
+      },
+      {
+        "initializeMs": 10.608125012367964,
+        "readyMs": 15.817582956515253,
+        "tools": 17,
+        "catalogBytes": 33602,
+        "cpuMs": 19.257,
+        "peakMiB": 18.25
+      },
+      {
+        "initializeMs": 10.958749917335808,
+        "readyMs": 16.124874935485423,
+        "tools": 17,
+        "catalogBytes": 33602,
+        "cpuMs": 19.487,
+        "peakMiB": 18.25
+      },
+      {
+        "initializeMs": 11.731958016753197,
+        "readyMs": 16.835125046782196,
+        "tools": 17,
+        "catalogBytes": 33602,
+        "cpuMs": 20.014,
+        "peakMiB": 18.375
+      },
+      {
+        "initializeMs": 11.977375019341707,
+        "readyMs": 17.03008299227804,
+        "tools": 17,
+        "catalogBytes": 33602,
+        "cpuMs": 19.776,
+        "peakMiB": 18.1875
+      },
+      {
+        "initializeMs": 11.702708899974823,
+        "readyMs": 16.814125003293157,
+        "tools": 17,
+        "catalogBytes": 33602,
+        "cpuMs": 20.151,
+        "peakMiB": 18.265625
+      },
+      {
+        "initializeMs": 11.429624981246889,
+        "readyMs": 16.49216702207923,
+        "tools": 17,
+        "catalogBytes": 33602,
+        "cpuMs": 19.459999999999997,
+        "peakMiB": 18.21875
+      },
+      {
+        "initializeMs": 11.311500100418925,
+        "readyMs": 16.25345810316503,
+        "tools": 17,
+        "catalogBytes": 33602,
+        "cpuMs": 18.886,
+        "peakMiB": 18.234375
+      },
+      {
+        "initializeMs": 12.053916929289699,
+        "readyMs": 17.067041946575046,
+        "tools": 17,
+        "catalogBytes": 33602,
+        "cpuMs": 20.433,
+        "peakMiB": 18.40625
+      },
+      {
+        "initializeMs": 11.50029106065631,
+        "readyMs": 16.757291043177247,
+        "tools": 17,
+        "catalogBytes": 33602,
+        "cpuMs": 20.298000000000002,
+        "peakMiB": 18.359375
+      },
+      {
+        "initializeMs": 11.052499990910292,
+        "readyMs": 16.08741597738117,
+        "tools": 17,
+        "catalogBytes": 33602,
+        "cpuMs": 19.219,
+        "peakMiB": 18.234375
+      }
+    ],
+    "readyMs": {
+      "median": 16.40475052408874,
+      "p95": 17.03008299227804
+    },
+    "initializeMs": {
+      "median": 11.285208573099226,
+      "p95": 11.977375019341707
+    },
+    "cpuMs": {
+      "median": 19.519999999999996,
+      "p95": 20.443999999999996
+    },
+    "peakMiB": {
+      "median": 18.2578125,
+      "p95": 18.375
+    }
+  },
+  "compact": {
+    "server": {
+      "name": "mcp-safari",
+      "version": "0.7.0"
+    },
+    "runs": [
+      {
+        "initializeMs": 12.043500086292624,
+        "readyMs": 19.915167009457946,
+        "tools": 21,
+        "catalogBytes": 49389,
+        "cpuMs": 23.63,
+        "peakMiB": 18.625
+      },
+      {
+        "initializeMs": 11.691916966810822,
+        "readyMs": 19.472207990475,
+        "tools": 21,
+        "catalogBytes": 49389,
+        "cpuMs": 22.622999999999998,
+        "peakMiB": 18.609375
+      },
+      {
+        "initializeMs": 11.651124921627343,
+        "readyMs": 19.6249169530347,
+        "tools": 21,
+        "catalogBytes": 49389,
+        "cpuMs": 22.59,
+        "peakMiB": 18.5
+      },
+      {
+        "initializeMs": 11.586291948333383,
+        "readyMs": 19.485375029034913,
+        "tools": 21,
+        "catalogBytes": 49389,
+        "cpuMs": 22.535999999999998,
+        "peakMiB": 18.53125
+      },
+      {
+        "initializeMs": 10.872457991354167,
+        "readyMs": 18.502707942388952,
+        "tools": 21,
+        "catalogBytes": 49389,
+        "cpuMs": 21.1,
+        "peakMiB": 18.453125
+      },
+      {
+        "initializeMs": 11.224000016227365,
+        "readyMs": 18.80733296275139,
+        "tools": 21,
+        "catalogBytes": 49389,
+        "cpuMs": 21.392,
+        "peakMiB": 18.40625
+      },
+      {
+        "initializeMs": 10.849041980691254,
+        "readyMs": 18.88541702646762,
+        "tools": 21,
+        "catalogBytes": 49389,
+        "cpuMs": 22.133999999999997,
+        "peakMiB": 18.546875
+      },
+      {
+        "initializeMs": 11.107582948170602,
+        "readyMs": 19.04312497936189,
+        "tools": 21,
+        "catalogBytes": 49389,
+        "cpuMs": 22.032999999999998,
+        "peakMiB": 18.421875
+      },
+      {
+        "initializeMs": 11.286333086900413,
+        "readyMs": 19.23591608647257,
+        "tools": 21,
+        "catalogBytes": 49389,
+        "cpuMs": 22.352999999999998,
+        "peakMiB": 18.5
+      },
+      {
+        "initializeMs": 11.15783303976059,
+        "readyMs": 19.119458040222526,
+        "tools": 21,
+        "catalogBytes": 49389,
+        "cpuMs": 22.122,
+        "peakMiB": 18.390625
+      },
+      {
+        "initializeMs": 11.179374996572733,
+        "readyMs": 18.794208066537976,
+        "tools": 21,
+        "catalogBytes": 49389,
+        "cpuMs": 21.578,
+        "peakMiB": 18.390625
+      },
+      {
+        "initializeMs": 11.089707957580686,
+        "readyMs": 19.138333038426936,
+        "tools": 21,
+        "catalogBytes": 49389,
+        "cpuMs": 22.122,
+        "peakMiB": 18.40625
+      },
+      {
+        "initializeMs": 11.38304197229445,
+        "readyMs": 19.538082997314632,
+        "tools": 21,
+        "catalogBytes": 49389,
+        "cpuMs": 22.881,
+        "peakMiB": 18.609375
+      },
+      {
+        "initializeMs": 11.207957984879613,
+        "readyMs": 19.124250044114888,
+        "tools": 21,
+        "catalogBytes": 49389,
+        "cpuMs": 22.465,
+        "peakMiB": 18.390625
+      },
+      {
+        "initializeMs": 11.665625032037497,
+        "readyMs": 19.29800002835691,
+        "tools": 21,
+        "catalogBytes": 49389,
+        "cpuMs": 22.614999999999995,
+        "peakMiB": 18.546875
+      },
+      {
+        "initializeMs": 10.866541066206992,
+        "readyMs": 18.858041032217443,
+        "tools": 21,
+        "catalogBytes": 49389,
+        "cpuMs": 22.151999999999997,
+        "peakMiB": 18.421875
+      },
+      {
+        "initializeMs": 10.96083305310458,
+        "readyMs": 18.818375072441995,
+        "tools": 21,
+        "catalogBytes": 49389,
+        "cpuMs": 22.029,
+        "peakMiB": 18.46875
+      },
+      {
+        "initializeMs": 10.935875005088747,
+        "readyMs": 18.86841596569866,
+        "tools": 21,
+        "catalogBytes": 49389,
+        "cpuMs": 21.374,
+        "peakMiB": 18.421875
+      },
+      {
+        "initializeMs": 11.463916976936162,
+        "readyMs": 19.23866698052734,
+        "tools": 21,
+        "catalogBytes": 49389,
+        "cpuMs": 22.565999999999995,
+        "peakMiB": 18.53125
+      },
+      {
+        "initializeMs": 11.750624980777502,
+        "readyMs": 19.70883400645107,
+        "tools": 21,
+        "catalogBytes": 49389,
+        "cpuMs": 22.878000000000004,
+        "peakMiB": 18.640625
+      }
+    ],
+    "readyMs": {
+      "median": 19.13129154127091,
+      "p95": 19.70883400645107
+    },
+    "initializeMs": {
+      "median": 11.215979000553489,
+      "p95": 11.750624980777502
+    },
+    "cpuMs": {
+      "median": 22.252499999999998,
+      "p95": 22.881
+    },
+    "peakMiB": {
+      "median": 18.484375,
+      "p95": 18.625
+    }
+  }
+}

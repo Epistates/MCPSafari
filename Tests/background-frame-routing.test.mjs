@@ -905,7 +905,7 @@ test("large changes can reset to a smaller complete tree and the next revision c
     assert.equal(small.changes[0].fields.text, "updated");
 });
 
-test("one changed row in 2000 nodes costs under 30 percent of a complete revision", () => {
+test("one changed row in 2000 nodes costs under 30 percent of a complete revision", (t) => {
     const { call } = loadBackground({ respond: () => ok(null) });
     const tree = { uid: "root", children: Array.from({ length: 1999 }, (_, i) =>
         ({ uid: "item" + i, role: "row", text: "Pending order " + i })) };
@@ -916,7 +916,10 @@ test("one changed row in 2000 nodes costs under 30 percent of a complete revisio
     assert.equal(delta.changes.length, 1);
     assert.equal(delta.changes[0].op, "update");
     assert.equal(delta.changes[0].uid, "item1250");
-    assert.ok(Buffer.byteLength(JSON.stringify(delta)) < 0.3 * Buffer.byteLength(JSON.stringify(baseline)));
+    const fullBytes = Buffer.byteLength(JSON.stringify(read("new")));
+    const updateBytes = Buffer.byteLength(JSON.stringify(delta));
+    t.diagnostic(`Snapshot JSON for the updated page — full ${fullBytes} bytes, revision ${updateBytes} bytes`);
+    assert.ok(updateBytes < 0.3 * fullBytes);
 });
 
 test("strict actions use one frame, including UID frames, and the shortest deadline", async () => {

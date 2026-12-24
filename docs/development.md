@@ -141,9 +141,38 @@ The release workflow assumes three settings that live in GitHub, not in the repo
 
 The checks that read `origin` (an unused version, a release commit on `main`) do so without credentials, which works while the repository is public.
 
+## Measure context size
+
+The [startup samples](benchmarks/repeat.json) include the UTF-8 byte length of the compact JSON encoding of the MCP `tools/list` array. Switching from full to compact preserved the available operations and reduced the tool names from 28 to 21 and the JSON from 54,990 to 49,389 bytes. Core used 33,602 bytes for a smaller set of 17 tools. These are MCPSafari configurations. The figures exclude client framing, caching and model-specific tokenization.
+
+For a separate measure of repeated page reads, run this [extension test](../Tests/background-frame-routing.test.mjs) from the repository root.
+
+```sh
+node --test --test-name-pattern="one changed row" Tests/background-frame-routing.test.mjs
+```
+
+The test builds a synthetic root with 1,999 order rows, takes a baseline, changes order 1250 to shipped and compares two ways of returning the updated state. In a sample run the new full snapshot used 117,802 bytes and the single update used 164 bytes, about 99.9% less. The diagnostic measures the extension’s snapshot JSON only. Revision IDs vary in length. The initial snapshot is still required, and [a reset can return another full tree](tools.md#scoped-reads-and-revisions). Pages with many changes can see smaller savings.
+
 ## Compare MCP servers
 
-The [comparison harness](../.github/scripts/compare_safari.py) starts a fresh stdio process for each sample. Build the release CLI first. Point the harness at a trusted safari-mcp checkout with its runtime dependencies installed. The default run uses temporary homes, distinct loopback ports and no browser tool calls.
+The [comparison harness](../.github/scripts/compare_safari.py) starts a fresh stdio process for each sample. To measure MCPSafari alone, run these commands from the repository root. No other MCP server or Safari session is needed.
+
+```sh
+swift build --package-path MCPServer -c release
+python3 .github/scripts/compare_safari.py --runs 20
+```
+
+On an Apple M4 Max running macOS 27.2.1 with Swift 6.4.2, release build `f35a38d` returned these times from launch through the first tool listing. Each run rotated the order of the catalogs and used 20 processes per catalog. The [first run](benchmarks/first.json) used a local copy of the harness with the reference command removed. The [repeat](benchmarks/repeat.json) used the optional-reference version above.
+
+| Catalog | Tools | First median / p95 | Repeat median / p95 |
+| --- | ---: | ---: | ---: |
+| Full | 28 | 20.6 / 22.1 ms | 19.2 / 19.8 ms |
+| Compact | 21 | 20.1 / 22.2 ms | 19.1 / 19.7 ms |
+| Core | 17 | 17.2 / 19.2 ms | 16.4 / 17.0 ms |
+
+The first full launch took 312.6 ms and is included in the samples. Fresh processes can still benefit from OS caches. These numbers describe this machine and exclude browser work. No other server was measured.
+
+For a side-by-side run, supply a trusted safari-mcp checkout with its runtime dependencies installed. The default run uses temporary homes, distinct loopback ports and no browser tool calls. It still starts each server and its startup helpers.
 
 ```sh
 python3 .github/scripts/compare_safari.py ../reference/safari-mcp --runs 20
