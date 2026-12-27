@@ -349,7 +349,7 @@ enum DeveloperTools {
                         guard bytes <= 32768 else { throw Invalid("Combined mock responses exceed 32768 bytes") }
                     }
                 } else {
-                    _ = try validateMock(args.filter { extras.contains($0.key) })
+                    _ = try validateMock(args.filter { $0.key != "seconds" && extras.contains($0.key) })
                 }
                 return
             case "delay":

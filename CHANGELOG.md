@@ -10,7 +10,11 @@
 ### Changed
 - Install MCPSafari with `brew install --cask mcpsafari`. Thanks to [@dergachoff](https://github.com/dergachoff) for [adding the official Homebrew cask](https://github.com/Homebrew/homebrew-cask/pull/312735) and [@duc-mt](https://github.com/duc-mt) for [updating the installation guide](https://github.com/Epistates/MCPSafari/pull/210).
 
+### Security
+- The HTTP daemon now enforces `MCP_SAFARI_BROWSER_PROFILE` for every session and honors tool, activity and audit settings. In 0.7.0 the daemon ignored the profile restriction. Thanks to Makoto Takekawa ([@kuroringo](https://github.com/kuroringo)) for reporting this privately.
+
 ### Fixed
+- `page_fixture` accepts a top-level `seconds` value for a single mock route as well as a `routes` array. Thanks to Makoto Takekawa for reporting this.
 - `read_page` text includes slotted content when a component wraps its slot in another element, as in `<div><slot></slot></div>`. Pages whose app shell does this, such as Reddit, could read as nearly empty.
 - `read_page` ignores indentation between empty component blocks without collapsing blank lines in preformatted text.
 

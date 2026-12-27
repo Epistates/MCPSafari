@@ -78,6 +78,34 @@ struct LaunchProfileTests {
 }
 
 extension LaunchProfileTests {
+    @Test func daemonKeepsRestrictionsWithoutInheritingExtraCapabilities() throws {
+        let env = ["MCP_SAFARI_BROWSER_PROFILE": "default", "MCP_SAFARI_TOOLS": "status,tabs_create",
+                   "MCP_SAFARI_INACTIVE": "1", "MCP_SAFARI_AUDIT": "1", "MCP_SAFARI_MODE": "personal",
+                   "MCP_SAFARI_DEV": "1", "MCP_SAFARI_CATALOG": "full", "MCP_SAFARI_APPLE": "1",
+                   "MCP_SAFARI_HTTP_TOKEN": "private", "MCP_SAFARI_ORIGINS": "https://other.example"]
+        guard case let .daemon(_, settings) = try parseCommand(
+            arguments: ["daemon", "0", "https://one.example"], environment: env
+        ) else {
+            Issue.record("Expected a daemon command")
+            return
+        }
+        let policy = try ClientPolicy(environment: settings)
+        #expect(settings[SafariProfileAliases.restrictionVariable] == "default")
+        #expect(settings["MCP_SAFARI_HTTP_TOKEN"] == nil)
+        #expect(policy.mode == .owned && policy.catalog == .core)
+        #expect(policy.origins == ["https://one.example"])
+        #expect(policy.allowed == ["status", "tabs_create"])
+        #expect(policy.requireHidden && policy.audit)
+        #expect(!policy.development && !policy.appleEnabled)
+        for invalid in [["MCP_SAFARI_TOOLS": "typo"], ["MCP_SAFARI_INACTIVE": "true"],
+                        ["MCP_SAFARI_BACKGROUND_ONLY": "1"], ["MCP_SAFARI_AUDIT": "yes"],
+                        ["MCP_SAFARI_AUDIT_DIR": "relative"]] {
+            #expect(throws: SafariMCPServer.ToolInputError.self) {
+                try parseCommand(arguments: ["daemon", "0", "https://one.example"], environment: invalid)
+            }
+        }
+    }
+
     @Test func setupAndDaemonShareARestrictedPolicy() throws {
         let origins = ["https://one.example", "http://127.0.0.1:8080"]
         let inherited = ["MCP_SAFARI_MODE": "personal", "MCP_SAFARI_APPLE": "1"]

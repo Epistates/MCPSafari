@@ -12,6 +12,32 @@ struct SafariProfileAliasTests {
     private let work = "55ED91AD-6A89-43C6-8995-F1A8DA7B7B91"
     private let home = "E1C98F08-F030-4604-B8CF-679301370867"
 
+    @Test func daemonPinsAliasesBeforeAcceptingSessions() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = SafariProfileAliases(root: root)
+        let token = String(repeating: "t", count: 32)
+        func daemon(_ value: String?) throws -> HTTPDaemon {
+            var environment: [String: String] = [:]
+            environment[SafariProfileAliases.restrictionVariable] = value
+            guard case let .daemon(_, settings) = try parseCommand(
+                arguments: ["daemon", "0", "https://test.example"], environment: environment
+            ) else { throw CLIError(description: "Expected daemon settings") }
+            return try HTTPDaemon(settings: settings, token: token, aliases: store)
+        }
+        #expect(try await daemon(nil).restrictedProfileID == nil)
+        #expect(try await daemon(work).restrictedProfileID == work)
+        #expect(try await daemon("default").restrictedProfileID == "default")
+        for invalid in ["", "  ", "missing"] {
+            #expect(throws: CLIError.self) { try daemon(invalid) }
+        }
+        _ = try store.run(.alias(id: work, name: "agent"))
+        let running = try daemon(" agent ")
+        _ = try store.run(.remove("agent"))
+        _ = try store.run(.alias(id: home, name: "agent"))
+        #expect(await running.restrictedProfileID == work)
+        #expect(try await daemon("agent").restrictedProfileID == home)
+    }
+
     // MARK: - Names
 
     @Test func theCommandLineTakesAnIDAndAName() throws {

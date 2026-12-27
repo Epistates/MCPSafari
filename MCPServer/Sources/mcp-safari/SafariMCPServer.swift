@@ -39,15 +39,14 @@ actor SafariMCPServer {
         connectGraceTimeout: Duration = WebSocketBridge.defaultConnectGraceTimeout,
         discoveryWindow: Duration = WebSocketBridge.defaultDiscoveryWindow,
         instance: InstanceIdentity = InstanceIdentity(),
+        pinnedProfileID: String? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws {
         self.policy = try ClientPolicy(environment: environment)
         self.logger = logger
         // Settled once, so renaming a profile cannot move a running server to
         // another one. A name nobody has given stops the launch.
-        let restriction = try environment[SafariProfileAliases.restrictionVariable].map { text in
-            try SafariProfileAliases().resolve(text.trimmingCharacters(in: .whitespaces))
-        }
+        let restriction = try pinnedProfileID ?? SafariProfileAliases().launchRestriction(in: environment)
         self.bridge = try WebSocketBridge(
             port: port,
             portCount: portCount,

@@ -91,7 +91,7 @@ Network rules match same-origin calls through the document's `window.fetch`. Del
 
 Speed simulation adds up to five seconds before delivering a same-origin fetch response, based on its declared Content-Length when available. The bytes travel at normal speed. Subresources, workers, cached references, synchronous XHR and other frames can bypass fixtures. These results cannot establish network isolation. For real requests, use `read_network` with `"after":"latest"` before an action, then read from the returned cursor. Same-origin fetch and XHR entries can include `responseKind` (json, html, text or image) and `contentLength` in bytes. Neither field returns free-form header values.
 
-The test page can see, replace or misreport an override. It lasts 60 seconds by default, up to 300 seconds. Browser timers can be suspended. Navigation to a new document installs no override.
+The test page can see, replace or misreport an override. It lasts 60 seconds by default. Set `seconds` to an integer from 1 to 300 on the fixture itself, whether you supply a single mock path or a `routes` array. All routes share that lifetime. Browser timers can be suspended. Navigation to a new document installs no override.
 
 ### Mock requests
 

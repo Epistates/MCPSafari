@@ -44,8 +44,17 @@ func parseCommand(
         guard !origins.isEmpty, origins.allSatisfy({ !$0.contains(",") }) else {
             throw CLIError(description: "Supply one or more exact origins, for example https://example.org.")
         }
-        let settings = ["MCP_SAFARI_MODE": "owned", "MCP_SAFARI_ORIGINS": origins.joined(separator: ","),
+        var settings = ["MCP_SAFARI_MODE": "owned", "MCP_SAFARI_ORIGINS": origins.joined(separator: ","),
                         "MCP_SAFARI_CATALOG": "core", "MCP_SAFARI_READ_RESULTS": "structured"]
+        if daemon {
+            // Keep the owned/core baseline and explicit origins. Never merge the
+            // whole environment into a shared server or forward its bearer token.
+            for key in [SafariProfileAliases.restrictionVariable, "MCP_SAFARI_TOOLS",
+                        "MCP_SAFARI_INACTIVE", "MCP_SAFARI_BACKGROUND_ONLY",
+                        "MCP_SAFARI_AUDIT", "MCP_SAFARI_AUDIT_DIR"] {
+                settings[key] = environment[key]
+            }
+        }
         _ = try ClientPolicy(environment: settings)
         if !daemon { return .setup(settings) }
         guard let port = UInt16(arguments[1]), port == 0 || port >= 1024 else {
@@ -235,6 +244,7 @@ let usageText = """
           --json            Emit the report as JSON
 
     ENVIRONMENT:
+      MCP_SAFARI_BROWSER_PROFILE  Safari profile ID or alias for stdio or every daemon session
       MCP_SAFARI_MODE        personal (default), read-only, owned or adopted
       MCP_SAFARI_TOOLS       Comma-separated tool allowlist within the selected mode
       MCP_SAFARI_ORIGINS     Comma-separated exact HTTP(S) origins in managed modes

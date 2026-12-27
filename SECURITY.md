@@ -105,7 +105,7 @@ Safari controls clipboard access from page JavaScript separately. Even with the 
 
 ### WebSocket authentication
 
-The optional [HTTP daemon](docs/deployment.md#shared-http-daemon) accepts local clients with a shared bearer token. Every client with this token can create owned sessions for the configured origins. Keep session IDs private and use separate daemons for separate trust domains. Session tab ownership does not isolate cookies, site data or the person's Safari account. The bearer token is independent of the extension bridge.
+The optional [HTTP daemon](docs/deployment.md#shared-http-daemon) accepts local clients with a shared bearer token. Every client with this token can create owned sessions for the configured origins. Set `MCP_SAFARI_BROWSER_PROFILE` before starting the daemon to bind all sessions to one Safari profile. With this setting omitted, multiple Safari profiles can connect. Keep session IDs private and use separate daemons for separate trust domains. Session tab ownership does not isolate cookies, site data or the person's Safari account. The bearer token is independent of the extension bridge.
 
 Each bridge generates a random UUID token at startup and writes it to `~/Library/Application Support/MCPSafari/tokens/<port>` (mode `0600`). The extension reads the per-port token map via native messaging from the host app, so multiple server instances can authenticate independently. The token never crosses the WebSocket. Each side proves it holds the token by returning an HMAC-SHA256 over both sides' fresh nonces, keyed with the token, and the extension checks the server's proof before it sends its own:
 

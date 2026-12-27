@@ -23,17 +23,20 @@ actor HTTPDaemon {
     }
 
     private let settings: [String: String]
+    let restrictedProfileID: String?
     private let authorization: String
     private var sessions: [String: Session] = [:]
     private var creating = 0
     private var stopping = false
 
-    init(settings: [String: String], token: String?) throws {
+    init(settings: [String: String], token: String?, aliases: SafariProfileAliases = SafariProfileAliases()) throws {
         guard let token, (32...256).contains(token.utf8.count),
               token.utf8.allSatisfy({ (33...126).contains($0) }) else {
             throw CLIError(description: "Set MCP_SAFARI_HTTP_TOKEN to a random bearer token of 32–256 printable ASCII characters without spaces.")
         }
         self.authorization = "Bearer " + token
+        // Resolve before binding. Later alias edits must not redirect new sessions.
+        restrictedProfileID = try aliases.launchRestriction(in: settings)
         self.settings = settings
     }
 
@@ -143,7 +146,7 @@ actor HTTPDaemon {
         do {
             var logger = Logger(label: "mcp-safari.http") { StreamLogHandler.standardError(label: $0) }
             logger.logLevel = .notice
-            host = try SafariMCPServer(port: 0, logger: logger, environment: settings)
+            host = try SafariMCPServer(port: 0, logger: logger, pinnedProfileID: restrictedProfileID, environment: settings)
         } catch { return reject(503, "Cannot create session") }
         do {
             try await host.startHTTP(transport)

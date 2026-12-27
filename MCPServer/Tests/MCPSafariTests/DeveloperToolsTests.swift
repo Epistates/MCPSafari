@@ -7,6 +7,30 @@ struct DeveloperToolsTests {
     let base = ["MCP_SAFARI_MODE": "owned", "MCP_SAFARI_ORIGINS": "https://qa.example"]
     typealias Invalid = SafariMCPServer.ToolInputError
 
+    @Test func mockLifetimeIsScopedToTheFixture() throws {
+        let route: [String: Value] = ["path":"/api/cart?view=summary", "status":503, "body":#"{"error":"busy"}"#]
+        let fixture: [String: Value] = ["operation":"mock", "seconds":30, "tabId":"p0t5"]
+        let single = fixture.merging(route) { $1 }
+        let multiple = fixture.merging(["routes": .array([.object(route)])]) { $1 }
+        for args in [single, multiple] {
+            for lifetime in [1, 30, 300] {
+                let valid = args.merging(["seconds": .int(lifetime)]) { $1 }
+                try SafariMCPServer.preflight(tool: "page_fixture", arguments: valid)
+                let params = try DeveloperTools.parameters("page_fixture", valid)
+                #expect(params["seconds"]?.doubleValue == Double(lifetime))
+            }
+            for seconds: Value in [0, 301, 1.5, "30"] {
+                let invalid = args.merging(["seconds": seconds]) { $1 }
+                #expect(throws: Invalid.self) { try SafariMCPServer.preflight(tool: "page_fixture", arguments: invalid) }
+            }
+        }
+        let nested = route.merging(["seconds": 30]) { $1 }
+        for args in [single.merging(["delayMs": 10]) { $1 },
+                     fixture.merging(["routes": .array([.object(nested)])]) { $1 }] {
+            #expect(throws: Invalid.self) { try SafariMCPServer.preflight(tool: "page_fixture", arguments: args) }
+        }
+    }
+
     @Test func developmentRequiresExplicitOwnedOriginsAndAlwaysAudits() throws {
         let dev = base.merging(["MCP_SAFARI_DEV": "1"]) { $1 }
         for config in [

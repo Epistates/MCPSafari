@@ -91,6 +91,12 @@ struct SafariProfileAliases {
         }
     }
 
+    func launchRestriction(in environment: [String: String]) throws -> String? {
+        try environment[Self.restrictionVariable].map {
+            try resolve($0.trimmingCharacters(in: .whitespaces))
+        }
+    }
+
     /// The id a caller means by a name, or by the id itself.
     func resolve(_ text: String) throws -> String {
         let names = try load()
