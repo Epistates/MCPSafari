@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-27
+
+### Security
+- The HTTP daemon in 0.7.0 ignored `MCP_SAFARI_BROWSER_PROFILE`, so authenticated clients could reach other connected Safari profiles within the daemon’s allowed origins. Stdio enforced the restriction. Upgrade and restart the daemon to bind all sessions to the configured profile. The daemon now also honors tool, activity and audit settings. Thanks to Makoto Takekawa ([@kuroringo](https://github.com/kuroringo)) for reporting this privately.
+
 ### Added
 - Save [private read results](docs/inspection.md#save-a-private-export) with `toFile` on `read_page` or `snapshot` when an artifact root is configured.
 - Reconstruct a [viewport, element or full page](docs/full-page.md#render-without-activating-the-tab) without activating the tab using `screenshot` with `renderDOM`.
@@ -9,9 +14,6 @@
 
 ### Changed
 - Install MCPSafari with `brew install --cask mcpsafari`. Thanks to [@dergachoff](https://github.com/dergachoff) for [adding the official Homebrew cask](https://github.com/Homebrew/homebrew-cask/pull/312735) and [@duc-mt](https://github.com/duc-mt) for [updating the installation guide](https://github.com/Epistates/MCPSafari/pull/210).
-
-### Security
-- The HTTP daemon now enforces `MCP_SAFARI_BROWSER_PROFILE` for every session and honors tool, activity and audit settings. In 0.7.0 the daemon ignored the profile restriction. Thanks to Makoto Takekawa ([@kuroringo](https://github.com/kuroringo)) for reporting this privately.
 
 ### Fixed
 - `page_fixture` accepts a top-level `seconds` value for a single mock route as well as a `routes` array. Thanks to Makoto Takekawa for reporting this.

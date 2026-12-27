@@ -178,7 +178,7 @@ Most DOM actions can run in the background. Safari may throttle hidden tabs. Scr
 
 ## Releases and source builds
 
-This README follows `main`. [Version 0.7.0](https://github.com/Epistates/MCPSafari/releases/tag/v0.7.0) added named Safari profiles and server restrictions by profile. Version 0.6.0 raised the minimum to macOS 15. If you’re on 0.5.0, upgrade macOS and [update the app, extension and server together](docs/setup.md#upgrade-both-parts) for security fixes.
+This README follows `main`. If you use the HTTP daemon with a Safari profile restriction, [upgrade to 0.7.1 or later](docs/setup.md#upgrade-both-parts) and restart the daemon. [Version 0.7.0](https://github.com/Epistates/MCPSafari/releases/tag/v0.7.0) added named Safari profiles and server restrictions by profile. Version 0.6.0 raised the minimum to macOS 15. If you’re on 0.5.0, upgrade macOS and [update the app, extension and server together](docs/setup.md#upgrade-both-parts) for security fixes.
 
 [Changelog](CHANGELOG.md) · [Latest release](https://github.com/Epistates/MCPSafari/releases/latest) · [Build and test](docs/development.md#build-and-test)
 
