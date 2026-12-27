@@ -105,6 +105,12 @@ if [ "$with_cli" = yes ]; then
     test ! -L "$contents/Helpers" && test ! -e "$helper" && test ! -L "$helper" || exit 1
     mkdir -p "$contents/Helpers"
     install -m 755 "$cli" "$helper"
+    ../.github/scripts/copy_swift_runtime.sh "$cli" "$contents/Helpers"
+    for library in "$contents/Helpers"/*.dylib; do
+        if [ -f "$library" ]; then
+            codesign --force --options runtime --sign "$identity" "$library"
+        fi
+    done
     codesign --force --options runtime --sign "$identity" "$helper"
     codesign --force --options runtime --sign "$identity" --entitlements "$metadata/entitlements.plist" "$app"
     codesign --verify --deep --strict "$app"

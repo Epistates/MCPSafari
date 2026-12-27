@@ -177,6 +177,9 @@ jobs:
         run: |
           cd MCPServer
           swift build --force-resolved-versions -c release --arch ${{ matrix.arch }}
+          # macOS 15 needs a library that SwiftPM leaves in the toolchain.
+          ../.github/scripts/copy_swift_runtime.sh .build/release/MCPSafari swift-runtime
+          test -f swift-runtime/libswiftCompatibilitySpan.dylib
 
       - name: Build Safari Extension
         run: |
@@ -247,13 +250,13 @@ jobs:
           codesign --force --verify --verbose \
             --timestamp --options runtime \
             --sign "$SIGNING_IDENTITY" \
-            "MCPServer/.build/release/MCPSafari"
+            MCPServer/swift-runtime/*.dylib "MCPServer/.build/release/MCPSafari"
           echo "✓ CLI signed with Developer ID"
 
       - name: Ad-hoc sign CLI binary (unsigned run)
         if: env.REQUIRE_SIGNING != 'true'
         run: |
-          codesign -s - --force "MCPServer/.build/release/MCPSafari"
+          codesign -s - --force MCPServer/swift-runtime/*.dylib "MCPServer/.build/release/MCPSafari"
           echo "⚠ CLI ad-hoc signed"
 
       # The helper is already signed. Include those exact bytes in the
@@ -268,7 +271,8 @@ jobs:
           helper="$contents/Helpers/mcp-safari"
           test ! -e "$helper" && test ! -L "$helper" || exit 1
           install -m 755 MCPServer/.build/release/MCPSafari "$helper"
-          codesign --verify --strict "$helper"
+          install -m 755 MCPServer/swift-runtime/*.dylib "$contents/Helpers/"
+          codesign --verify --strict "$helper" "$contents"/Helpers/*.dylib
 
       - name: Sign app
         if: env.REQUIRE_SIGNING == 'true'
@@ -370,7 +374,10 @@ jobs:
             # does not execute code inside the unopened app bundle.
             products="$(dirname "$APP_PATH")"
             install -m 755 "artifacts/$CLI_NAME" "$products/mcp-safari"
-            tar -czf "artifacts/$APP_ARCHIVE" -C "$products" MCPSafari.app mcp-safari
+            # Homebrew keeps the archive's files together, so the linked
+            # executable finds this library beside its real path.
+            install -m 755 MCPServer/swift-runtime/libswiftCompatibilitySpan.dylib "$products/"
+            tar -czf "artifacts/$APP_ARCHIVE" -C "$products" MCPSafari.app mcp-safari libswiftCompatibilitySpan.dylib
             shasum -a 256 "artifacts/$APP_ARCHIVE" | awk '{print $1 "  '"$APP_ARCHIVE"'"}' > "artifacts/$APP_ARCHIVE.sha256"
           fi
 
@@ -402,6 +409,13 @@ jobs:
           cmp "$work/mcp-safari" "$helper"
           codesign --verify --strict "$work/mcp-safari"
           codesign --verify --strict "$helper"
+          # Library validation rejects a library signed by another team.
+          for library in "$work" "$app/Contents/Helpers"; do
+            library="$library/libswiftCompatibilitySpan.dylib"
+            codesign --verify --strict "$library"
+            team="$(codesign -dv --verbose=4 "$library" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+            [ "$team" = "$EXPECTED_TEAM_ID" ] || fail "$library is signed by team '${team:-none}', expected '$EXPECTED_TEAM_ID'"
+          done
           codesign --verify --deep --strict --verbose=2 "$app"
           xcrun stapler validate "$app"
           spctl --assess --type execute --verbose "$app"

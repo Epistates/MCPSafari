@@ -9,7 +9,8 @@ import unittest
 
 class BuildAppTests(unittest.TestCase):
     def run_wrapper(self, build=0, cleanup=0, missing=False, bundled=False,
-                    version="0.5.0", authority="Apple Development", sign=0, config="Debug"):
+                    version="0.5.0", authority="Apple Development", sign=0, config="Debug",
+                    toolchain_runtime=True):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             (root / "MCPSafari").mkdir()
@@ -20,7 +21,22 @@ class BuildAppTests(unittest.TestCase):
                 "lsregister=mock-register" if line.startswith("lsregister=") else line
                 for line in source.splitlines()
             ) + "\n")
+            runtime = script.with_name("copy_swift_runtime.sh")
+            runtime.write_text(Path(__file__).with_name(runtime.name).read_text())
+            runtime.chmod(0o755)
+            library = root / "toolchain/usr/lib/swift-6.2/macosx/libswiftCompatibilitySpan.dylib"
+            library.parent.mkdir(parents=True)
+            (root / "toolchain/usr/bin").mkdir()
+            if toolchain_runtime:
+                library.write_bytes(b"span")
             for name, commands in {
+                "otool": """
+                    printf '\\t%s (compatibility version 0.0.0)\\n' \\
+                        /usr/lib/libSystem.B.dylib @rpath/libswiftCompatibilitySpan.dylib
+                """,
+                "xcrun": """
+                    echo "${0%/*}/toolchain/usr/bin/swift"
+                """,
                 "xcodebuild": """
                     while [ "$1" != -derivedDataPath ]; do shift; done
                     if [ "$MISSING" = 0 ]; then
@@ -71,9 +87,10 @@ class BuildAppTests(unittest.TestCase):
             signing = root / "calls.sign"
             if bundled and not result.returncode:
                 self.assertEqual(signing.read_text().splitlines(),
-                                 ["verify", "mcp-safari", "MCPSafari.app", "verify"])
+                                 ["verify", library.name, "mcp-safari", "MCPSafari.app", "verify"])
                 helper = root / f"my build/Build/Products/{config}/MCPSafari.app/Contents/Helpers/mcp-safari"
                 self.assertTrue(os.access(helper, os.X_OK))
+                self.assertEqual(helper.with_name(library.name).read_bytes(), b"span")
             elif not bundled or version != "0.5.0":
                 self.assertFalse(signing.exists())
             if missing:
@@ -110,6 +127,11 @@ class BuildAppTests(unittest.TestCase):
         result = self.run_wrapper(bundled=True, sign=7)
         self.assertEqual(result.returncode, 7, result.stderr)
         self.assertNotIn("unregistered", result.stdout)
+
+    def test_candidate_fails_without_the_runtime_library_it_links(self):
+        result = self.run_wrapper(bundled=True, toolchain_runtime=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("needs libswiftCompatibilitySpan.dylib", result.stderr)
 
     def test_cleanup_failure_prevents_success_message(self):
         result = self.run_wrapper(cleanup=1)

@@ -32,7 +32,11 @@ fi
 
 mkdir -p "$(dirname "$helper")"
 install -m 755 "$cli" "$helper"
+DEVELOPER_DIR="$DEVELOPER_DIR" "$SRCROOT/../.github/scripts/copy_swift_runtime.sh" "$cli" "$(dirname "$helper")"
 if [[ "$CODE_SIGNING_ALLOWED" != NO ]]; then
+    for library in "$(dirname "$helper")"/*.dylib; do
+        [[ ! -f "$library" ]] || codesign --force --options runtime --sign "${EXPANDED_CODE_SIGN_IDENTITY:?Missing archive signing identity}" "$library"
+    done
     codesign --force --options runtime --sign "${EXPANDED_CODE_SIGN_IDENTITY:?Missing archive signing identity}" "$helper"
     codesign --verify --strict "$helper"
 fi

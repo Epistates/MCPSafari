@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- `mcp-safari` launches on macOS 15 again. Versions 0.6.0 to 0.7.1 left out `libswiftCompatibilitySpan.dylib`, which macOS 15 lacks, and exited with `Library not loaded`. The app and the Homebrew archive now include it.
+
 ## [0.7.1] - 2026-12-27
 
 ### Security
