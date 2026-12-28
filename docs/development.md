@@ -101,7 +101,7 @@ The timing resolution here is 0.1 ms per pair. These small differences cover onl
 The type check exists because the extension scripts share globals across files with no imports, so a misspelled name is a `ReferenceError` that only surfaces when that code path runs. Every diagnostic fails CI. Run the same check locally with Bun.
 
 ```sh
-bunx --package typescript@7.0.2 tsc -p tsconfig.json
+bunx --package typescript@7.1.2 tsc -p tsconfig.json
 ```
 
 Where JavaScript can't say a type, give it one in JSDoc. A new global that Safari provides, as `browser` is, or one an interceptor puts on the page's `window`, is declared in `extension-globals.d.ts`, along with the tool-error fields set on `Error`. Keep the version here in step with the one in `ci.yml`.

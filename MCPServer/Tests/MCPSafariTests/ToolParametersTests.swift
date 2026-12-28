@@ -86,6 +86,17 @@ struct ToolParametersTests {
         for input in invalid { #expect(refusal("resize_window", input) != nil) }
     }
 
+    @Test func scopedPageReadsForwardOneSelector() throws {
+        for format in [Value.string("text"), .string("html"), .null] {
+            var args: [String: Value] = ["selector": "#comments", "maxChars": 500]
+            if format != .null { args["format"] = format }
+            #expect(refusal("read_page", args) == nil)
+            #expect(try SafariMCPServer.readPageParams(args)["selector"]?.stringValue == "#comments")
+            args["selector"] = " "
+            #expect(refusal("read_page", args) != nil)
+        }
+    }
+
     @Test func pagedReadsValidateScopeAndContinuation() throws {
         let token = "text-" + String(repeating: "a", count: 32)
         let args: [String: Value] = ["format":"text_page", "selector":"article", "cursor":.string(token), "maxChars":2]

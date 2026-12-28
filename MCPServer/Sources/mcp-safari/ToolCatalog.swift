@@ -245,7 +245,7 @@ extension SafariMCPServer {
                         "cursor": ["type":"string", "description":"text_page only. Pass nextCursor with the same tab, frame and optional selector. Restart if text changes."],
                         "startAt": ["type":"string", "description":"Start text_page at the first exact substring (1–256 UTF-8 bytes), without cursor."],
                         "filter": ["type":"string", "description":"Only links. Literal substring of the reported URL or name, ignoring case, within the bounded sample."],
-                        "selector": ["type": "string", "description": "Optional for text_page, required for style and options. Match one element. Options reports the rendered window of one expanded ARIA combobox or visible listbox. Use select_option with traverse to scroll."],
+                        "selector": ["type": "string", "description": "Optional for text (default), html (outerHTML) and text_page, required for style and options. Match one element. Options reports the rendered window of one expanded ARIA combobox or visible listbox. Use select_option with traverse to scroll."],
                         "maxChars": .object([
                             "type": .string("integer"),
                             "description": .string("UTF-16 cap for text_page (default 4000, min 2), text and html (default 100000, max \(Self.maxPageChars))"),
@@ -555,7 +555,7 @@ extension SafariMCPServer {
             ),
             Tool(
                 name: "read_console",
-                description: "Read captured console messages.",
+                description: "Read captured messages. Call once before reproducing a problem to enable console methods for this document. Uncaught errors are captured from page load.",
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object([

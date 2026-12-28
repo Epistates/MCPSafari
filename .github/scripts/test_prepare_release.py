@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from prepare_release import ARTIFACTS, prepare_artifacts, release_notes, verify_bundle, verify_bundles, verify_published
+from prepare_release import ARTIFACTS, RUNTIME, prepare_artifacts, release_notes, verify_bundle, verify_bundles, verify_published
 
 
 class ReleasePreparationTests(unittest.TestCase):
@@ -43,7 +43,7 @@ class ReleasePreparationTests(unittest.TestCase):
         self.assertNotIn("Not shipped", notes)
         self.assertIn("/Applications/MCPSafari.app/Contents/Helpers/mcp-safari", notes)
 
-    def create_archive(self, archive, *, mode=0o755, copies=1, version="0.3.2", helper=b"cli", link=False, external=None, external_count=1, external_mode=0o755, external_link=False):
+    def create_archive(self, archive, *, mode=0o755, copies=1, version="0.3.2", helper=b"cli", link=False, external=None, external_count=1, external_mode=0o755, external_link=False, runtimes=(b"span", b"span")):
         contents = "MCPSafari.app/Contents"
         with tarfile.open(archive, "w:gz") as app:
             for base in (contents, contents + "/PlugIns/MCPSafari Extension.appex/Contents"):
@@ -73,6 +73,17 @@ class ReleasePreparationTests(unittest.TestCase):
                     payload = helper if external is None else external
                     info.size = len(payload)
                     app.addfile(info, io.BytesIO(payload))
+
+            for name, payload in zip((contents + "/Frameworks/" + RUNTIME, RUNTIME), runtimes):
+                if payload is not None:
+                    info = tarfile.TarInfo(name)
+                    info.size = len(payload)
+                    app.addfile(info, io.BytesIO(payload))
+
+    def test_both_servers_ship_with_the_swift_runtime_macos_15_lacks(self):
+        for runtimes in ((None, b"span"), (b"span", None), (b"", b""), (b"span", b"other")):
+            with self.subTest(runtimes=runtimes), self.assertRaisesRegex(ValueError, "Swift runtime"):
+                self.check_archive(runtimes=runtimes)
 
     def test_cask_requires_an_independent_matching_executable(self):
         for options in (dict(external=b"old"), dict(external_count=0), dict(external_count=2),

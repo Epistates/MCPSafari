@@ -252,6 +252,7 @@ test("console capture is cut on a code point", () => {
     };
     context.window.window = context.window;
     vm.runInNewContext(extensionSource("console-interceptor.js"), context);
+    context.window.__mcpGetConsoleMessages();
 
     context.console.log(straddling(8192));
     context.console.log({ nested: straddling(512) });
@@ -272,6 +273,7 @@ test("console error stacks are cut on a code point", () => {
     };
     context.window.window = context.window;
     vm.runInNewContext(extensionSource("console-interceptor.js"), context);
+    context.window.__mcpGetConsoleMessages();
     const error = new Error("boom");
     error.stack = straddling(2048);
 

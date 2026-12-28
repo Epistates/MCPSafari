@@ -360,6 +360,7 @@ Use `read_page` with a `format` from the following table for focused QA without 
 
 | Format | Returned data |
 | --- | --- |
+| `text` (default) and `html` | Supply a CSS `selector` such as `#comments` to read one element’s rendered text or `outerHTML`. Exactly one element must match in the selected frame, including accessible shadow roots. `maxChars` applies to the result. |
 | [`text_page`](inspection.md#read-a-long-page-in-sections) | Read text in chunks, optionally scoped to one rendered selector or starting at an exact phrase. Continue with the returned cursor. |
 | `forms` | Up to 200 non-hidden-type controls, including UID, tag, type, required, disabled and read-only state. Includes labels and form associations while omitting entered values. CSS-hidden controls can appear. |
 | `style` | Supply a CSS `selector` matching exactly one element. Returns its viewport rectangle and common computed styles. Select specific `properties` or request a larger sample with `details`. |
@@ -392,6 +393,8 @@ Synthetic `click`, `press_key`, `type_text`, `form_input` and `select_option` ac
 Choose one condition for `wait`. Selector states are `attached`, `visible` and `enabled`. Visibility checks layout rectangles and CSS visibility. `urlContains` tests the redacted top-level URL. See [network cursors, response waits and new tabs](events.md) and [full-page PNG and visual PDF capture](full-page.md).
 
 After dispatch, a disconnect (`outcome_unknown`), bridge timeout or unresponsive extension includes `operationId` and disables automatic retry. Ask `status` with that ID to check the most recent 128 extension replies for each live profile connection. A receipt says whether the handler returned or failed. It cannot prove a transaction committed or rolled back. Worker restarts, connection replacement or eviction may leave the state unknown. Inspect the page before deciding whether to repeat any action.
+
+Call `read_console` once before reproducing a problem, then call it again to read the output. The first read enables console method capture for the current document. Repeat after navigation or reload. Earlier console calls are unavailable unless a trace captured them. Uncaught errors and unhandled rejections are recorded from page load. A trace that includes console events also enables capture for its duration.
 
 `read_console` returns records with a document-specific `cursor`. Pass the last cursor as `after` to continue. A final `more: true` means there is another page. `evicted` counts capacity losses. Clearing removes returned records from the shared page buffer, so prefer cursors for multiple clients. Capture summarizes objects and skips ordinary accessors and serialization hooks. Page scripts and proxies can still influence diagnostics.
 

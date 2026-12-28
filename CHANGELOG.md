@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+- `read_page` accepts a CSS `selector` for `text` and `html` to read one element’s rendered text or outer HTML (#212).
+
+### Changed
+- Updated the extension’s bundled html2canvas-pro to 2.7.0 and tldts to 7.6.10.
+
+### Fixed
+- Leave page console methods untouched until a console read or a trace that requests console events (#203). Call `read_console` before reproducing a problem to capture subsequent console output.
+- `mcp-safari` launches on macOS 15 again. Versions 0.6.0 to 0.7.1 left out `libswiftCompatibilitySpan.dylib`, which macOS 15 lacks, and exited with `Library not loaded`. The app and the Homebrew archive now include it.
+
 ## [0.7.1] - 2026-12-27
 
 ### Security

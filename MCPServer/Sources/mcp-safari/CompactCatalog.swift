@@ -53,7 +53,7 @@ private struct ToolFamily: Sendable {
             ("close", "close_tab", "Close a tab created by this run or workspace. Requires tabId."),
         ]),
         Self(name: "logs", key: "source", members: [
-            ("console", "read_console", "Read captured messages by level and pattern."),
+            ("console", "read_console", "Read messages by level and pattern. Call once before reproducing to enable console capture for this document."),
             ("network", "read_network", "Read XHR/fetch by urlPattern and status, or resource timings without status or headers."),
         ]),
         Self(name: "attach_file", key: "method", members: [

@@ -66,7 +66,7 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
 
       - name: Select Xcode
         uses: ./.github/actions/select-xcode
@@ -95,7 +95,7 @@ jobs:
       # check clean, with JSDoc and extension-globals.d.ts filling in the types
       # JavaScript can't state.
       - name: Type-check extension scripts
-        run: bunx --package typescript@7.0.2 tsc -p tsconfig.json --pretty false
+        run: bunx --package typescript@7.1.2 tsc -p tsconfig.json --pretty false
 
       - name: Test MCP tool result contracts
         run: node --test .github/scripts/test_mcp_results.mjs
@@ -107,8 +107,12 @@ jobs:
 
       - name: Test MCP handshake and bridge status
         run: |
-          swift build --package-path MCPServer --force-resolved-versions -c release
-          python3 .github/scripts/smoke_mcp.py MCPServer/.build/release/MCPSafari
+          swift build --package-path MCPServer --force-resolved-versions -c release -Xlinker -rpath -Xlinker @loader_path/../Frameworks
+          stage="$(mktemp -d)"
+          install -m 755 MCPServer/.build/release/MCPSafari "$stage/mcp-safari"
+          .github/scripts/copy_swift_runtime.sh "$stage/mcp-safari" "$stage"
+          codesign -s - --force "$stage/libswiftCompatibilitySpan.dylib" "$stage/mcp-safari"
+          python3 .github/scripts/smoke_mcp.py "$stage/mcp-safari"
 
       # Assert routing, single dispatch and compact result sizes. Timing is
       # informational because hosted runner load varies between builds.

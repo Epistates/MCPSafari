@@ -16,6 +16,7 @@ function loadInterceptor() {
     };
     context.window.window = context.window;
     vm.runInNewContext(source, context);
+    context.window.__mcpGetConsoleMessages();
     return context;
 }
 
@@ -197,4 +198,63 @@ test("clearing large log pages retains the remainder and cursors are document sc
     let count = page.length;
     for (let i = 0; i < 4; i++) count += read({ clear: true }).length;
     assert.equal(count, 1000);
+});
+
+function diagnosticPage() {
+    const original = { log() {}, warn() {}, error() {}, info() {}, debug() {}, table() {} };
+    const listeners = [];
+    const window = {
+        addEventListener(name, callback) { if (name === "message") listeners.push(callback); },
+        postMessage() {},
+    };
+    let time = 0, poll;
+    const context = vm.createContext({
+        console: { ...original }, window, document: {}, history: {}, location: { href: "about:blank" },
+        setInterval(fn) { poll = fn; return 1; }, clearInterval() {}, Date: { now: () => time },
+    });
+    vm.runInContext(readFileSync(new URL("../MCPSafari/MCPSafari Extension/Resources/trace-interceptor.js", import.meta.url), "utf8"), context);
+    vm.runInContext(source, context);
+    const request = (type) => {
+        for (const listener of listeners) listener({ source: window, data: { source: "MCPSafariContent", type } });
+    };
+    return { original, page: context.console, window, request, expire() { time += 600001; poll(); } };
+}
+
+test("ordinary browsing leaves every console method untouched until a console read", () => {
+    const { original, page, window, request } = diagnosticPage();
+    request("get_network_requests");
+    const trace = window.__mcpStartTrace({ eventTypes: ["dom.mutation"] });
+    for (const level of Object.keys(original)) assert.equal(page[level], original[level]);
+    page.log("before");
+    request("get_console_messages");
+    const installed = page.log;
+    assert.notEqual(installed, original.log);
+    assert.equal(page.table, original.table);
+    window.__mcpStopTrace(trace);
+    request("get_console_messages");
+    assert.equal(page.log, installed);
+    page.log("after");
+    assert.deepEqual(Array.from(window.__mcpGetConsoleMessages(), m => m.text), ["after"]);
+});
+
+test("only running console traces borrow methods and preserve page replacements", () => {
+    const { original, page, window, expire } = diagnosticPage();
+    const first = window.__mcpStartTrace({});
+    const second = window.__mcpStartTrace({ eventTypes: ["console.log"] });
+    const borrowed = page.log;
+    assert.notEqual(borrowed, original.log);
+    window.__mcpStopTrace(first);
+    page.log("during");
+    const replacement = () => 42;
+    page.warn = replacement;
+    const trace = window.__mcpStopTrace(second);
+    assert.ok(trace.events.some(event => event.type === "console.log" && event.message === "during"));
+    assert.equal(page.log, original.log);
+    assert.equal(page.warn, replacement);
+    borrowed("stale reference");
+    window.__mcpStartTrace({});
+    expire();
+    assert.equal(page.log, original.log);
+    assert.equal(page.warn, replacement);
+    assert.deepEqual(Array.from(window.__mcpGetConsoleMessages(), m => m.text), ["during"]);
 });

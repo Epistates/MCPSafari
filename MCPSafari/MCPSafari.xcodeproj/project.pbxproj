@@ -223,11 +223,13 @@
 			);
 			inputPaths = (
 				"$(SRCROOT)/archive-cli.sh",
+				"$(SRCROOT)/../.github/scripts/copy_swift_runtime.sh",
 				"$(SRCROOT)/../MCPServer/Package.resolved",
 			);
 			name = "Archive matching CLI";
 			outputPaths = (
 				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/mcp-safari",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Frameworks/libswiftCompatibilitySpan.dylib",
 			);
 			runOnlyForDeploymentPostprocessing = 1;
 			shellPath = /bin/bash;

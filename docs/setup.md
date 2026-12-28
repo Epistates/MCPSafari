@@ -41,6 +41,8 @@ Extract the archive in an empty directory. Move `MCPSafari.app` to `/Application
 /Applications/MCPSafari.app/Contents/Helpers/mcp-safari
 ```
 
+On macOS 15, use an app archive that includes `libswiftCompatibilitySpan.dylib`. The bare server downloads lack this library. If you move the separate `mcp-safari` from the archive, keep the matching library beside it.
+
 For a standalone server, verify its asset, mark the downloaded binary executable and use its absolute path in the client.
 
 ### From source

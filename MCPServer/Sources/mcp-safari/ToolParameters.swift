@@ -636,15 +636,15 @@ extension SafariMCPServer {
                 throw ToolInputError("\(format) requires selector")
             }
             params["selector"] = AnyCodable(selector)
-        } else if args["format"] == "text_page" {
+        } else if ["text", "html", "text_page"].contains(args["format"]?.stringValue ?? "text") {
             if let selector {
                 guard !selector.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    throw ToolInputError("Use a nonempty text_page selector")
+                    throw ToolInputError("Use a nonempty read_page selector")
                 }
                 params["selector"] = AnyCodable(selector)
             }
         } else if selector != nil {
-            throw ToolInputError("read_page selector requires format style, options or text_page")
+            throw ToolInputError("read_page selector requires format text, html, text_page, style or options")
         }
         let cursor = try optionalString("cursor", in: args)
         let start = try optionalString("startAt", in: args)

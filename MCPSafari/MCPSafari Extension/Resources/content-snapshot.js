@@ -236,6 +236,23 @@
     }
     window.addEventListener("pagehide", forgetTextPage);
 
+    function pageElement(selector) {
+        const matches = deepQueryAll(selector, 2);
+        if (!matches.length) throw mcp.toolError("target_not_found", "No element matched the selector", false, "take_snapshot");
+        if (matches.length > 1) throw mcp.toolError("ambiguous_target", "Use a more specific CSS selector", false, "fix_input");
+        return matches[0];
+    }
+
+    function textRoot(selector) {
+        if (selector == null) return document.body;
+        const root = pageElement(selector);
+        if (typeof root.innerText !== "string" || visibilityOf(root) !== "visible" ||
+            !root.getClientRects().length) {
+            throw mcp.toolError("target_not_found", "Choose a rendered text container.", false, "take_snapshot");
+        }
+        return root;
+    }
+
     function readTextPage({ selector, cursor, startAt, maxChars = 4000 }) {
         if (!Number.isInteger(maxChars) || maxChars < 2 || (cursor != null && startAt != null)) {
             throw mcp.toolError("invalid_input", "Use maxChars >= 2 and at most one of cursor or startAt.", false, "fix_input");
@@ -245,19 +262,7 @@
         if (cursor != null && (!textPage || cursor !== textPage.cursor || selector !== textPage.selector ||
             Date.now() >= textPage.expires)) throw stale();
 
-        let root = document.body;
-        if (selector != null) {
-            const matches = deepQueryAll(selector, 2);
-            if (matches.length !== 1) {
-                throw mcp.toolError(matches.length ? "ambiguous_target" : "target_not_found",
-                    "Match exactly one text container.", false, "take_snapshot");
-            }
-            root = matches[0];
-            if (typeof root.innerText !== "string" || visibilityOf(root) !== "visible" ||
-                !root.getClientRects().length) {
-                throw mcp.toolError("target_not_found", "Choose a rendered text container.", false, "take_snapshot");
-            }
-        }
+        const root = textRoot(selector);
         const value = pageText(root).toWellFormed();
         if (value.length > 4_000_000) {
             throw mcp.toolError("invalid_input", "Text exceeds 4000000 characters. Choose a smaller selector.", false, "fix_input");
@@ -332,10 +337,7 @@
             case "performance":
                 return pageTiming();
             case "style": {
-                const matches = deepQueryAll(params.selector, 2);
-                if (!matches.length) throw mcp.toolError("target_not_found", "No element matched the selector", false, "take_snapshot");
-                if (matches.length > 1) throw mcp.toolError("ambiguous_target", "Use a more specific CSS selector", false, "fix_input");
-                const element = matches[0];
+                const element = pageElement(params.selector);
                 const { x, y, width, height } = element.getBoundingClientRect();
                 const style = window.getComputedStyle(element);
                 const all = params.details === true;
@@ -475,9 +477,9 @@
                     truncated: items.length < matches.length || (!links && matches.some((el) => el.cells?.length > 50)) };
             }
             case "html":
-                return clampText(document.documentElement.outerHTML, maxChars);
+                return clampText((params.selector == null ? document.documentElement : pageElement(params.selector)).outerHTML, maxChars);
             case "text":
-                return clampText(pageText(), maxChars);
+                return clampText(pageText(textRoot(params.selector)), maxChars);
             case "snapshot":
                 return takeSnapshot(params);
             default:

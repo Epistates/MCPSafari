@@ -6,7 +6,7 @@ set -euo pipefail
 package="$SRCROOT/../MCPServer"
 scratch="$PROJECT_TEMP_DIR/ArchiveCLI"
 helper="$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/mcp-safari"
-args=(build --package-path "$package" --scratch-path "$scratch" --force-resolved-versions -c release --product MCPSafari)
+args=(build --package-path "$package" --scratch-path "$scratch" --force-resolved-versions -c release --product MCPSafari -Xlinker -rpath -Xlinker @loader_path/../Frameworks)
 for arch in $ARCHS; do
     args+=(--arch "$arch")
 done
@@ -32,7 +32,10 @@ fi
 
 mkdir -p "$(dirname "$helper")"
 install -m 755 "$cli" "$helper"
+frameworks="$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Frameworks"
+"$SRCROOT/../.github/scripts/copy_swift_runtime.sh" "$cli" "$frameworks"
 if [[ "$CODE_SIGNING_ALLOWED" != NO ]]; then
+    codesign --force --options runtime --sign "${EXPANDED_CODE_SIGN_IDENTITY:?Missing archive signing identity}" "$frameworks/libswiftCompatibilitySpan.dylib"
     codesign --force --options runtime --sign "${EXPANDED_CODE_SIGN_IDENTITY:?Missing archive signing identity}" "$helper"
     codesign --verify --strict "$helper"
 fi

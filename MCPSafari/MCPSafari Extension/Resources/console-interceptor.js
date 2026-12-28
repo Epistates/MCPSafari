@@ -1,8 +1,7 @@
 /**
  * MCPSafari Console Interceptor
  *
- * Patches console methods to capture messages for the read_console tool.
- * Injected at document_start before page scripts run.
+ * Listen at document_start, but leave console methods alone until a read or trace.
  */
 (() => {
     if (window.__mcpConsoleInterceptorLoaded) return;
@@ -108,7 +107,8 @@
     }
 
     const levels = ["log", "warn", "error", "info", "debug"];
-    const originals = {};
+    const wrappers = new Map();
+    let reading = false;
 
     function recordTraceEvent(level, text, timestamp) {
         try {
@@ -121,22 +121,36 @@
         } catch (_) { /* trace capture must not affect console behavior */ }
     }
 
-    for (const level of levels) {
-        originals[level] = console[level].bind(console);
-        console[level] = (...args) => {
-            // Call the original
-            originals[level](...args);
-
-            // Capture the message
-            const message = {
-                level,
-                timestamp: Date.now(),
-                ...captureText(args),
+    // Ordinary browsing must leave the page's console identity and timing intact.
+    // A read opts this document in. A trace borrows the methods only until it ends.
+    function updateCapture(active) {
+        for (const level of levels) {
+            const installed = wrappers.get(level);
+            if (!active) {
+                if (installed && console[level] === installed.wrapper) {
+                    Reflect.set(console, level, installed.original);
+                }
+                wrappers.delete(level);
+                continue;
+            }
+            if (installed) continue;
+            const original = console[level];
+            if (typeof original !== "function") continue;
+            const wrapper = (...args) => {
+                const result = Reflect.apply(original, console, args);
+                // A page may keep a reference after the trace ends.
+                if (wrappers.get(level)?.wrapper === wrapper) {
+                    const message = { level, timestamp: Date.now(), ...captureText(args) };
+                    append(message);
+                    recordTraceEvent(level, message.text, message.timestamp);
+                }
+                return result;
             };
-            append(message);
-            recordTraceEvent(level, message.text, message.timestamp);
-        };
+            if (Reflect.set(console, level, wrapper)) wrappers.set(level, { original, wrapper });
+        }
     }
+
+    window.__mcpTraceConsole = (active) => updateCapture(reading || active);
 
     // Capture unhandled errors
     window.addEventListener("error", (event) => {
@@ -162,6 +176,10 @@
 
     // API for content script to read messages
     window.__mcpGetConsoleMessages = (params = {}) => {
+        if (!reading) {
+            updateCapture(true);
+            reading = true;
+        }
         let filtered = [...messages];
 
         if (params.level && params.level !== "all") {

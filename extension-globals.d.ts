@@ -35,6 +35,7 @@ interface Window {
     __mcpGetNetworkRequests?: (...args: any[]) => any;
     __mcpGetPendingDialogs?: (...args: any[]) => any;
     __mcpHandleDialog?: (...args: any[]) => any;
+    __mcpTraceConsole?: (active: boolean) => void;
     __mcpRecordTraceEvent?: (...args: any[]) => any;
     __mcpStartTrace?: (...args: any[]) => any;
     __mcpStopTrace?: (...args: any[]) => any;

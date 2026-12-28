@@ -175,6 +175,32 @@ test("read_page text under the cap comes back whole", async () => {
     assert.equal(data, "short page");
 });
 
+test("text and html scope reads to one element across shadow roots before clipping", async () => {
+    const body = Object.assign(el("body"), { innerText: "navigation", outerHTML: "<body>navigation</body>" });
+    const host = el("comment-thread");
+    const article = Object.assign(el("article"), {
+        innerText: "comment".repeat(100), outerHTML: "<article>comment</article>", getClientRects: () => [{}],
+    });
+    host.shadowRoot = { host, querySelectorAll: (query) => query === "article" ? [article] : [] };
+    let duplicate = false;
+    const { call } = loadContent(body, {
+        querySelectorAll: (query) => query === "*" ? [host] : duplicate && query === "article" ? [body] : [],
+    });
+    const read = (params) => call("read_page", { selector: "article", ...params });
+    assert.equal((await read({})).data, article.innerText);
+    for (const format of ["text", "html"]) {
+        const expected = format === "text" ? article.innerText : article.outerHTML;
+        assert.equal((await read({ format })).data, expected);
+        const clipped = (await read({ format, maxChars: 5 })).data;
+        assert.ok(clipped.startsWith(expected.slice(0, 5)));
+        assert.ok(clipped.includes("[truncated: " + expected.length));
+        assert.equal((await read({ format, selector: "#missing" })).errorCode, "target_not_found");
+        duplicate = true;
+        assert.equal((await read({ format })).errorCode, "ambiguous_target");
+        duplicate = false;
+    }
+});
+
 test("text_page resumes exactly at Unicode boundaries and can start at a literal", async () => {
     const body = el("body");
     body.innerText = "intro ***😀12345";

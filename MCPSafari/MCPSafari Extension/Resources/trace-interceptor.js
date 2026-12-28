@@ -222,11 +222,18 @@
         return false;
     }
 
+    function updateConsoleCapture() {
+        const active = ["log", "warn", "error", "info", "debug"].some(level => wantsEvent("console." + level));
+        window.__mcpTraceConsole?.(active);
+    }
+
     function endExpiredTraces() {
+        const before = traces.size;
         const at = now();
         for (const [id, trace] of traces) {
             if (at - trace.startTime >= MAX_TRACE_MS) traces.delete(id);
         }
+        if (traces.size !== before) updateConsoleCapture();
     }
 
     window.__mcpRecordTraceEvent = recordTraceEvent;
@@ -334,6 +341,7 @@
         };
 
         traces.set(id, trace);
+        updateConsoleCapture();
         lastUrl = location.href;
         ensureUrlMonitor();
         ensureDomObserver();
@@ -363,6 +371,7 @@
         const endTime = now();
         pushEvent(trace, "trace.stop", { url: location.href }, endTime);
         traces.delete(id);
+        updateConsoleCapture();
         cleanupIfIdle();
 
         return {

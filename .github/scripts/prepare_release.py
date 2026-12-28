@@ -14,6 +14,10 @@ BUNDLES = {
     for arch in ("arm64", "x86_64")
 }
 ARTIFACTS = (*BUNDLES.values(), "MCPSafari-Server-universal-apple-darwin", *BUNDLES)
+# macOS 15 lacks this library, and the server cannot launch there without a copy
+# on its runpath. Newer systems have their own, so running the server in CI passes
+# whether or not it was packaged.
+RUNTIME = "libswiftCompatibilitySpan.dylib"
 # The release body is the changelog entry verbatim, so a stray section name or a
 # second "Changed" ships to the release page as-is. Keep a Changelog's set.
 CHANGELOG_SECTIONS = ("Added", "Changed", "Deprecated", "Removed", "Fixed", "Security")
@@ -78,6 +82,7 @@ def verify_bundle(archive: Path, binary: Path, root: Path = ROOT) -> None:
     """Inspect the packaged app without executing a cross-architecture binary."""
     contents = "MCPSafari.app/Contents"
     servers = {f"{contents}/Helpers/mcp-safari": "Embedded", "mcp-safari": "Standalone"}
+    runtimes = {f"{contents}/Frameworks/{RUNTIME}", RUNTIME}
     extension = f"{contents}/PlugIns/MCPSafari Extension.appex/Contents"
     plists = {f"{base}/Info.plist" for base in (contents, extension)}
     source = (root / "MCPServer/Sources/mcp-safari/Diagnostics.swift").read_text()
@@ -85,9 +90,10 @@ def verify_bundle(archive: Path, binary: Path, root: Path = ROOT) -> None:
     if len(versions) != 1:
         raise ValueError("Expected one server version")
     seen = set()
+    runtime = None
     with tarfile.open(archive, "r:gz") as app:
         for member in app:
-            if member.name not in servers and member.name not in plists:
+            if member.name not in servers and member.name not in plists and member.name not in runtimes:
                 continue
             if member.name in seen or not member.isfile():
                 raise ValueError(f"Duplicate or non-regular bundle entry: {member.name}")
@@ -98,10 +104,15 @@ def verify_bundle(archive: Path, binary: Path, root: Path = ROOT) -> None:
                         raise ValueError(f"Unexpected CLI permissions for {member.name}")
                     if member.size == 0 or member.size != binary.stat().st_size or payload.read() != binary.read_bytes():
                         raise ValueError(f"{servers[member.name]} CLI differs from the release binary")
+                elif member.name in runtimes:
+                    data = payload.read()
+                    if not data or runtime not in (None, data):
+                        raise ValueError(f"Empty or mismatched Swift runtime library: {member.name}")
+                    runtime = data
                 elif plistlib.loads(payload.read())["CFBundleShortVersionString"] != versions[0]:
                     raise ValueError(f"Version mismatch in {member.name}")
-    if seen != plists | set(servers):
-        raise ValueError("Missing CLI or bundle metadata")
+    if seen != plists | set(servers) | runtimes:
+        raise ValueError("Missing CLI, Swift runtime library or bundle metadata")
 
 
 def checksum_files(directory: Path) -> dict[str, bytes]:

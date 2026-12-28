@@ -66,7 +66,7 @@ if [ "$with_cli" = yes ]; then
         Release) mode=release ;;
     esac
     swift build --package-path ../MCPServer --scratch-path "$derived/LocalCLI" \
-        --force-resolved-versions -c "$mode" --product MCPSafari
+        --force-resolved-versions -c "$mode" --product MCPSafari -Xlinker -rpath -Xlinker @loader_path/../Frameworks
     cli="$derived/LocalCLI/$mode/MCPSafari"
     set -- "$@" "ARCHS=$(uname -m)"
 fi
@@ -105,6 +105,8 @@ if [ "$with_cli" = yes ]; then
     test ! -L "$contents/Helpers" && test ! -e "$helper" && test ! -L "$helper" || exit 1
     mkdir -p "$contents/Helpers"
     install -m 755 "$cli" "$helper"
+    ../.github/scripts/copy_swift_runtime.sh "$cli" "$contents/Frameworks"
+    codesign --force --options runtime --sign "$identity" "$contents/Frameworks/libswiftCompatibilitySpan.dylib"
     codesign --force --options runtime --sign "$identity" "$helper"
     codesign --force --options runtime --sign "$identity" --entitlements "$metadata/entitlements.plist" "$app"
     codesign --verify --deep --strict "$app"
